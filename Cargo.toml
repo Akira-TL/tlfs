@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["crates/tlfsd"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+fuser = "0.18"
+rustix = { version = "1", features = ["fs", "process", "std"] }

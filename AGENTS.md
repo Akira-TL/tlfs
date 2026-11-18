@@ -16,3 +16,4 @@
 | 什么时候读 | 文件 |
 | --- | --- |
 | 第一次接手；理解行管理、存储布局、合并与冲突、接口和测试接缝 | [docs/design.md](docs/design.md) |
+| 构建、挂载与卸载、跑测试；改守护进程的节点表、句柄表或内核直通 | [docs/development.md](docs/development.md) |
