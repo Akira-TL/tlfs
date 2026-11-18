@@ -4,6 +4,7 @@
 
 ## 规则
 
+- 实验性项目（用户 2026-11-18）：不接入 dopame，也不进 Dopame OS 客户机测试；构建、测试只在本机做。`scripts/guest-acceptance.sh` 只在本机以 root 试跑。
 - 设计以 [docs/design.md](docs/design.md) 为准；改设计先和用户确认，再同步改文档。
 - 代码不写注释，说明写进 `docs/`。
 - Rust：工具链见 `rust-toolchain.toml`，行宽 120（`rustfmt.toml`）；提交前只格式化自己改的文件。
@@ -20,4 +21,4 @@
 | 改版本引擎、控制套接字协议、控制命令行，或排查按行编辑 | [docs/development.md](docs/development.md)「行管理」「控制命令行」 |
 | 改版本存储格式、写盘时机或崩溃恢复 | [docs/development.md](docs/development.md)「版本存储」 |
 | 量占用、比较存储布局改动前后的磁盘占用 | [docs/footprint.md](docs/footprint.md) |
-| 在客户机里做验收 | [docs/development.md](docs/development.md)「客户机验收」 |
+| 跑端到端验收脚本 | [docs/development.md](docs/development.md)「端到端验收脚本」 |

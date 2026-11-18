@@ -106,28 +106,14 @@ tlfs edit <文件> --at 行号 [--delete 行数] [--base N] [--agent 名字] [--
 - **版本日志的已清理版本**：连续的已清理版本合并为一条区间记录（起始版本号、个数），不留元数据，否则长期运行时这些元数据本身会挤满额度；紧跟其后的留存版本改存整份行序。
 - **写盘失败**：只记日志，不重试；失败的那批数据不会在下一次写盘时补写。演示阶段的已知局限。
 
-## 客户机验收
+## 端到端验收脚本
 
-`scripts/guest-acceptance.sh` 在 Dopame OS 客户机里以 root 跑完整流程，每项检查打印一行 `PASS` 或 `FAIL`，退出码是失败项数：开启直通挂载、64 MiB 读写耗时（挂载点与普通目录对照）、普通文件不受影响、手动开启行管理、两个 Agent 同时改不同行、同一行冲突与通知、选我方解决、`sed` 保存被记为外部版本并能逐行追溯、多文件编辑成组与按组撤销、目录回退到快照、退出行管理需确认、200 次接口编辑的耗时。二进制取脚本所在目录（或 `TLFS_BIN`），工作目录默认 `/var/tmp/tlfs-acceptance`（`TLFS_WORK`）。
+本项目不进 Dopame OS 客户机测试（用户 2026-11-18）。`scripts/guest-acceptance.sh` 在本机以 root 跑完整流程（设 `TLFS_BIN`、`TLFS_WORK`），每项检查打印一行 `PASS` 或 `FAIL`，退出码是失败项数：开启直通挂载、64 MiB 读写耗时（挂载点与普通目录对照）、普通文件不受影响、手动开启行管理、两个 Agent 同时改不同行、同一行冲突与通知、选我方解决、`sed` 保存被记为外部版本并能逐行追溯、多文件编辑成组与按组撤销、目录回退到快照、退出行管理需确认、200 次接口编辑的耗时。二进制取脚本所在目录（或 `TLFS_BIN`），工作目录默认 `/var/tmp/tlfs-acceptance`（`TLFS_WORK`）。
 
 ```bash
 CARGO_TARGET_DIR=../logs/cargo-target/tlfs cargo build --release --bin tlfsd --bin tlfs
 ```
 
 ```bash
-acdev vm push ../logs/cargo-target/tlfs/release/tlfsd /opt/acdev/tlfs/tlfsd
+sudo env TLFS_BIN=../logs/cargo-target/tlfs/release TLFS_WORK=../logs/tlfs-acceptance scripts/guest-acceptance.sh
 ```
-
-```bash
-acdev vm push ../logs/cargo-target/tlfs/release/tlfs /opt/acdev/tlfs/tlfs
-```
-
-```bash
-acdev vm push scripts/guest-acceptance.sh /opt/acdev/tlfs/guest-acceptance.sh
-```
-
-```bash
-acdev vm run -- /opt/acdev/tlfs/guest-acceptance.sh
-```
-
-客户机的 glibc（2.44）比构建机新，宿主上编的动态链接程序可以直接跑。脚本也能在本机以 root 试跑（设 `TLFS_BIN`、`TLFS_WORK`）。
