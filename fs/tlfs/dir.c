@@ -16,6 +16,7 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 
 const struct inode_operations tlfs_dir_inode_operations = {
 	.lookup = tlfs_lookup,
+	.setattr = tlfs_setattr,
 };
 
 const struct file_operations tlfs_dir_operations = {

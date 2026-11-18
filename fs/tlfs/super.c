@@ -7,32 +7,6 @@
 
 #include "tlfs.h"
 
-static int bh_get(void *ctx, u64 bnr, const void **data, void **handle)
-{
-	struct super_block *sb = ctx;
-	struct buffer_head *bh;
-
-	if (bnr >= TLFS_FS(sb)->total_blocks)
-		return -EUCLEAN;
-	bh = sb_bread(sb, bnr);
-	if (!bh)
-		return -EIO;
-	if (!tlfs_block_csum_ok(bh->b_data)) {
-		brelse(bh);
-		return -EUCLEAN;
-	}
-	*data = bh->b_data;
-	*handle = bh;
-	return 0;
-}
-
-static void bh_put(void *ctx, void *handle)
-{
-	brelse(handle);
-}
-
-const struct tlfs_block_ops tlfs_bh_ops = { .get = bh_get, .put = bh_put };
-
 static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 {
 	struct tlfs_super best;
@@ -60,11 +34,18 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 		tlfs_err(sb, "no valid superblock");
 		return -EINVAL;
 	}
-	fs->generation = le64_to_cpu(best.generation);
+	fs->super = best;
+	fs->committed = le64_to_cpu(best.generation);
+	fs->generation = fs->committed + 1;
 	fs->total_blocks = le64_to_cpu(best.total_blocks);
-	fs->free_blocks = le64_to_cpu(best.free_blocks);
-	fs->root_tree = le64_to_cpu(best.root_tree);
-	fs->root_level = best.root_level;
+	fs->rc_pages = le64_to_cpu(best.rc_pages);
+	fs->data_start = TLFS_RC_START + 2 * fs->rc_pages;
+	fs->next_ino = le64_to_cpu(best.next_ino);
+	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
+	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
+		tlfs_err(sb, "superblock: inconsistent layout");
+		return -EINVAL;
+	}
 	if (fs->total_blocks > sb_bdev_nr_blocks(sb)) {
 		tlfs_err(sb, "file system is larger than the device");
 		return -EINVAL;
@@ -79,16 +60,15 @@ static int find_main_branch(struct super_block *sb, struct tlfs_fs *fs)
 	u16 size;
 	int err;
 
-	err = tlfs_tree_lookup(&tlfs_bh_ops, sb, fs->root_tree, fs->root_level, &key, &branch,
+	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, &branch,
 			       sizeof(branch), &size);
 	if (!err && size != sizeof(branch))
 		err = -EUCLEAN;
 	if (err) {
-		tlfs_err(sb, "root tree at block %llu: cannot read the main branch (%d)", fs->root_tree, err);
+		tlfs_err(sb, "root tree at block %llu: cannot read the main branch (%d)", fs->roots.root.bnr, err);
 		return err == -ENOENT ? -EUCLEAN : err;
 	}
-	fs->main_root = le64_to_cpu(branch.root);
-	fs->main_level = branch.level;
+	fs->main.root = (struct tlfs_root){ le64_to_cpu(branch.root), branch.level, TLFS_MAIN_BRANCH };
 	return 0;
 }
 
@@ -107,9 +87,25 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	return 0;
 }
 
+static int tlfs_sync_fs(struct super_block *sb, int wait)
+{
+	return tlfs_commit(TLFS_FS(sb));
+}
+
+static void free_fs(struct tlfs_fs *fs)
+{
+	tlfs_tx_free(fs);
+	kfree(fs);
+}
+
 static void tlfs_put_super(struct super_block *sb)
 {
-	kfree(sb->s_fs_info);
+	struct tlfs_fs *fs = TLFS_FS(sb);
+
+	cancel_delayed_work_sync(&fs->commit_work);
+	if (!sb_rdonly(sb))
+		tlfs_commit(fs);
+	free_fs(fs);
 	sb->s_fs_info = NULL;
 }
 
@@ -117,6 +113,7 @@ static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
 	.free_inode = tlfs_free_inode,
 	.statfs = tlfs_statfs,
+	.sync_fs = tlfs_sync_fs,
 	.put_super = tlfs_put_super,
 };
 
@@ -134,22 +131,41 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!fs)
 		return -ENOMEM;
 	fs->sb = sb;
+	init_rwsem(&fs->commit_lock);
+	init_rwsem(&fs->roots.lock);
+	init_rwsem(&fs->main.lock);
+	mutex_init(&fs->alloc_lock);
+	xa_init(&fs->dirty);
+	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	sb->s_fs_info = fs;
 	sb->s_magic = TLFS_SUPER_MAGIC;
 	sb->s_op = &tlfs_super_ops;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
-	sb->s_flags |= SB_RDONLY;
 	err = read_super(sb, fs);
+	if (!err)
+		err = tlfs_tx_load(fs);
 	if (!err)
 		err = find_main_branch(sb, fs);
 	if (err)
-		return err;
+		goto fail;
 	root = tlfs_iget(sb, TLFS_ROOT_INO);
-	if (IS_ERR(root))
-		return PTR_ERR(root);
+	if (IS_ERR(root)) {
+		err = PTR_ERR(root);
+		goto fail;
+	}
 	sb->s_root = d_make_root(root);
-	return sb->s_root ? 0 : -ENOMEM;
+	if (!sb->s_root) {
+		err = -ENOMEM;
+		goto fail;
+	}
+	if (!sb_rdonly(sb))
+		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+	return 0;
+fail:
+	free_fs(fs);
+	sb->s_fs_info = NULL;
+	return err;
 }
 
 static int tlfs_get_tree(struct fs_context *fc)

@@ -74,8 +74,10 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	err = tlfs_tree_lookup(&tlfs_bh_ops, sb, fs->main_root, fs->main_level, &key, &item,
+	down_read(&fs->main.lock);
+	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &key, &item,
 			       sizeof(item), &size);
+	up_read(&fs->main.lock);
 	if (!err && size != sizeof(item))
 		err = -EUCLEAN;
 	if (err) {
@@ -94,4 +96,60 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 	}
 	unlock_new_inode(inode);
 	return inode;
+}
+
+static void ts_to_disk(struct tlfs_timespec *t, struct timespec64 ts)
+{
+	t->sec = cpu_to_le64(ts.tv_sec);
+	t->nsec = cpu_to_le32(ts.tv_nsec);
+	t->reserved = 0;
+}
+
+int tlfs_write_inode_item(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item = { 0 };
+	u64 before;
+	int err;
+
+	item.size = cpu_to_le64(inode->i_size);
+	item.blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));
+	item.generation = cpu_to_le64(inode->i_generation);
+	item.parent = cpu_to_le64(ti->parent);
+	item.dir_seq = cpu_to_le64(ti->dir_seq);
+	item.mode = cpu_to_le32(inode->i_mode);
+	item.uid = cpu_to_le32(i_uid_read(inode));
+	item.gid = cpu_to_le32(i_gid_read(inode));
+	item.nlink = cpu_to_le32(inode->i_nlink);
+	ts_to_disk(&item.atime, inode_get_atime(inode));
+	ts_to_disk(&item.mtime, inode_get_mtime(inode));
+	ts_to_disk(&item.ctime, inode_get_ctime(inode));
+	err = tlfs_tx_begin(fs);
+	if (err)
+		return err;
+	down_write(&fs->main.lock);
+	before = fs->main.root.bnr;
+	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->main.root, &key, &item, sizeof(item), true);
+	if (fs->main.root.bnr != before)
+		fs->main.moved = true;
+	up_write(&fs->main.lock);
+	if (err)
+		tlfs_abort(fs, err);
+	tlfs_tx_end(fs);
+	return err;
+}
+
+int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
+{
+	struct inode *inode = d_inode(dentry);
+	int err = setattr_prepare(idmap, dentry, attr);
+
+	if (err)
+		return err;
+	if (attr->ia_valid & ATTR_SIZE)
+		return -EOPNOTSUPP;
+	setattr_copy(idmap, inode, attr);
+	return tlfs_write_inode_item(inode);
 }
