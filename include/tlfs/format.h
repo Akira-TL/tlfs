@@ -7,6 +7,8 @@
 #define TLFS_SUPER_MAGIC	0x53464c54
 #define TLFS_NODE_MAGIC		0x444e4c54
 #define TLFS_RC_MAGIC		0x43524c54
+#define TLFS_ANCHOR_MAGIC	0x41474c54
+#define TLFS_LOG_MAGIC		0x474c4c54
 #define TLFS_VERSION		1
 
 #define TLFS_BLOCK_SHIFT	12
@@ -16,6 +18,9 @@
 #define TLFS_RC_START		(TLFS_SB_FIRST + TLFS_SB_SLOTS)
 #define TLFS_RC_HEADER		32
 #define TLFS_RC_PER_PAGE	((TLFS_BLOCK_SIZE - TLFS_RC_HEADER) / 4)
+#define TLFS_LOG_ANCHORS	2
+#define TLFS_LOG_ANCHOR(rc_pages)	(TLFS_RC_START + 2 * (rc_pages))
+#define TLFS_DATA_START(rc_pages)	(TLFS_LOG_ANCHOR(rc_pages) + TLFS_LOG_ANCHORS)
 
 #define TLFS_ROOT_INO		256
 #define TLFS_FIRST_INO		257
@@ -76,6 +81,43 @@ struct tlfs_rc_page {
 	__le64 index;
 	__le64 reserved;
 	__le32 count[TLFS_RC_PER_PAGE];
+};
+
+struct tlfs_log_anchor {
+	__le32 csum;
+	__le32 magic;
+	__le64 committed;
+	__le64 seq;
+	__le64 head;
+	__le64 reserved[4];
+};
+
+struct tlfs_log_block {
+	__le32 csum;
+	__le32 magic;
+	__le64 bytenr;
+	__le64 committed;
+	__le64 seq;
+	__le64 prev;
+	__le32 used;
+	__le32 reserved;
+};
+
+#define TLFS_LOG_INODE		1
+#define TLFS_LOG_DROP_EXTENTS	2
+#define TLFS_LOG_EXTENTS	3
+
+struct tlfs_log_record {
+	__le16 type;
+	__le16 len;
+	__le32 reserved;
+	__le64 ino;
+};
+
+struct tlfs_log_extent {
+	__le64 first;
+	__le64 count;
+	__le64 bytenr;
 };
 
 struct tlfs_node_header {

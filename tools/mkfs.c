@@ -36,7 +36,7 @@ static void plan(struct layout *l, u64 bytes)
 {
 	l->total = bytes / TLFS_BLOCK_SIZE;
 	l->rc_pages = (l->total + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE;
-	l->data_start = TLFS_RC_START + 2 * l->rc_pages;
+	l->data_start = TLFS_DATA_START(l->rc_pages);
 	l->root_tree = l->data_start;
 	l->main_tree = l->data_start + 1;
 }
@@ -75,6 +75,9 @@ static int write_refcounts(int fd, const struct layout *l)
 		if (err)
 			return err;
 	}
+	for (u64 a = 0; a < TLFS_LOG_ANCHORS; a++)
+		if (write_block(fd, TLFS_LOG_ANCHOR(l->rc_pages) + a, zero))
+			return -EIO;
 	return 0;
 }
 

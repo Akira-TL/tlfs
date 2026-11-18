@@ -45,7 +45,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->generation = fs->committed + 1;
 	fs->total_blocks = le64_to_cpu(best.total_blocks);
 	fs->rc_pages = le64_to_cpu(best.rc_pages);
-	fs->data_start = TLFS_RC_START + 2 * fs->rc_pages;
+	fs->data_start = TLFS_DATA_START(fs->rc_pages);
 	fs->next_ino = le64_to_cpu(best.next_ino);
 	fs->inode_count = le64_to_cpu(best.inode_count);
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };

@@ -584,7 +584,7 @@ int main(int argc, char **argv)
 	}
 	c.total = le64_to_cpu(c.sb.total_blocks);
 	c.generation = le64_to_cpu(c.sb.generation);
-	c.data_start = TLFS_RC_START + 2 * le64_to_cpu(c.sb.rc_pages);
+	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
 	c.stored = calloc(c.total, sizeof(u32));
 	c.found = calloc(c.total, sizeof(u32));
 	c.seen = calloc(c.total, 1);

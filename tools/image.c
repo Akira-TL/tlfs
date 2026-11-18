@@ -165,7 +165,7 @@ int image_open(struct image *img, const char *path)
 		return -EUCLEAN;
 	img->total = le64_to_cpu(img->sb.total_blocks);
 	img->generation = le64_to_cpu(img->sb.generation);
-	img->data_start = TLFS_RC_START + 2 * le64_to_cpu(img->sb.rc_pages);
+	img->data_start = TLFS_DATA_START(le64_to_cpu(img->sb.rc_pages));
 	img->rc = calloc(img->total, sizeof(u32));
 	img->rc_slot = calloc(le64_to_cpu(img->sb.rc_pages), 1);
 	img->fresh = calloc(img->total, sizeof(bool));
