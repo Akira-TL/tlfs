@@ -42,6 +42,8 @@ pub enum Request {
     Snapshots,
     DropSnapshot { name: String },
     UndoGroup { group: u64 },
+    Manage { path: String },
+    Release { path: String, confirm: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -123,6 +125,7 @@ pub struct VersionEntry {
     pub origin: String,
     pub writer: Option<WriterInfo>,
     pub group: Option<u64>,
+    pub pruned: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

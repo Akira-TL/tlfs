@@ -13,6 +13,7 @@ const ENTRY_CONFLICT: u8 = 2;
 const ENTRY_RESOLVED: u8 = 3;
 const BODY_CHECKPOINT: u8 = 0;
 const BODY_DELTA: u8 = 1;
+const BODY_PRUNED: u8 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreError(pub String);
@@ -99,9 +100,17 @@ pub struct Sink {
     conflicts_done: usize,
     resolved_done: HashSet<u64>,
     since_checkpoint: usize,
+    rewrite: bool,
+}
+
+impl Sink {
+    pub(crate) fn rewrite(&mut self) {
+        *self = Sink { rewrite: true, ..Sink::default() };
+    }
 }
 
 pub struct Flush {
+    pub rewrite: bool,
     pub blocks: Vec<(u32, Box<[u8; BLOCK_SIZE]>)>,
     pub log: Vec<u8>,
 }
@@ -242,7 +251,7 @@ impl ManagedFile {
     }
 
     pub fn pending(&mut self) -> Option<Flush> {
-        let mut flush = Flush { blocks: Vec::new(), log: Vec::new() };
+        let mut flush = Flush { rewrite: std::mem::take(&mut self.sink.rewrite), blocks: Vec::new(), log: Vec::new() };
         let new_lines = self.sink.lines_done..self.next_id;
         if !new_lines.is_empty() {
             let mut block = self.sink.open.take().unwrap_or_else(|| Block::empty(0));
@@ -281,9 +290,16 @@ impl ManagedFile {
                     p.u64(group);
                 }
             }
+            if version.pruned {
+                p.u8(BODY_PRUNED);
+                log.entry(ENTRY_VERSION, p);
+                continue;
+            }
             let full = version.lines.len() * 4;
-            let hunks =
-                if number == 0 { None } else { Some(changes(&self.versions[number - 1].lines, &version.lines)) };
+            let hunks = match number.checked_sub(1).map(|n| &self.versions[n]) {
+                Some(previous) if !previous.pruned => Some(changes(&previous.lines, &version.lines)),
+                _ => None,
+            };
             let delta_size = hunks.as_ref().map(|h| h.iter().map(|h| 12 + 4 * h.lines.len()).sum::<usize>());
             match (hunks, delta_size) {
                 (Some(hunks), Some(size)) if self.sink.since_checkpoint + size <= full => {
@@ -357,6 +373,7 @@ impl ManagedFile {
             conflicts_done: file.conflicts.len(),
             resolved_done: resolved,
             since_checkpoint: 0,
+            rewrite: false,
         };
         Ok(file)
     }
@@ -373,6 +390,12 @@ impl ManagedFile {
                 let group = if p.u8()? == 1 { Some(p.u64()?) } else { None };
                 let lines = match p.u8()? {
                     BODY_CHECKPOINT => p.ids()?,
+                    BODY_PRUNED => {
+                        let info = VersionInfo { number, time, origin, writer, group };
+                        let shape = Shape { eol, final_newline };
+                        self.versions.push(Version { info, lines: Arc::new(Vec::new()), shape, pruned: true, cost: 0 });
+                        return Ok(());
+                    }
                     BODY_DELTA => {
                         let previous = self.versions.last().ok_or_else(|| corrupt("delta before any version"))?;
                         let mut lines = Vec::new();
@@ -395,7 +418,10 @@ impl ManagedFile {
                     return Err(corrupt(&format!("version {number}")));
                 }
                 let info = VersionInfo { number, time, origin, writer, group };
-                self.versions.push(Version { info, lines: Arc::new(lines), shape: Shape { eol, final_newline } });
+                let shape = Shape { eol, final_newline };
+                let previous = self.versions.iter().rev().find(|v| !v.pruned).map(|v| v.lines.as_slice());
+                let cost = crate::budget::log_cost(previous, &lines);
+                self.versions.push(Version { info, lines: Arc::new(lines), shape, pruned: false, cost });
             }
             ENTRY_CONFLICT => {
                 let conflict = Conflict {
@@ -633,6 +659,31 @@ mod tests {
         assert_eq!(loaded.group_members(group.unwrap()), ["x", "y"]);
         let next = loaded.edit_many(vec![edit("z"), edit("w")], None).unwrap().group;
         assert_eq!(next, group.map(|g| g + 1));
+    }
+
+    #[test]
+    fn a_trimmed_file_is_rewritten_and_reloads_the_same() {
+        let mut engine = Engine::default();
+        let mut disk = Disk::default();
+        let start: String = (0..200).map(|n| format!("line {n}\n")).collect();
+        engine.edit("f", start.as_bytes(), None, vec![replace(1, 1, &["first"])], None).unwrap();
+        disk.write(engine.pending());
+        for n in 0..120 {
+            let on_disk = engine.file("f").unwrap().content(None).unwrap();
+            let line = format!("{n} {}", "z".repeat(2000));
+            engine.edit("f", &on_disk, None, vec![replace(1, 1, &[&line])], None).unwrap();
+        }
+        let flush = engine.pending();
+        assert!(flush.files[0].1.rewrite);
+        disk.blocks.clear();
+        disk.logs.clear();
+        disk.write(flush);
+        let loaded = disk.load();
+        let (a, b) = (engine.file("f").unwrap(), loaded.file("f").unwrap());
+        assert_eq!(a.content(None).unwrap(), b.content(None).unwrap());
+        let flags = |f: &ManagedFile| f.versions.iter().map(|v| v.pruned).collect::<Vec<_>>();
+        assert_eq!(flags(a), flags(b));
+        assert!(flags(b)[0]);
     }
 
     #[test]

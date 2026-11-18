@@ -21,7 +21,9 @@ const USAGE: &str = "usage:
   tlfs snapshots <path inside the mount>
   tlfs drop-snapshot <path inside the mount> <name>
   tlfs apply <path inside the mount>   (reads a JSON edit request with agent and files from stdin)
-  tlfs undo-group <path inside the mount> <group>";
+  tlfs undo-group <path inside the mount> <group>
+  tlfs manage <file>
+  tlfs release <file> [--confirm]";
 
 #[derive(serde::Deserialize)]
 struct ApplyInput {
@@ -131,6 +133,7 @@ fn print_log(versions: &[VersionEntry]) {
             None => "unknown writer".to_owned(),
         };
         let group = v.group.map(|g| format!("  group {g}")).unwrap_or_default();
+        let group = if v.pruned { format!("{group}  (cleared)") } else { group };
         println!("{:>5}  {}  {:<10}  {writer}{group}", v.number, v.unix_time, v.origin);
     }
 }
@@ -261,6 +264,14 @@ fn run(args: &[String]) -> Result<(), String> {
         "undo-group" => {
             let [group] = rest else { return Err("undo-group needs a group number".to_owned()) };
             Request::UndoGroup { group: group.parse().map_err(|_| format!("{group} is not a group number"))? }
+        }
+        "manage" => {
+            Options::parse(rest, &[], &[])?;
+            Request::Manage { path: target.path }
+        }
+        "release" => {
+            let options = Options::parse(rest, &[], &["--confirm"])?;
+            Request::Release { path: target.path, confirm: options.has("--confirm") }
         }
         "snapshots" => {
             Options::parse(rest, &[], &[])?;

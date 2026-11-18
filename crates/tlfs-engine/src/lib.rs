@@ -1,3 +1,4 @@
+mod budget;
 mod group;
 mod history;
 mod merge;

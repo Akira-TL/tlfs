@@ -44,6 +44,7 @@ pub struct Persistence {
     pub store: Store,
     pub writeback: Duration,
     pub memory_limit: usize,
+    pub min_free_percent: u64,
 }
 
 struct Failure {
@@ -60,6 +61,8 @@ fn edit_failure(err: EditError) -> Failure {
         EditError::NotManaged => "not_managed",
         EditError::UnknownVersion(_) => "unknown_version",
         EditError::UnknownConflict(_) => "unknown_conflict",
+        EditError::Pruned(_) => "pruned",
+        EditError::NeedsConfirmation(_) => "needs_confirmation",
         EditError::UnknownGroup(_) => "unknown_group",
         EditError::DuplicateFile(_) => "bad_edit",
         EditError::UnknownSnapshot(_) => "unknown_snapshot",
@@ -127,7 +130,7 @@ fn conflict_info(path: &str, c: &tlfs_engine::Conflict) -> ConflictInfo {
     }
 }
 
-fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
+fn version_entry(info: &tlfs_engine::VersionInfo, pruned: bool) -> VersionEntry {
     VersionEntry {
         number: info.number,
         unix_time: info.time.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
@@ -141,6 +144,7 @@ fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
         .into(),
         writer: info.writer.as_ref().map(writer_info),
         group: info.group,
+        pruned,
     }
 }
 
@@ -177,6 +181,7 @@ impl Control {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(persistence.writeback);
+                flushing.relieve_space(persistence.min_free_percent);
                 if let Err(err) = flushing.flush() {
                     eprintln!("tlfsd: writing the version store failed: {err}");
                 }
@@ -274,6 +279,8 @@ impl Control {
             Request::Snapshots => Ok(self.list_snapshots(caller)),
             Request::DropSnapshot { name } => self.drop_snapshot(&name),
             Request::UndoGroup { group } => self.undo_group(caller, group),
+            Request::Manage { path } => self.manage(caller, &path),
+            Request::Release { path, confirm } => self.release(caller, &path, confirm),
         };
         result.unwrap_or_else(|f| Response::Error { kind: f.kind.into(), message: f.message })
     }
@@ -288,7 +295,9 @@ impl Control {
         self.open(checked_path(path)?, caller, false)?;
         let engine = self.engine();
         let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
-        Ok(Response::Log { versions: file.history().map(version_entry).collect() })
+        Ok(Response::Log {
+            versions: file.history().map(|info| version_entry(info, file.is_pruned(info.number))).collect(),
+        })
     }
 
     fn show(&self, caller: &Caller, path: &str, version: Option<u64>) -> Result<Response, Failure> {
@@ -614,5 +623,36 @@ impl SaveHook for Control {
 
     fn sync(&self) -> std::io::Result<()> {
         self.flush()
+    }
+}
+
+impl Control {
+    fn manage(&self, caller: &Caller, path: &str) -> Result<Response, Failure> {
+        let fd = self.open(checked_path(path)?, caller, true)?;
+        let mut engine = self.engine();
+        let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
+        let version = engine.manage(path, &on_disk, Some(writer_of(caller, None))).map_err(|e| in_file(path, e))?;
+        Ok(Response::Status { managed: true, version: Some(version) })
+    }
+
+    fn release(&self, caller: &Caller, path: &str, confirm: bool) -> Result<Response, Failure> {
+        self.open(checked_path(path)?, caller, true)?;
+        self.engine().release(path, confirm).map_err(|e| in_file(path, e))?;
+        self.flush().map_err(|e| failure("io", e))?;
+        Ok(Response::Status { managed: false, version: None })
+    }
+
+    fn relieve_space(&self, min_free_percent: u64) {
+        let root = self.nodes.lock().unwrap_or_else(|p| p.into_inner()).fd(nodes::ROOT);
+        let Ok(stats) = root.and_then(|fd| rustix::fs::fstatvfs(fd.as_fd())) else { return };
+        let wanted = stats.f_blocks.saturating_mul(min_free_percent) / 100;
+        if stats.f_bavail >= wanted {
+            return;
+        }
+        let short = (wanted - stats.f_bavail).saturating_mul(stats.f_frsize) / tlfs_engine::text::BLOCK_SIZE as u64;
+        let pruned = self.engine().prune_for_space(short as usize);
+        if pruned > 0 {
+            eprintln!("tlfsd: free space below {min_free_percent}%, cleared {pruned} old version(s)");
+        }
     }
 }

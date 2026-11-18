@@ -7,7 +7,7 @@ use crate::snapshot::Snapshot;
 use crate::store::Sink;
 use crate::text::{self, Rejection, Shape};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LineId(pub(crate) u32);
 
 impl LineId {
@@ -65,6 +65,8 @@ pub enum EditError {
     NotManaged,
     UnknownVersion(u64),
     UnknownConflict(u64),
+    Pruned(u64),
+    NeedsConfirmation(String),
     UnknownGroup(u64),
     DuplicateFile(String),
     UnknownSnapshot(String),
@@ -82,6 +84,8 @@ impl std::fmt::Display for EditError {
             EditError::NotManaged => write!(f, "the file is not under line management"),
             EditError::UnknownVersion(v) => write!(f, "version {v} does not exist"),
             EditError::UnknownConflict(id) => write!(f, "no unresolved conflict {id}"),
+            EditError::Pruned(v) => write!(f, "version {v} was cleared to stay within the space budget"),
+            EditError::NeedsConfirmation(why) => write!(f, "{why}; confirm to go ahead"),
             EditError::UnknownGroup(id) => write!(f, "no change group {id}"),
             EditError::DuplicateFile(path) => write!(f, "{path} appears twice in one request"),
             EditError::UnknownSnapshot(name) => write!(f, "no snapshot named {name}"),
@@ -130,6 +134,8 @@ pub(crate) struct Version {
     pub(crate) info: VersionInfo,
     pub(crate) lines: Arc<Vec<LineId>>,
     pub(crate) shape: Shape,
+    pub(crate) pruned: bool,
+    pub(crate) cost: usize,
 }
 
 #[derive(Clone)]
@@ -142,7 +148,7 @@ pub struct ManagedFile {
 }
 
 impl ManagedFile {
-    fn new(lines: Vec<Vec<u8>>, shape: Shape, writer: Option<Writer>) -> Self {
+    pub(crate) fn new(lines: Vec<Vec<u8>>, shape: Shape, writer: Option<Writer>) -> Self {
         let mut file = ManagedFile {
             texts: HashMap::new(),
             versions: Vec::new(),
@@ -165,7 +171,9 @@ impl ManagedFile {
     pub(crate) fn push(&mut self, lines: Vec<LineId>, shape: Shape, origin: Origin, writer: Option<Writer>) -> u64 {
         let number = self.versions.len() as u64;
         let info = VersionInfo { number, time: SystemTime::now(), origin, writer, group: None };
-        self.versions.push(Version { info, lines: Arc::new(lines), shape });
+        let cost =
+            crate::budget::log_cost(self.versions.iter().rev().find(|v| !v.pruned).map(|v| v.lines.as_slice()), &lines);
+        self.versions.push(Version { info, lines: Arc::new(lines), shape, pruned: false, cost });
         number
     }
 
@@ -174,7 +182,11 @@ impl ManagedFile {
     }
 
     pub(crate) fn version(&self, number: u64) -> Result<&Version, EditError> {
-        self.versions.get(number as usize).ok_or(EditError::UnknownVersion(number))
+        match self.versions.get(number as usize) {
+            Some(version) if version.pruned => Err(EditError::Pruned(number)),
+            Some(version) => Ok(version),
+            None => Err(EditError::UnknownVersion(number)),
+        }
     }
 
     fn render(&self, version: &Version) -> Vec<u8> {
@@ -406,6 +418,7 @@ impl Engine {
                     let key = self.highest_key;
                     self.keys.push((key, path.to_owned()));
                 }
+                self.enforce_budget(path);
                 Ok(applied)
             }
             Err(err) => {
@@ -420,7 +433,10 @@ impl Engine {
     pub fn observe(&mut self, path: &str, on_disk: &[u8], writer: Option<Writer>) -> Observed {
         let Some(file) = self.files.get_mut(path) else { return Observed::NotManaged };
         match file.observe(on_disk, writer) {
-            Ok(Some(version)) => Observed::Recorded(version),
+            Ok(Some(version)) => {
+                self.enforce_budget(path);
+                Observed::Recorded(version)
+            }
             Ok(None) => Observed::Unchanged,
             Err(rejection) => {
                 self.unmanage(path);
@@ -454,14 +470,16 @@ impl Engine {
         let file = self.files.get_mut(path).ok_or(EditError::NotManaged)?;
         file.observe(on_disk, None).map_err(EditError::Rejected)?;
         let (version, settled) = file.resolve(id, take, writer)?;
-        Ok(Applied {
+        let applied = Applied {
             version: version.unwrap_or_else(|| file.current_number()),
             created: version.is_some(),
             content: file.content(None)?,
             conflicts: Vec::new(),
             resolved: vec![settled],
             same_gap_inserts: 0,
-        })
+        };
+        self.enforce_budget(path);
+        Ok(applied)
     }
 }
 

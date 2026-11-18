@@ -69,6 +69,10 @@ impl ManagedFile {
             .collect())
     }
 
+    pub fn is_pruned(&self, number: u64) -> bool {
+        self.versions.get(number as usize).is_some_and(|v| v.pruned)
+    }
+
     pub fn version_at(&self, time: SystemTime) -> Option<u64> {
         self.versions.iter().rev().find(|v| v.info.time <= time).map(|v| v.info.number)
     }
@@ -107,14 +111,16 @@ impl Engine {
         let file = self.files.get_mut(path).ok_or(EditError::NotManaged)?;
         file.observe(on_disk, None).map_err(EditError::Rejected)?;
         let version = file.restore_to(number, writer)?;
-        Ok(Applied {
+        let applied = Applied {
             version: version.unwrap_or_else(|| file.current_number()),
             created: version.is_some(),
             content: file.content(None)?,
             conflicts: Vec::new(),
             resolved: Vec::new(),
             same_gap_inserts: 0,
-        })
+        };
+        self.enforce_budget(path);
+        Ok(applied)
     }
 
     pub fn managed_under<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> {

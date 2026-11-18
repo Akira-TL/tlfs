@@ -55,8 +55,26 @@ impl Store {
         file.sync_data()
     }
 
+    fn rewrite(&self, key: u64, file: &tlfs_engine::Flush) -> io::Result<()> {
+        let blocks_tmp = self.dir.join(format!("{key}.lines.new"));
+        let log_tmp = self.dir.join(format!("{key}.log.new"));
+        let blocks = OpenOptions::new().create(true).truncate(true).write(true).open(&blocks_tmp)?;
+        for (index, bytes) in &file.blocks {
+            blocks.write_all_at(&bytes[..], *index as u64 * BLOCK_SIZE as u64)?;
+        }
+        blocks.sync_data()?;
+        let mut log = OpenOptions::new().create(true).truncate(true).write(true).open(&log_tmp)?;
+        log.write_all(&file.log)?;
+        log.sync_data()?;
+        fs::rename(&blocks_tmp, self.blocks_path(key))?;
+        fs::rename(&log_tmp, self.log_path(key))
+    }
+
     pub fn write(&self, flush: EngineFlush) -> io::Result<()> {
-        for (key, file) in &flush.files {
+        for (key, file) in flush.files.iter().filter(|(_, f)| f.rewrite) {
+            self.rewrite(*key, file)?;
+        }
+        for (key, file) in flush.files.iter().filter(|(_, f)| !f.rewrite) {
             if !file.blocks.is_empty() {
                 let blocks =
                     OpenOptions::new().create(true).truncate(false).write(true).open(self.blocks_path(*key))?;
@@ -69,7 +87,7 @@ impl Store {
         if !flush.index.is_empty() {
             Store::append(&self.index_path(), &flush.index)?;
         }
-        for (key, file) in &flush.files {
+        for (key, file) in flush.files.iter().filter(|(_, f)| !f.rewrite) {
             if !file.log.is_empty() {
                 Store::append(&self.log_path(*key), &file.log)?;
             }

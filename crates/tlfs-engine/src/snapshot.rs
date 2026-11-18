@@ -42,6 +42,14 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn unpin(&mut self, path: &str) {
+        for (name, snapshot) in self.snapshots.iter_mut() {
+            if snapshot.pins.remove(path).is_some() {
+                self.snapshot_log.extend_from_slice(format!("unpin\t{name}\t{path}\n").as_bytes());
+            }
+        }
+    }
+
     pub(crate) fn load_snapshots(&mut self, log: &str) -> Result<(), StoreError> {
         let bad = || StoreError("damaged store: snapshot log".into());
         for line in log.lines().filter(|line| !line.is_empty()) {
@@ -54,6 +62,11 @@ impl Engine {
                 ["pin", name, version, path] => {
                     let snapshot = self.snapshots.get_mut(*name).ok_or_else(bad)?;
                     snapshot.pins.insert((*path).to_owned(), version.parse().map_err(|_| bad())?);
+                }
+                ["unpin", name, path] => {
+                    if let Some(snapshot) = self.snapshots.get_mut(*name) {
+                        snapshot.pins.remove(*path);
+                    }
                 }
                 ["drop", name] => {
                     self.snapshots.remove(*name);

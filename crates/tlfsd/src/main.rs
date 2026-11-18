@@ -19,11 +19,12 @@ struct Args {
     allow_other: bool,
     writeback: Duration,
     memory_limit: usize,
+    min_free_percent: u64,
 }
 
 const USAGE: &str = concat!(
     "usage: tlfsd <backing-dir> <mountpoint> [--passthrough] [--allow-other]",
-    " [--writeback SECONDS] [--memory-limit BYTES]"
+    " [--writeback SECONDS] [--memory-limit BYTES] [--min-free-percent N]"
 );
 
 fn default_memory_limit() -> usize {
@@ -43,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
     let mut allow_other = false;
     let mut writeback = Duration::from_secs(5);
     let mut memory_limit = default_memory_limit();
+    let mut min_free_percent = 5;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let mut value = |name: &str| -> Result<u64, String> {
@@ -54,12 +56,13 @@ fn parse_args() -> Result<Args, String> {
             Some("--allow-other") => allow_other = true,
             Some("--writeback") => writeback = Duration::from_secs(value("--writeback")?.max(1)),
             Some("--memory-limit") => memory_limit = value("--memory-limit")? as usize,
+            Some("--min-free-percent") => min_free_percent = value("--min-free-percent")?.min(100),
             Some(flag) if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => positional.push(PathBuf::from(arg)),
         }
     }
     let [backing, mountpoint]: [PathBuf; 2] = positional.try_into().map_err(|_| USAGE)?;
-    Ok(Args { backing, mountpoint, passthrough, allow_other, writeback, memory_limit })
+    Ok(Args { backing, mountpoint, passthrough, allow_other, writeback, memory_limit, min_free_percent })
 }
 
 fn main() -> ExitCode {
@@ -113,7 +116,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let persistence = control::Persistence { store, writeback: args.writeback, memory_limit: args.memory_limit };
+    let persistence = control::Persistence {
+        store,
+        writeback: args.writeback,
+        memory_limit: args.memory_limit,
+        min_free_percent: args.min_free_percent,
+    };
     let session = match fuser::spawn_mount(filesystem, &args.mountpoint, &config) {
         Ok(session) => session,
         Err(err) => {
