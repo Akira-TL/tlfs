@@ -48,8 +48,13 @@ struct tlfs_fs {
 	unsigned long *rc_dirty;
 	unsigned long *fresh;
 	unsigned long *pinned;
+	unsigned long *reserved;
 
 	struct xarray dirty;
+	struct workqueue_struct *endio_wq;
+	spinlock_t endio_lock;
+	struct list_head endio_list;
+	struct work_struct endio_work;
 };
 
 struct tlfs_inode {
@@ -81,6 +86,8 @@ extern const struct tlfs_block_ops tlfs_bh_ops;
 extern const struct tlfs_tx_ops tlfs_tx_ops;
 extern const struct inode_operations tlfs_dir_inode_operations;
 extern const struct file_operations tlfs_dir_operations;
+extern const struct file_operations tlfs_file_operations;
+extern const struct address_space_operations tlfs_aops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);
 void tlfs_tx_free(struct tlfs_fs *fs);
@@ -89,6 +96,10 @@ void tlfs_tx_end(struct tlfs_fs *fs);
 int tlfs_commit(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
+int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);
+int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
+void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
+void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 
 int tlfs_op_begin(struct tlfs_fs *fs, struct tlfs_op *op);
 int tlfs_op_end(struct tlfs_op *op, int err);
@@ -107,6 +118,10 @@ void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
+int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
+int tlfs_truncate(struct inode *inode, loff_t size);
+int tlfs_endio_init(struct tlfs_fs *fs);
+void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
 		 unsigned int query_flags);

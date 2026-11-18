@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += tlfs.o
-tlfs-y := super.o tx.o op.o inode.o dir.o core/node.o core/tree.o core/dirent.o
+tlfs-y := super.o tx.o op.o inode.o dir.o file.o core/node.o core/tree.o core/dirent.o
 ccflags-y += -I$(src)/../../include

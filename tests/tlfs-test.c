@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -180,8 +182,211 @@ out:
 	return passes ? 0 : 1;
 }
 
+#define FSX_MAX (1 << 20)
+#define FSX_ALIGN 4096
+
+static unsigned long long fsx_state;
+static unsigned char fsx_model[FSX_MAX], fsx_buf[FSX_MAX];
+static unsigned char *fsx_dbuf;
+static long fsx_size;
+static char fsx_log[8][96];
+static unsigned long fsx_step;
+
+static unsigned long long fsx_rnd(void)
+{
+	fsx_state ^= fsx_state << 13;
+	fsx_state ^= fsx_state >> 7;
+	fsx_state ^= fsx_state << 17;
+	return fsx_state;
+}
+
+static void fsx_note(const char *fmt, long a, long b)
+{
+	snprintf(fsx_log[fsx_step % 8], sizeof(fsx_log[0]), fmt, fsx_step, a, b);
+}
+
+static int fsx_fail(const char *what, long off)
+{
+	fprintf(stderr, "fsx: %s at offset %ld, step %lu, size %ld; last operations:\n", what, off, fsx_step, fsx_size);
+	for (unsigned long i = fsx_step > 7 ? fsx_step - 7 : 1; i <= fsx_step; i++)
+		fprintf(stderr, "  %s\n", fsx_log[i % 8]);
+	return 1;
+}
+
+static int fsx_compare(const unsigned char *got, long off, long len)
+{
+	for (long i = 0; i < len; i++)
+		if (got[i] != fsx_model[off + i])
+			return fsx_fail("data differs from the model", off + i);
+	return 0;
+}
+
+static void fsx_span(long *off, long *len, long limit, long most)
+{
+	*off = limit ? (long)(fsx_rnd() % limit) : 0;
+	*len = 1 + (long)(fsx_rnd() % most);
+	if (*off + *len > limit)
+		*len = limit - *off;
+}
+
+static int fsx_write(int fd)
+{
+	long off, len;
+
+	fsx_span(&off, &len, FSX_MAX, 65536);
+	for (long i = 0; i < len; i++)
+		fsx_buf[i] = (unsigned char)fsx_rnd();
+	fsx_note("%lu write %ld+%ld", off, len);
+	if (pwrite(fd, fsx_buf, len, off) != len)
+		return fsx_fail("write failed", off);
+	memcpy(fsx_model + off, fsx_buf, len);
+	if (off + len > fsx_size)
+		fsx_size = off + len;
+	return 0;
+}
+
+static int fsx_read(int fd)
+{
+	long off, len;
+
+	if (!fsx_size)
+		return 0;
+	fsx_span(&off, &len, fsx_size, 65536);
+	fsx_note("%lu read %ld+%ld", off, len);
+	if (pread(fd, fsx_buf, len, off) != len)
+		return fsx_fail("short read", off);
+	return fsx_compare(fsx_buf, off, len);
+}
+
+static int fsx_truncate(int fd)
+{
+	long size = (long)(fsx_rnd() % FSX_MAX);
+
+	fsx_note("%lu truncate %ld (from %ld)", size, fsx_size);
+	if (ftruncate(fd, size))
+		return fsx_fail("truncate failed", size);
+	if (size < fsx_size)
+		memset(fsx_model + size, 0, fsx_size - size);
+	fsx_size = size;
+	return 0;
+}
+
+static int fsx_map(int fd, bool write)
+{
+	long off, len, start;
+	unsigned char *p;
+
+	if (!fsx_size)
+		return 0;
+	fsx_span(&off, &len, fsx_size, 65536);
+	start = off & ~(long)(FSX_ALIGN - 1);
+	fsx_note(write ? "%lu mapwrite %ld+%ld" : "%lu mapread %ld+%ld", off, len);
+	p = mmap(NULL, off + len - start, write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, start);
+	if (p == MAP_FAILED)
+		return fsx_fail("mmap failed", off);
+	if (write) {
+		for (long i = 0; i < len; i++)
+			fsx_model[off + i] = (unsigned char)fsx_rnd();
+		memcpy(p + off - start, fsx_model + off, len);
+		if (fsx_rnd() % 2 && msync(p, off + len - start, MS_SYNC))
+			return fsx_fail("msync failed", off);
+	} else if (fsx_compare(p + off - start, off, len)) {
+		munmap(p, off + len - start);
+		return 1;
+	}
+	munmap(p, off + len - start);
+	return 0;
+}
+
+static int fsx_direct(int dfd, bool write)
+{
+	long off = (long)(fsx_rnd() % (FSX_MAX / FSX_ALIGN)) * FSX_ALIGN;
+	long len = (long)(1 + fsx_rnd() % 16) * FSX_ALIGN, got;
+
+	if (off + len > FSX_MAX)
+		len = FSX_MAX - off;
+	fsx_note(write ? "%lu direct write %ld+%ld" : "%lu direct read %ld+%ld", off, len);
+	if (write) {
+		for (long i = 0; i < len; i++)
+			fsx_dbuf[i] = (unsigned char)fsx_rnd();
+		if (pwrite(dfd, fsx_dbuf, len, off) != len)
+			return fsx_fail("direct write failed", off);
+		memcpy(fsx_model + off, fsx_dbuf, len);
+		if (off + len > fsx_size)
+			fsx_size = off + len;
+		return 0;
+	}
+	got = pread(dfd, fsx_dbuf, len, off);
+	if (got < 0)
+		return fsx_fail("direct read failed", off);
+	if (got != (off >= fsx_size ? 0 : fsx_size - off < len ? fsx_size - off : len))
+		return fsx_fail("direct read returned the wrong length", off);
+	return fsx_compare(fsx_dbuf, off, got);
+}
+
+static int fsx_check_all(int fd)
+{
+	struct stat st;
+
+	if (fstat(fd, &st) || st.st_size != fsx_size)
+		return fsx_fail("file size differs from the model", st.st_size);
+	if (pread(fd, fsx_buf, fsx_size, 0) != fsx_size)
+		return fsx_fail("short full read", 0);
+	return fsx_compare(fsx_buf, 0, fsx_size);
+}
+
+static int fsx_save(const char *path)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (fd < 0 || write(fd, fsx_model, fsx_size) != fsx_size)
+		return fail("save model to %s", path);
+	close(fd);
+	return 0;
+}
+
+static int fsx(int argc, char **argv)
+{
+	unsigned long ops = argc >= 4 ? strtoul(argv[3], NULL, 10) : 10000;
+	int fd, dfd, err = 0;
+
+	fsx_state = argc >= 5 ? strtoull(argv[4], NULL, 10) | 1 : 88172645463325252ULL;
+	if (posix_memalign((void **)&fsx_dbuf, FSX_ALIGN, 16 * FSX_ALIGN))
+		return 2;
+	fd = open(argv[2], O_RDWR | O_CREAT | O_TRUNC, 0644);
+	dfd = open(argv[2], O_RDWR | O_DIRECT);
+	if (fd < 0 || dfd < 0)
+		return fail("open %s", argv[2]);
+	for (fsx_step = 1; fsx_step <= ops && !err; fsx_step++) {
+		switch (fsx_rnd() % 12) {
+		case 0: case 1: case 2: err = fsx_write(fd); break;
+		case 3: case 4: err = fsx_read(fd); break;
+		case 5: err = fsx_truncate(fd); break;
+		case 6: err = fsx_map(fd, true); break;
+		case 7: err = fsx_map(fd, false); break;
+		case 8: fsx_note("%lu fsync %ld%ld", 0, 0); err = fsync(fd) ? fsx_fail("fsync failed", 0) : 0; break;
+		case 9: err = fsx_direct(dfd, true); break;
+		case 10: err = fsx_direct(dfd, false); break;
+		default: err = fsx_check_all(fd); break;
+		}
+		if (!err && fsx_step % 1000 == 0)
+			err = fsx_check_all(fd);
+	}
+	if (!err)
+		err = fsx_check_all(fd);
+	close(dfd);
+	close(fd);
+	if (!err && argc >= 6)
+		err = fsx_save(argv[5]);
+	if (!err)
+		printf("fsx: %lu operations, final size %ld\n", ops, fsx_size);
+	return err;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && !strcmp(argv[1], "fsx"))
+		return fsx(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "rename2"))
 		return rename2(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "many"))
@@ -190,6 +395,7 @@ int main(int argc, char **argv)
 		return race(argc, argv);
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"
 			"       tlfs-test many DIR N\n"
-			"       tlfs-test race DIR N SECONDS\n");
+			"       tlfs-test race DIR N SECONDS\n"
+			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n");
 	return 2;
 }

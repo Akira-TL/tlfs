@@ -75,7 +75,7 @@ static int tx_alloc(void *ctx, u64 *bnr, void **data, void **handle)
 	mutex_lock(&fs->alloc_lock);
 	for (i = 0; i < fs->total_blocks - fs->data_start; i++) {
 		b = fs->data_start + (fs->alloc_hint - fs->data_start + i) % (fs->total_blocks - fs->data_start);
-		if (!fs->rc[b] && !test_bit(b, fs->pinned)) {
+		if (!fs->rc[b] && !test_bit(b, fs->pinned) && !test_bit(b, fs->reserved)) {
 			found = true;
 			break;
 		}
@@ -149,7 +149,7 @@ static void forget_dirty(struct tlfs_fs *fs, u64 bnr)
 	}
 }
 
-static int ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
+int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 {
 	u64 b;
 	int err = 0;
@@ -182,7 +182,7 @@ static int ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 
 static int tx_ref(void *ctx, u64 bnr, int delta)
 {
-	return ref_range(ctx, bnr, 1, delta);
+	return tlfs_ref_range(ctx, bnr, 1, delta);
 }
 
 static int tx_item_refs(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
@@ -195,7 +195,7 @@ static int tx_item_refs(void *ctx, const struct tlfs_key *key, const void *data,
 		return -EUCLEAN;
 	if (!le64_to_cpu(ext->bytenr))
 		return 0;
-	return ref_range(ctx, le64_to_cpu(ext->bytenr), le64_to_cpu(ext->blocks), delta);
+	return tlfs_ref_range(ctx, le64_to_cpu(ext->bytenr), le64_to_cpu(ext->blocks), delta);
 }
 
 const struct tlfs_tx_ops tlfs_tx_ops = {
@@ -266,7 +266,8 @@ int tlfs_tx_load(struct tlfs_fs *fs)
 	fs->rc_dirty = kvcalloc(BITS_TO_LONGS(fs->rc_pages), sizeof(long), GFP_KERNEL);
 	fs->fresh = kvcalloc(longs, sizeof(long), GFP_KERNEL);
 	fs->pinned = kvcalloc(longs, sizeof(long), GFP_KERNEL);
-	if (!fs->rc || !fs->rc_slot || !fs->rc_dirty || !fs->fresh || !fs->pinned)
+	fs->reserved = kvcalloc(longs, sizeof(long), GFP_KERNEL);
+	if (!fs->rc || !fs->rc_slot || !fs->rc_dirty || !fs->fresh || !fs->pinned || !fs->reserved)
 		return -ENOMEM;
 	for (p = 0; p < fs->rc_pages; p++) {
 		err = load_page(fs, p);
@@ -293,6 +294,7 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 	kvfree(fs->rc_dirty);
 	kvfree(fs->fresh);
 	kvfree(fs->pinned);
+	kvfree(fs->reserved);
 }
 
 int tlfs_tx_begin(struct tlfs_fs *fs)
@@ -486,4 +488,57 @@ void tlfs_commit_work(struct work_struct *work)
 	tlfs_commit(fs);
 	if (!fs->error && !sb_rdonly(fs->sb))
 		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+}
+
+static bool usable(struct tlfs_fs *fs, u64 b)
+{
+	return !fs->rc[b] && !test_bit(b, fs->pinned) && !test_bit(b, fs->reserved);
+}
+
+int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
+{
+	u64 span = fs->total_blocks - fs->data_start, i, b = 0, n = 0;
+
+	mutex_lock(&fs->alloc_lock);
+	for (i = 0; i < span; i++) {
+		b = fs->data_start + (fs->alloc_hint - fs->data_start + i) % span;
+		if (usable(fs, b))
+			break;
+	}
+	if (i < span)
+		for (n = 0; n < want && b + n < fs->total_blocks && usable(fs, b + n); n++)
+			set_bit(b + n, fs->reserved);
+	if (n) {
+		fs->free_blocks -= n;
+		fs->alloc_hint = b + n;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	*start = b;
+	*got = n;
+	return n ? 0 : -ENOSPC;
+}
+
+void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	u64 b;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count; b++)
+		if (test_and_clear_bit(b, fs->reserved))
+			fs->free_blocks++;
+	mutex_unlock(&fs->alloc_lock);
+}
+
+void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	u64 b;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count; b++) {
+		clear_bit(b, fs->reserved);
+		fs->rc[b] = 1;
+		set_bit(b, fs->fresh);
+		rc_touch(fs, b);
+	}
+	mutex_unlock(&fs->alloc_lock);
 }

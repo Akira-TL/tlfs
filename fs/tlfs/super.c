@@ -94,6 +94,7 @@ static int tlfs_sync_fs(struct super_block *sb, int wait)
 
 static void free_fs(struct tlfs_fs *fs)
 {
+	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	kfree(fs);
 }
@@ -113,6 +114,7 @@ static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
 	.free_inode = tlfs_free_inode,
 	.evict_inode = tlfs_evict_inode,
+	.write_inode = tlfs_write_inode,
 	.statfs = tlfs_statfs,
 	.sync_fs = tlfs_sync_fs,
 	.put_super = tlfs_put_super,
@@ -138,6 +140,11 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	mutex_init(&fs->alloc_lock);
 	xa_init(&fs->dirty);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
+	err = tlfs_endio_init(fs);
+	if (err) {
+		free_fs(fs);
+		return err;
+	}
 	sb->s_fs_info = fs;
 	sb->s_magic = TLFS_SUPER_MAGIC;
 	sb->s_op = &tlfs_super_ops;

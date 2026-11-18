@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/iomap.h>
+#include <linux/mm.h>
+#include <linux/pagemap.h>
+#include <linux/uio.h>
+#include <linux/writeback.h>
+
+#include "tlfs.h"
+
+struct extent {
+	u64 first;
+	u64 count;
+	u64 bytenr;
+	struct tlfs_key key;
+};
+
+static int find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct extent *x)
+{
+	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 };
+	struct tlfs_extent ext;
+	u16 size;
+	int err;
+
+	if (!block)
+		after = (struct tlfs_key){ ino, TLFS_EXTENT_KEY - 1, ~0ULL };
+	if (op)
+		err = tlfs_op_next(op, &after, &x->key, &ext, sizeof(ext), &size);
+	else
+		err = tlfs_main_next(fs, &after, &x->key, &ext, sizeof(ext), &size);
+	if (err && err != -EOVERFLOW)
+		return err;
+	if (x->key.objectid != ino || x->key.type != TLFS_EXTENT_KEY)
+		return -ENOENT;
+	if (err)
+		return -EUCLEAN;
+	x->count = le64_to_cpu(ext.blocks);
+	x->bytenr = le64_to_cpu(ext.bytenr);
+	if (size != sizeof(ext) || !x->count || !x->bytenr || x->count > x->key.offset + 1)
+		return -EUCLEAN;
+	x->first = x->key.offset + 1 - x->count;
+	return 0;
+}
+
+static int put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr)
+{
+	struct tlfs_key key = { ino, TLFS_EXTENT_KEY, first + count - 1 };
+	struct tlfs_extent ext = { cpu_to_le64(bytenr), cpu_to_le64(count), 0 };
+
+	return tlfs_op_put(op, &key, &ext, sizeof(ext), false);
+}
+
+static int set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr)
+{
+	struct tlfs_fs *fs = op->fs;
+	u64 dropped = 0;
+	struct extent x;
+	int err;
+
+	for (;;) {
+		u64 lo, hi;
+
+		err = find_extent(fs, op, inode->i_ino, first, &x);
+		if (err == -ENOENT)
+			break;
+		if (err)
+			return err;
+		if (x.first >= end)
+			break;
+		lo = max(x.first, first);
+		hi = min(x.first + x.count, end);
+		err = 0;
+		if (x.first < first)
+			err = tlfs_ref_range(fs, x.bytenr, first - x.first, 1);
+		if (!err && x.first + x.count > end)
+			err = tlfs_ref_range(fs, x.bytenr + end - x.first, x.first + x.count - end, 1);
+		if (!err)
+			err = tlfs_op_delete(op, &x.key);
+		if (!err && x.first < first)
+			err = put_extent(op, inode->i_ino, x.first, first - x.first, x.bytenr);
+		if (!err && x.first + x.count > end)
+			err = put_extent(op, inode->i_ino, end, x.first + x.count - end, x.bytenr + end - x.first);
+		if (err)
+			return err;
+		dropped += hi - lo;
+	}
+	if (bytenr) {
+		err = put_extent(op, inode->i_ino, first, end - first, bytenr);
+		if (err)
+			return err;
+		inode_add_bytes(inode, (end - first) << TLFS_BLOCK_SHIFT);
+	}
+	inode_sub_bytes(inode, dropped << TLFS_BLOCK_SHIFT);
+	return 0;
+}
+
+static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
+			    struct iomap *iomap, struct iomap *srcmap)
+{
+	u64 block = pos >> TLFS_BLOCK_SHIFT, end = (pos + length + TLFS_BLOCK_SIZE - 1) >> TLFS_BLOCK_SHIFT;
+	bool write = flags & (IOMAP_WRITE | IOMAP_ZERO);
+	struct iomap *map = write ? srcmap : iomap;
+	struct extent x;
+	int err;
+
+	err = find_extent(TLFS_FS(inode->i_sb), NULL, inode->i_ino, block, &x);
+	if (err && err != -ENOENT)
+		return err;
+	map->bdev = inode->i_sb->s_bdev;
+	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
+	map->flags = 0;
+	if (!err && x.first <= block) {
+		map->type = IOMAP_MAPPED;
+		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
+		end = min(end, x.first + x.count);
+	} else {
+		map->type = IOMAP_HOLE;
+		map->addr = IOMAP_NULL_ADDR;
+		if (!err)
+			end = min(end, x.first);
+	}
+	map->length = (end - block) << TLFS_BLOCK_SHIFT;
+	if (write) {
+		*iomap = *srcmap;
+		iomap->type = IOMAP_DELALLOC;
+		iomap->addr = IOMAP_NULL_ADDR;
+	}
+	return 0;
+}
+
+static const struct iomap_ops tlfs_iomap_ops = {
+	.iomap_begin = tlfs_iomap_begin,
+};
+
+static void finish_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
+{
+	struct inode *inode = ioend->io_inode;
+	u64 bytenr = ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+	u64 first = ioend->io_offset >> TLFS_BLOCK_SHIFT;
+	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
+	int err = ioend->io_error;
+	struct tlfs_op op;
+
+	if (!err)
+		err = tlfs_op_begin(fs, &op);
+	if (err) {
+		tlfs_unreserve(fs, bytenr, count);
+	} else {
+		tlfs_claim(fs, bytenr, count);
+		op.changed = true;
+		err = set_range(&op, inode, first, first + count, bytenr);
+		if (!err)
+			err = tlfs_op_write_inode(&op, inode, false);
+		tlfs_op_end(&op, err);
+	}
+	iomap_finish_ioends(ioend, err);
+}
+
+static void tlfs_endio_work(struct work_struct *work)
+{
+	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, endio_work);
+	struct iomap_ioend *ioend, *next;
+	LIST_HEAD(list);
+
+	spin_lock_irq(&fs->endio_lock);
+	list_splice_init(&fs->endio_list, &list);
+	spin_unlock_irq(&fs->endio_lock);
+	list_for_each_entry_safe(ioend, next, &list, io_list) {
+		list_del_init(&ioend->io_list);
+		finish_ioend(fs, ioend);
+	}
+}
+
+static void tlfs_end_bio(struct bio *bio)
+{
+	struct iomap_ioend *ioend = iomap_ioend_from_bio(bio);
+	struct tlfs_fs *fs = TLFS_FS(ioend->io_inode->i_sb);
+	unsigned long flags;
+
+	ioend->io_error = blk_status_to_errno(bio->bi_status);
+	spin_lock_irqsave(&fs->endio_lock, flags);
+	list_add_tail(&ioend->io_list, &fs->endio_list);
+	spin_unlock_irqrestore(&fs->endio_lock, flags);
+	queue_work(fs->endio_wq, &fs->endio_work);
+}
+
+int tlfs_endio_init(struct tlfs_fs *fs)
+{
+	spin_lock_init(&fs->endio_lock);
+	INIT_LIST_HEAD(&fs->endio_list);
+	INIT_WORK(&fs->endio_work, tlfs_endio_work);
+	fs->endio_wq = alloc_workqueue("tlfs-endio", WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+	return fs->endio_wq ? 0 : -ENOMEM;
+}
+
+void tlfs_endio_exit(struct tlfs_fs *fs)
+{
+	if (fs->endio_wq)
+		destroy_workqueue(fs->endio_wq);
+}
+
+static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct folio *folio, u64 pos,
+				    unsigned int len, u64 end_pos)
+{
+	struct iomap *map = &wpc->iomap;
+	struct inode *inode = wpc->inode;
+	u64 start, got;
+	int err;
+
+	if (map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) {
+		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
+		if (err)
+			return err;
+		map->type = IOMAP_MAPPED;
+		map->flags = 0;
+		map->bdev = inode->i_sb->s_bdev;
+		map->offset = pos;
+		map->addr = start << TLFS_BLOCK_SHIFT;
+		map->length = got << TLFS_BLOCK_SHIFT;
+	}
+	return iomap_add_to_ioend(wpc, folio, pos, end_pos, len);
+}
+
+static int tlfs_writeback_submit(struct iomap_writepage_ctx *wpc, int error)
+{
+	struct iomap_ioend *ioend = wpc->wb_ctx;
+
+	ioend->io_bio.bi_end_io = tlfs_end_bio;
+	return iomap_ioend_writeback_submit(wpc, error);
+}
+
+static const struct iomap_writeback_ops tlfs_writeback_ops = {
+	.writeback_range = tlfs_writeback_range,
+	.writeback_submit = tlfs_writeback_submit,
+};
+
+static int tlfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
+{
+	struct iomap_writepage_ctx wpc = {
+		.inode = mapping->host,
+		.wbc = wbc,
+		.ops = &tlfs_writeback_ops,
+	};
+
+	return iomap_writepages(&wpc);
+}
+
+static int tlfs_read_folio(struct file *file, struct folio *folio)
+{
+	iomap_bio_read_folio(folio, &tlfs_iomap_ops);
+	return 0;
+}
+
+static void tlfs_readahead(struct readahead_control *rac)
+{
+	iomap_bio_readahead(rac, &tlfs_iomap_ops);
+}
+
+const struct address_space_operations tlfs_aops = {
+	.read_folio = tlfs_read_folio,
+	.readahead = tlfs_readahead,
+	.writepages = tlfs_writepages,
+	.dirty_folio = iomap_dirty_folio,
+	.release_folio = iomap_release_folio,
+	.invalidate_folio = iomap_invalidate_folio,
+	.migrate_folio = filemap_migrate_folio,
+	.is_partially_uptodate = iomap_is_partially_uptodate,
+	.error_remove_folio = generic_error_remove_folio,
+};
+
+static int zero_eof(struct inode *inode, loff_t old, loff_t upto)
+{
+	loff_t end = min_t(loff_t, upto, round_up(old, TLFS_BLOCK_SIZE));
+
+	if (end <= old)
+		return 0;
+	return iomap_zero_range(inode, old, end - old, NULL, &tlfs_iomap_ops, NULL, NULL);
+}
+
+int tlfs_truncate(struct inode *inode, loff_t size)
+{
+	struct tlfs_op op;
+	u64 keep;
+	int err;
+
+	if (size < inode->i_size)
+		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, NULL, NULL);
+	else
+		err = zero_eof(inode, inode->i_size, size);
+	if (err)
+		return err;
+	truncate_setsize(inode, size);
+	keep = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
+	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	if (err)
+		return err;
+	op.changed = true;
+	err = set_range(&op, inode, keep, U64_MAX, 0);
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+	if (!err)
+		err = tlfs_op_write_inode(&op, inode, false);
+	return tlfs_op_end(&op, err);
+}
+
+static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	ssize_t ret;
+
+	if (!(iocb->ki_flags & IOCB_DIRECT))
+		return generic_file_read_iter(iocb, to);
+	if (!iov_iter_count(to))
+		return 0;
+	inode_lock_shared(inode);
+	ret = iomap_dio_rw(iocb, to, &tlfs_iomap_ops, NULL, 0, NULL, 0);
+	inode_unlock_shared(inode);
+	file_accessed(iocb->ki_filp);
+	return ret;
+}
+
+static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct file *file = iocb->ki_filp;
+	struct inode *inode = file_inode(file);
+	bool direct = iocb->ki_flags & IOCB_DIRECT;
+	loff_t pos;
+	ssize_t ret;
+
+	inode_lock(inode);
+	pos = iocb->ki_pos;
+	ret = generic_write_checks(iocb, from);
+	if (ret > 0) {
+		int err = file_modified(file);
+
+		if (!err && iocb->ki_pos > i_size_read(inode))
+			err = zero_eof(inode, i_size_read(inode), iocb->ki_pos);
+		pos = iocb->ki_pos;
+		iocb->ki_flags &= ~IOCB_DIRECT;
+		ret = err ? err : iomap_file_buffered_write(iocb, from, &tlfs_iomap_ops, NULL, NULL);
+	}
+	inode_unlock(inode);
+	if (ret > 0 && direct) {
+		int err = filemap_write_and_wait_range(inode->i_mapping, pos, pos + ret - 1);
+
+		if (err)
+			return err;
+		invalidate_mapping_pages(inode->i_mapping, pos >> PAGE_SHIFT, (pos + ret - 1) >> PAGE_SHIFT);
+	}
+	if (ret > 0)
+		ret = generic_write_sync(iocb, ret);
+	return ret;
+}
+
+static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
+{
+	struct inode *inode = file_inode(vmf->vma->vm_file);
+	vm_fault_t ret;
+
+	sb_start_pagefault(inode->i_sb);
+	file_update_time(vmf->vma->vm_file);
+	filemap_invalidate_lock_shared(inode->i_mapping);
+	ret = iomap_page_mkwrite(vmf, &tlfs_iomap_ops, NULL);
+	filemap_invalidate_unlock_shared(inode->i_mapping);
+	sb_end_pagefault(inode->i_sb);
+	return ret;
+}
+
+static const struct vm_operations_struct tlfs_vm_ops = {
+	.fault = filemap_fault,
+	.map_pages = filemap_map_pages,
+	.page_mkwrite = tlfs_page_mkwrite,
+};
+
+static int tlfs_mmap_prepare(struct vm_area_desc *desc)
+{
+	file_accessed(desc->file);
+	desc->vm_ops = &tlfs_vm_ops;
+	return 0;
+}
+
+static int tlfs_file_open(struct inode *inode, struct file *file)
+{
+	file->f_mode |= FMODE_CAN_ODIRECT;
+	return generic_file_open(inode, file);
+}
+
+static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	struct inode *inode = file_inode(file);
+	int err = file_write_and_wait_range(file, start, end);
+
+	if (!err)
+		err = sync_inode_metadata(inode, 1);
+	if (!err)
+		err = tlfs_commit(TLFS_FS(inode->i_sb));
+	return err;
+}
+
+const struct file_operations tlfs_file_operations = {
+	.llseek = generic_file_llseek,
+	.read_iter = tlfs_read_iter,
+	.write_iter = tlfs_write_iter,
+	.mmap_prepare = tlfs_mmap_prepare,
+	.open = tlfs_file_open,
+	.fsync = tlfs_fsync,
+	.splice_read = filemap_splice_read,
+	.splice_write = iter_file_splice_write,
+};

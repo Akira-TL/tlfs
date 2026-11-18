@@ -45,11 +45,6 @@ static const struct inode_operations tlfs_file_inode_operations = {
 	.getattr = tlfs_getattr,
 };
 
-static const struct file_operations tlfs_file_operations = {
-	.llseek = generic_file_llseek,
-	.read_iter = generic_file_read_iter,
-};
-
 static const struct inode_operations tlfs_symlink_inode_operations = {
 	.get_link = simple_get_link,
 	.setattr = tlfs_setattr,
@@ -71,6 +66,7 @@ static void set_ops(struct inode *inode)
 	case S_IFREG:
 		inode->i_op = &tlfs_file_inode_operations;
 		inode->i_fop = &tlfs_file_operations;
+		inode->i_mapping->a_ops = &tlfs_aops;
 		break;
 	case S_IFLNK:
 		inode->i_op = &tlfs_symlink_inode_operations;
@@ -313,12 +309,28 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 
 	if (err)
 		return err;
-	if ((attr->ia_valid & ATTR_SIZE) && attr->ia_size != inode->i_size)
-		return -EOPNOTSUPP;
+	if ((attr->ia_valid & ATTR_SIZE) && attr->ia_size != inode->i_size) {
+		inode_dio_wait(inode);
+		filemap_invalidate_lock(inode->i_mapping);
+		err = tlfs_truncate(inode, attr->ia_size);
+		filemap_invalidate_unlock(inode->i_mapping);
+		if (err)
+			return err;
+	}
 	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
 	if (err)
 		return err;
 	setattr_copy(idmap, inode, attr);
+	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
+}
+
+int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc)
+{
+	struct tlfs_op op;
+	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+
+	if (err)
+		return err;
 	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
 }
 
