@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/random.h>
 #include <linux/slab.h>
 
 #include "tlfs.h"
@@ -14,6 +15,8 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 
 void tlfs_free_inode(struct inode *inode)
 {
+	if (S_ISLNK(inode->i_mode))
+		kfree(inode->i_link);
 	kmem_cache_free(tlfs_inode_cache, TLFS_I(inode));
 }
 
@@ -37,9 +40,58 @@ void tlfs_inode_cache_exit(void)
 	kmem_cache_destroy(tlfs_inode_cache);
 }
 
+static const struct inode_operations tlfs_file_inode_operations = {
+	.setattr = tlfs_setattr,
+	.getattr = simple_getattr,
+};
+
+static const struct file_operations tlfs_file_operations = {
+	.llseek = generic_file_llseek,
+	.read_iter = generic_file_read_iter,
+};
+
+static const struct inode_operations tlfs_symlink_inode_operations = {
+	.get_link = simple_get_link,
+	.setattr = tlfs_setattr,
+	.getattr = simple_getattr,
+};
+
+static const struct inode_operations tlfs_special_inode_operations = {
+	.setattr = tlfs_setattr,
+	.getattr = simple_getattr,
+};
+
+static void set_ops(struct inode *inode)
+{
+	switch (inode->i_mode & S_IFMT) {
+	case S_IFDIR:
+		inode->i_op = &tlfs_dir_inode_operations;
+		inode->i_fop = &tlfs_dir_operations;
+		break;
+	case S_IFREG:
+		inode->i_op = &tlfs_file_inode_operations;
+		inode->i_fop = &tlfs_file_operations;
+		break;
+	case S_IFLNK:
+		inode->i_op = &tlfs_symlink_inode_operations;
+		break;
+	default:
+		inode->i_op = &tlfs_special_inode_operations;
+		init_special_inode(inode, inode->i_mode, inode->i_rdev);
+		break;
+	}
+}
+
 static struct timespec64 ts_from_disk(const struct tlfs_timespec *t)
 {
 	return (struct timespec64){ .tv_sec = le64_to_cpu(t->sec), .tv_nsec = le32_to_cpu(t->nsec) };
+}
+
+static void ts_to_disk(struct tlfs_timespec *t, struct timespec64 ts)
+{
+	t->sec = cpu_to_le64(ts.tv_sec);
+	t->nsec = cpu_to_le32(ts.tv_nsec);
+	t->reserved = 0;
 }
 
 static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
@@ -50,19 +102,97 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	i_uid_write(inode, le32_to_cpu(it->uid));
 	i_gid_write(inode, le32_to_cpu(it->gid));
 	set_nlink(inode, le32_to_cpu(it->nlink));
+	inode->i_rdev = new_decode_dev(le32_to_cpu(it->rdev));
 	inode->i_size = le64_to_cpu(it->size);
 	inode->i_blocks = le64_to_cpu(it->blocks) << (TLFS_BLOCK_SHIFT - 9);
 	inode->i_generation = (u32)le64_to_cpu(it->generation);
 	inode_set_atime_to_ts(inode, ts_from_disk(&it->atime));
 	inode_set_mtime_to_ts(inode, ts_from_disk(&it->mtime));
 	inode_set_ctime_to_ts(inode, ts_from_disk(&it->ctime));
+	ti->btime = ts_from_disk(&it->btime);
 	ti->parent = le64_to_cpu(it->parent);
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
 }
 
+static void fill_item(struct tlfs_inode_item *item, struct inode *inode)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	memset(item, 0, sizeof(*item));
+	item->size = cpu_to_le64(inode->i_size);
+	item->blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));
+	item->generation = cpu_to_le64(inode->i_generation);
+	item->parent = cpu_to_le64(ti->parent);
+	item->dir_seq = cpu_to_le64(ti->dir_seq);
+	item->mode = cpu_to_le32(inode->i_mode);
+	item->uid = cpu_to_le32(i_uid_read(inode));
+	item->gid = cpu_to_le32(i_gid_read(inode));
+	item->nlink = cpu_to_le32(inode->i_nlink);
+	item->rdev = cpu_to_le32(new_encode_dev(inode->i_rdev));
+	ts_to_disk(&item->atime, inode_get_atime(inode));
+	ts_to_disk(&item->mtime, inode_get_mtime(inode));
+	ts_to_disk(&item->ctime, inode_get_ctime(inode));
+	ts_to_disk(&item->btime, ti->btime);
+}
+
+int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
+{
+	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+
+	fill_item(&item, inode);
+	return tlfs_op_put(op, &key, &item, sizeof(item), !create);
+}
+
+static int read_symlink(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	loff_t len = inode->i_size, done = 0;
+	char *target;
+	u64 chunk;
+
+	if (len <= 0 || len >= PATH_MAX)
+		return -EUCLEAN;
+	target = kmalloc(len + 1, GFP_KERNEL);
+	if (!target)
+		return -ENOMEM;
+	for (chunk = 0; done < len; chunk++) {
+		struct tlfs_key key = { inode->i_ino, TLFS_INLINE_KEY, chunk };
+		u16 want = min_t(loff_t, len - done, TLFS_INLINE_CHUNK), size;
+		int err = tlfs_main_lookup(fs, &key, target + done, want, &size);
+
+		if (!err && size != want)
+			err = -EUCLEAN;
+		if (err) {
+			kfree(target);
+			return err == -ENOENT || err == -EOVERFLOW ? -EUCLEAN : err;
+		}
+		done += size;
+	}
+	target[len] = 0;
+	inode->i_link = target;
+	return 0;
+}
+
+int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len)
+{
+	unsigned int done;
+	u64 chunk = 0;
+	int err;
+
+	for (done = 0; done < len; done += TLFS_INLINE_CHUNK, chunk++) {
+		struct tlfs_key key = { inode->i_ino, TLFS_INLINE_KEY, chunk };
+
+		err = tlfs_op_put(op, &key, target + done, min_t(unsigned int, len - done, TLFS_INLINE_CHUNK),
+				  false);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
 struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 {
-	struct tlfs_fs *fs = TLFS_FS(sb);
 	struct tlfs_inode_item item;
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
 	struct inode *inode;
@@ -74,82 +204,120 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	down_read(&fs->main.lock);
-	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &key, &item,
-			       sizeof(item), &size);
-	up_read(&fs->main.lock);
+	err = tlfs_main_lookup(TLFS_FS(sb), &key, &item, sizeof(item), &size);
 	if (!err && size != sizeof(item))
 		err = -EUCLEAN;
+	if (!err) {
+		fill_inode(inode, &item);
+		if (S_ISLNK(inode->i_mode))
+			err = read_symlink(inode);
+	}
 	if (err) {
-		if (err == -EUCLEAN)
+		if (err == -EUCLEAN || err == -EOVERFLOW)
 			tlfs_err(sb, "inode %llu: damaged metadata", ino);
 		iget_failed(inode);
-		return ERR_PTR(err);
+		return ERR_PTR(err == -EOVERFLOW ? -EUCLEAN : err);
 	}
-	fill_inode(inode, &item);
-	if (S_ISDIR(inode->i_mode)) {
-		inode->i_op = &tlfs_dir_inode_operations;
-		inode->i_fop = &tlfs_dir_operations;
-	} else {
-		iget_failed(inode);
-		return ERR_PTR(-EUCLEAN);
-	}
+	set_ops(inode);
 	unlock_new_inode(inode);
 	return inode;
 }
 
-static void ts_to_disk(struct tlfs_timespec *t, struct timespec64 ts)
+struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev)
 {
-	t->sec = cpu_to_le64(ts.tv_sec);
-	t->nsec = cpu_to_le32(ts.tv_nsec);
-	t->reserved = 0;
-}
-
-int tlfs_write_inode_item(struct inode *inode)
-{
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	struct tlfs_inode *ti = TLFS_I(inode);
-	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
-	struct tlfs_inode_item item = { 0 };
-	u64 before;
+	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
+	struct tlfs_inode *ti;
+	struct inode *inode;
 	int err;
 
-	item.size = cpu_to_le64(inode->i_size);
-	item.blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));
-	item.generation = cpu_to_le64(inode->i_generation);
-	item.parent = cpu_to_le64(ti->parent);
-	item.dir_seq = cpu_to_le64(ti->dir_seq);
-	item.mode = cpu_to_le32(inode->i_mode);
-	item.uid = cpu_to_le32(i_uid_read(inode));
-	item.gid = cpu_to_le32(i_gid_read(inode));
-	item.nlink = cpu_to_le32(inode->i_nlink);
-	ts_to_disk(&item.atime, inode_get_atime(inode));
-	ts_to_disk(&item.mtime, inode_get_mtime(inode));
-	ts_to_disk(&item.ctime, inode_get_ctime(inode));
-	err = tlfs_tx_begin(fs);
+	inode = new_inode(dir->i_sb);
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	ti = TLFS_I(inode);
+	mutex_lock(&fs->alloc_lock);
+	inode->i_ino = fs->next_ino++;
+	mutex_unlock(&fs->alloc_lock);
+	inode_init_owner(idmap, inode, dir, mode);
+	inode->i_rdev = rdev;
+	inode->i_generation = get_random_u32();
+	ti->btime = simple_inode_init_ts(inode);
+	ti->parent = dir->i_ino;
+	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
+	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
+	set_ops(inode);
+	err = insert_inode_locked(inode);
+	if (err) {
+		tlfs_err(dir->i_sb, "inode %llu already in use", inode->i_ino);
+		make_bad_inode(inode);
+		iput(inode);
+		return ERR_PTR(-EUCLEAN);
+	}
+	return inode;
+}
+
+void tlfs_discard_inode(struct inode *inode)
+{
+	clear_nlink(inode);
+	discard_new_inode(inode);
+}
+
+static int delete_items(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_key after = { inode->i_ino, 0, 0 }, key;
+	struct tlfs_op op;
+	u8 *buf;
+	u16 size;
+	int err;
+
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	err = tlfs_op_begin(fs, &op);
 	if (err)
-		return err;
-	down_write(&fs->main.lock);
-	before = fs->main.root.bnr;
-	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->main.root, &key, &item, sizeof(item), true);
-	if (fs->main.root.bnr != before)
-		fs->main.moved = true;
-	up_write(&fs->main.lock);
-	if (err)
-		tlfs_abort(fs, err);
-	tlfs_tx_end(fs);
+		goto out;
+	for (;;) {
+		err = tlfs_op_next(&op, &after, &key, buf, TLFS_MAX_ITEM, &size);
+		if (err == -ENOENT || (!err && key.objectid != inode->i_ino)) {
+			err = 0;
+			break;
+		}
+		if (!err)
+			err = tlfs_op_delete(&op, &key);
+		if (err)
+			break;
+	}
+	tlfs_op_end(&op, err);
+out:
+	kfree(buf);
 	return err;
+}
+
+void tlfs_evict_inode(struct inode *inode)
+{
+	truncate_inode_pages_final(&inode->i_data);
+	if (!inode->i_nlink && !is_bad_inode(inode)) {
+		int err = delete_items(inode);
+
+		if (err && err != -EROFS)
+			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);
+	}
+	clear_inode(inode);
 }
 
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
+	struct tlfs_op op;
 	int err = setattr_prepare(idmap, dentry, attr);
 
 	if (err)
 		return err;
-	if (attr->ia_valid & ATTR_SIZE)
+	if ((attr->ia_valid & ATTR_SIZE) && attr->ia_size != inode->i_size)
 		return -EOPNOTSUPP;
+	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	if (err)
+		return err;
 	setattr_copy(idmap, inode, attr);
-	return tlfs_write_inode_item(inode);
+	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
 }

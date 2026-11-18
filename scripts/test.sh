@@ -8,7 +8,8 @@ work="$root/logs/test"
 rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases}
 cd "$work/initramfs"
 cp "$busybox" bin/busybox
-cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" bin/
+tools="$root/logs/build/tools"
+cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" bin/
 cp "$root/fs/tlfs/tlfs.ko" tlfs.ko
 cp "$root/tests/lib.sh" lib.sh
 if [ $# -gt 0 ]; then

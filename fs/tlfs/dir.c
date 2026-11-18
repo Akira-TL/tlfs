@@ -1,22 +1,403 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/fs_dirent.h>
+#include <linux/slab.h>
+
 #include "tlfs.h"
 
-static int tlfs_readdir(struct file *file, struct dir_context *ctx)
+struct entry {
+	u64 ino;
+	u64 index;
+	u8 type;
+};
+
+static struct tlfs_key hash_key(struct inode *dir, const struct qstr *name)
 {
-	dir_emit_dots(file, ctx);
+	return (struct tlfs_key){ dir->i_ino, TLFS_DIRENT_KEY, tlfs_name_hash(name->name, name->len) };
+}
+
+static int read_hash_item(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u8 *buf, u16 *size)
+{
+	struct tlfs_key key = hash_key(dir, name);
+	int err;
+
+	if (op)
+		err = tlfs_op_lookup(op, &key, buf, TLFS_MAX_ITEM, size);
+	else
+		err = tlfs_main_lookup(TLFS_FS(dir->i_sb), &key, buf, TLFS_MAX_ITEM, size);
+	return err == -EOVERFLOW ? -EUCLEAN : err;
+}
+
+static int find_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u8 *buf, struct entry *e,
+		      u16 *size, u16 *at)
+{
+	const struct tlfs_dirent *de;
+	int err = read_hash_item(op, dir, name, buf, size);
+
+	if (!err)
+		err = tlfs_dirent_find(buf, *size, name->name, name->len, at);
+	if (err)
+		return err;
+	de = (const struct tlfs_dirent *)(buf + *at);
+	e->ino = le64_to_cpu(de->ino);
+	e->index = le64_to_cpu(de->index);
+	e->type = de->type;
 	return 0;
+}
+
+static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
+{
+	struct tlfs_key hkey = hash_key(dir, name);
+	struct tlfs_key ikey = { dir->i_ino, TLFS_DIRINDEX_KEY, TLFS_I(dir)->dir_seq };
+	u16 len = tlfs_dirent_size(name->len), size = 0;
+	int err = read_hash_item(op, dir, name, buf, &size);
+	bool exists = !err;
+
+	if (err && err != -ENOENT)
+		return err;
+	if (!exists)
+		size = 0;
+	if (size + len > TLFS_MAX_ITEM)
+		return -ENOSPC;
+	tlfs_dirent_fill(buf + size, inode->i_ino, ikey.offset, fs_umode_to_dtype(inode->i_mode), name->name,
+			 name->len);
+	err = tlfs_op_put(op, &hkey, buf, size + len, exists);
+	if (!err)
+		err = tlfs_op_put(op, &ikey, buf + size, len, false);
+	if (err)
+		return err;
+	TLFS_I(dir)->dir_seq++;
+	dir->i_size += name->len;
+	return 0;
+}
+
+static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u8 *buf)
+{
+	struct tlfs_key hkey = hash_key(dir, name), ikey = { dir->i_ino, TLFS_DIRINDEX_KEY, 0 };
+	struct entry e;
+	u16 size, at, len;
+	int err = find_entry(op, dir, name, buf, &e, &size, &at);
+
+	if (err)
+		return err == -ENOENT ? -EUCLEAN : err;
+	len = tlfs_dirent_size(name->len);
+	memmove(buf + at, buf + at + len, size - at - len);
+	size -= len;
+	err = size ? tlfs_op_put(op, &hkey, buf, size, true) : tlfs_op_delete(op, &hkey);
+	ikey.offset = e.index;
+	if (!err)
+		err = tlfs_op_delete(op, &ikey);
+	if (!err)
+		dir->i_size -= name->len;
+	return err;
+}
+
+static void touch(struct inode *dir)
+{
+	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 }
 
 static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags)
 {
+	struct inode *inode = NULL;
+	struct entry e;
+	u16 size, at;
+	u8 *buf;
+	int err;
+
 	if (dentry->d_name.len > TLFS_NAME_LEN)
 		return ERR_PTR(-ENAMETOOLONG);
-	return d_splice_alias(NULL, dentry);
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+	err = find_entry(NULL, dir, &dentry->d_name, buf, &e, &size, &at);
+	kfree(buf);
+	if (!err)
+		inode = tlfs_iget(dir->i_sb, e.ino);
+	else if (err != -ENOENT)
+		inode = ERR_PTR(err);
+	return d_splice_alias(inode, dentry);
+}
+
+static int tlfs_readdir(struct file *file, struct dir_context *ctx)
+{
+	struct inode *dir = file_inode(file);
+	struct tlfs_key key;
+	u8 *buf;
+	u16 size;
+	int err = 0;
+
+	if (!dir_emit_dots(file, ctx))
+		return 0;
+	buf = kmalloc(tlfs_dirent_size(TLFS_NAME_LEN), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	for (;;) {
+		struct tlfs_key after = { dir->i_ino, TLFS_DIRINDEX_KEY, ctx->pos - 1 };
+		const struct tlfs_dirent *de;
+		const char *name;
+		u16 pos = 0;
+
+		err = tlfs_main_next(TLFS_FS(dir->i_sb), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
+		if (err == -ENOENT || (!err && (key.objectid != dir->i_ino || key.type != TLFS_DIRINDEX_KEY))) {
+			err = 0;
+			break;
+		}
+		if (!err && tlfs_dirent_next(buf, size, &pos, &de, &name) != 1)
+			err = -EUCLEAN;
+		if (err)
+			break;
+		if (!dir_emit(ctx, name, le16_to_cpu(de->name_len), le64_to_cpu(de->ino), de->type))
+			break;
+		ctx->pos = key.offset + 1;
+	}
+	kfree(buf);
+	return err == -EOVERFLOW ? -EUCLEAN : err;
+}
+
+static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
+		const char *symname)
+{
+	unsigned int len = symname ? strlen(symname) : 0;
+	struct inode *inode;
+	struct tlfs_op op;
+	u8 *buf;
+	int err;
+
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	inode = tlfs_new_inode(idmap, dir, mode, rdev);
+	if (IS_ERR(inode)) {
+		kfree(buf);
+		return PTR_ERR(inode);
+	}
+	if (symname) {
+		inode->i_size = len;
+		inode->i_link = kmemdup_nul(symname, len, GFP_NOFS);
+		if (!inode->i_link) {
+			err = -ENOMEM;
+			goto fail;
+		}
+	}
+	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	if (err)
+		goto fail;
+	err = tlfs_op_write_inode(&op, inode, true);
+	if (!err && symname)
+		err = tlfs_op_write_symlink(&op, inode, symname, len);
+	if (!err)
+		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+	if (!err) {
+		if (S_ISDIR(mode))
+			inc_nlink(dir);
+		touch(dir);
+		err = tlfs_op_write_inode(&op, dir, false);
+	}
+	err = tlfs_op_end(&op, err);
+	if (err)
+		goto fail;
+	kfree(buf);
+	d_instantiate_new(dentry, inode);
+	return 0;
+fail:
+	kfree(buf);
+	tlfs_discard_inode(inode);
+	return err;
+}
+
+static int tlfs_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
+{
+	return make(idmap, dir, dentry, mode | S_IFREG, 0, NULL);
+}
+
+static struct dentry *tlfs_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
+{
+	return ERR_PTR(make(idmap, dir, dentry, mode | S_IFDIR, 0, NULL));
+}
+
+static int tlfs_mknod(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev)
+{
+	return make(idmap, dir, dentry, mode, rdev, NULL);
+}
+
+static int tlfs_symlink(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, const char *symname)
+{
+	return make(idmap, dir, dentry, S_IFLNK | 0777, 0, symname);
+}
+
+static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentry)
+{
+	struct inode *inode = d_inode(old);
+	struct tlfs_op op;
+	u8 *buf;
+	int err;
+
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	if (!err) {
+		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+		if (!err) {
+			inc_nlink(inode);
+			inode_set_ctime_current(inode);
+			touch(dir);
+			err = tlfs_op_write_inode(&op, inode, false);
+		}
+		if (!err)
+			err = tlfs_op_write_inode(&op, dir, false);
+		err = tlfs_op_end(&op, err);
+	}
+	kfree(buf);
+	if (err)
+		return err;
+	ihold(inode);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
+static int drop_entry(struct inode *dir, struct dentry *dentry)
+{
+	struct inode *inode = d_inode(dentry);
+	bool is_dir = S_ISDIR(inode->i_mode);
+	struct tlfs_op op;
+	u8 *buf;
+	int err;
+
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	if (!err) {
+		err = remove_entry(&op, dir, &dentry->d_name, buf);
+		if (!err) {
+			if (is_dir) {
+				clear_nlink(inode);
+				drop_nlink(dir);
+			} else {
+				drop_nlink(inode);
+			}
+			inode_set_ctime_current(inode);
+			touch(dir);
+			err = tlfs_op_write_inode(&op, inode, false);
+		}
+		if (!err)
+			err = tlfs_op_write_inode(&op, dir, false);
+		err = tlfs_op_end(&op, err);
+	}
+	kfree(buf);
+	return err;
+}
+
+static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
+{
+	return drop_entry(dir, dentry);
+}
+
+static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
+{
+	if (d_inode(dentry)->i_size)
+		return -ENOTEMPTY;
+	return drop_entry(dir, dentry);
+}
+
+static void move_dir(struct inode *child, struct inode *from, struct inode *to)
+{
+	if (!S_ISDIR(child->i_mode) || from == to)
+		return;
+	TLFS_I(child)->parent = to->i_ino;
+	drop_nlink(from);
+	inc_nlink(to);
+}
+
+static int write_all(struct tlfs_op *op, struct inode **inodes, int n)
+{
+	int i, j, err;
+
+	for (i = 0; i < n; i++) {
+		if (!inodes[i])
+			continue;
+		for (j = 0; j < i && inodes[j] != inodes[i]; j++)
+			;
+		if (j < i)
+			continue;
+		err = tlfs_op_write_inode(op, inodes[i], false);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *old_dentry, struct inode *new_dir,
+		     struct dentry *new_dentry, unsigned int flags, u8 *buf)
+{
+	struct inode *old = d_inode(old_dentry), *new = d_inode(new_dentry);
+	const struct qstr *old_name = &old_dentry->d_name, *new_name = &new_dentry->d_name;
+	int err;
+
+	err = remove_entry(op, old_dir, old_name, buf);
+	if (!err && new)
+		err = remove_entry(op, new_dir, new_name, buf);
+	if (!err)
+		err = add_entry(op, new_dir, new_name, old, buf);
+	if (!err && (flags & RENAME_EXCHANGE))
+		err = add_entry(op, old_dir, old_name, new, buf);
+	if (err)
+		return err;
+	if (flags & RENAME_EXCHANGE) {
+		move_dir(old, old_dir, new_dir);
+		move_dir(new, new_dir, old_dir);
+	} else {
+		if (new && S_ISDIR(new->i_mode)) {
+			clear_nlink(new);
+			drop_nlink(new_dir);
+		} else if (new) {
+			drop_nlink(new);
+		}
+		move_dir(old, old_dir, new_dir);
+	}
+	inode_set_ctime_current(old);
+	if (new)
+		inode_set_ctime_current(new);
+	touch(old_dir);
+	touch(new_dir);
+	return write_all(op, (struct inode *[]){ old, new, old_dir, new_dir }, 4);
+}
+
+static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old_dentry,
+		       struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+	struct inode *new = d_inode(new_dentry);
+	struct tlfs_op op;
+	u8 *buf;
+	int err;
+
+	if (flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE))
+		return -EINVAL;
+	if (!(flags & RENAME_EXCHANGE) && new && S_ISDIR(new->i_mode) && new->i_size)
+		return -ENOTEMPTY;
+	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	err = tlfs_op_begin(TLFS_FS(old_dir->i_sb), &op);
+	if (!err)
+		err = tlfs_op_end(&op, do_rename(&op, old_dir, old_dentry, new_dir, new_dentry, flags, buf));
+	kfree(buf);
+	return err;
 }
 
 const struct inode_operations tlfs_dir_inode_operations = {
 	.lookup = tlfs_lookup,
+	.create = tlfs_create,
+	.mkdir = tlfs_mkdir,
+	.mknod = tlfs_mknod,
+	.symlink = tlfs_symlink,
+	.link = tlfs_link,
+	.unlink = tlfs_unlink,
+	.rmdir = tlfs_rmdir,
+	.rename = tlfs_rename,
 	.setattr = tlfs_setattr,
+	.getattr = simple_getattr,
 };
 
 const struct file_operations tlfs_dir_operations = {

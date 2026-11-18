@@ -24,6 +24,7 @@
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
 #define TLFS_BRANCH_NAME_LEN	63
+#define TLFS_INLINE_CHUNK	512
 
 #define TLFS_INODE_KEY		1
 #define TLFS_DIRENT_KEY		2

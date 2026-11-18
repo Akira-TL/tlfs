@@ -112,6 +112,7 @@ static void tlfs_put_super(struct super_block *sb)
 static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
 	.free_inode = tlfs_free_inode,
+	.evict_inode = tlfs_evict_inode,
 	.statfs = tlfs_statfs,
 	.sync_fs = tlfs_sync_fs,
 	.put_super = tlfs_put_super,

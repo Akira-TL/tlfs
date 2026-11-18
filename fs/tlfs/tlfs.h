@@ -54,8 +54,15 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
+	struct timespec64 btime;
 	u64 parent;
 	u64 dir_seq;
+};
+
+struct tlfs_op {
+	struct tlfs_fs *fs;
+	u64 before;
+	bool changed;
 };
 
 static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
@@ -83,8 +90,23 @@ int tlfs_commit(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
 
+int tlfs_op_begin(struct tlfs_fs *fs, struct tlfs_op *op);
+int tlfs_op_end(struct tlfs_op *op, int err);
+int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
+		 u16 *size);
+int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace);
+int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
+int tlfs_main_lookup(struct tlfs_fs *fs, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_main_next(struct tlfs_fs *fs, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
+		   u16 *size);
+
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
-int tlfs_write_inode_item(struct inode *inode);
+struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev);
+void tlfs_discard_inode(struct inode *inode);
+int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
+int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
+void tlfs_evict_inode(struct inode *inode);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
 struct inode *tlfs_alloc_inode(struct super_block *sb);
 void tlfs_free_inode(struct inode *inode);
