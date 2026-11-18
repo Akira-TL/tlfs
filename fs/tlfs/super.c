@@ -4,6 +4,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
+#include <linux/uaccess.h>
 
 #include "tlfs.h"
 
@@ -113,6 +114,83 @@ static void tlfs_put_super(struct super_block *sb)
 	sb->s_fs_info = NULL;
 }
 
+static void mark_shutdown(struct tlfs_fs *fs, const char *how)
+{
+	if (READ_ONCE(fs->shutdown))
+		return;
+	WRITE_ONCE(fs->shutdown, true);
+	pr_alert("tlfs (%s): shut down (%s)\n", fs->sb->s_id, how);
+}
+
+static int shutdown_fs(struct super_block *sb, u32 flags)
+{
+	struct tlfs_fs *fs = TLFS_FS(sb);
+	int err;
+
+	switch (flags) {
+	case FS_SHUTDOWN_FLAGS_DEFAULT:
+		err = bdev_freeze(sb->s_bdev);
+		if (err)
+			return err;
+		mark_shutdown(fs, "after flushing data and metadata");
+		bdev_thaw(sb->s_bdev);
+		return 0;
+	case FS_SHUTDOWN_FLAGS_LOGFLUSH:
+		tlfs_commit(fs);
+		mark_shutdown(fs, "after committing metadata");
+		return 0;
+	case FS_SHUTDOWN_FLAGS_NOLOGFLUSH:
+		mark_shutdown(fs, "without flushing");
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct super_block *sb = file_inode(file)->i_sb;
+	u32 flags;
+
+	switch (cmd) {
+	case FS_IOC_SHUTDOWN:
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+		if (get_user(flags, (u32 __user *)arg))
+			return -EFAULT;
+		return shutdown_fs(sb, flags);
+	default:
+		return -ENOTTY;
+	}
+}
+
+static void tlfs_shutdown(struct super_block *sb)
+{
+	mark_shutdown(TLFS_FS(sb), "device went away");
+}
+
+static int tlfs_freeze_fs(struct super_block *sb)
+{
+	struct tlfs_fs *fs = TLFS_FS(sb);
+	int err = tlfs_commit(fs);
+
+	if (err && err != -EIO)
+		return err;
+	WRITE_ONCE(fs->frozen, true);
+	cancel_delayed_work_sync(&fs->commit_work);
+	return 0;
+}
+
+static int tlfs_unfreeze_fs(struct super_block *sb)
+{
+	struct tlfs_fs *fs = TLFS_FS(sb);
+
+	WRITE_ONCE(fs->frozen, false);
+	if (!sb_rdonly(sb) && !READ_ONCE(fs->shutdown) && !fs->error)
+		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+	return 0;
+}
+
 static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
 	.free_inode = tlfs_free_inode,
@@ -121,6 +199,9 @@ static const struct super_operations tlfs_super_ops = {
 	.statfs = tlfs_statfs,
 	.sync_fs = tlfs_sync_fs,
 	.put_super = tlfs_put_super,
+	.freeze_fs = tlfs_freeze_fs,
+	.unfreeze_fs = tlfs_unfreeze_fs,
+	.shutdown = tlfs_shutdown,
 };
 
 static void cleanup_orphans(struct super_block *sb)

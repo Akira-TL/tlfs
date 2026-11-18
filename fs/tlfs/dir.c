@@ -443,4 +443,6 @@ const struct file_operations tlfs_dir_operations = {
 	.llseek = tlfs_dir_llseek,
 	.read = generic_read_dir,
 	.iterate_shared = tlfs_readdir,
+	.unlocked_ioctl = tlfs_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 };

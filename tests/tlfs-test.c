@@ -9,12 +9,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef FS_IOC_SHUTDOWN
+#define FS_IOC_SHUTDOWN _IOR('X', 125, __u32)
+#endif
 
 struct linux_dirent64 {
 	unsigned long long d_ino;
@@ -553,8 +559,24 @@ static int stress(int argc, char **argv)
 	return failed;
 }
 
+static int fs_control(int argc, char **argv)
+{
+	unsigned long cmd = !strcmp(argv[1], "freeze") ? FIFREEZE : !strcmp(argv[1], "thaw") ? FITHAW : FS_IOC_SHUTDOWN;
+	unsigned int flags = argc >= 4 ? (unsigned int)atoi(argv[3]) : 0;
+	int fd = open(argv[2], O_RDONLY);
+
+	if (fd < 0)
+		return fail("open %s", argv[2]);
+	if (ioctl(fd, cmd, cmd == FS_IOC_SHUTDOWN ? &flags : NULL))
+		return fail("%s", argv[1]);
+	close(fd);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && (!strcmp(argv[1], "shutdown") || !strcmp(argv[1], "freeze") || !strcmp(argv[1], "thaw")))
+		return fs_control(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "copy-direct"))
 		return copy_direct(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "stress"))
@@ -572,6 +594,8 @@ int main(int argc, char **argv)
 			"       tlfs-test race DIR N SECONDS\n"
 			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
 			"       tlfs-test copy-direct SRC DST\n"
-			"       tlfs-test stress DIR PROCS SECONDS\n");
+			"       tlfs-test stress DIR PROCS SECONDS\n"
+			"       tlfs-test shutdown MOUNTPOINT [0|1|2]\n"
+			"       tlfs-test freeze|thaw MOUNTPOINT\n");
 	return 2;
 }

@@ -303,6 +303,10 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 int tlfs_tx_begin(struct tlfs_fs *fs)
 {
 	down_read(&fs->commit_lock);
+	if (READ_ONCE(fs->shutdown)) {
+		up_read(&fs->commit_lock);
+		return -EIO;
+	}
 	if (fs->error) {
 		up_read(&fs->commit_lock);
 		return -EROFS;
@@ -458,11 +462,15 @@ int tlfs_commit(struct tlfs_fs *fs)
 	int err;
 
 	down_write(&fs->commit_lock);
+	if (READ_ONCE(fs->shutdown)) {
+		up_write(&fs->commit_lock);
+		return -EIO;
+	}
 	if (fs->error) {
 		up_write(&fs->commit_lock);
 		return -EROFS;
 	}
-	if (!fs->changed) {
+	if (!fs->changed || READ_ONCE(fs->frozen)) {
 		up_write(&fs->commit_lock);
 		return 0;
 	}
@@ -490,7 +498,7 @@ void tlfs_commit_work(struct work_struct *work)
 	struct tlfs_fs *fs = container_of(to_delayed_work(work), struct tlfs_fs, commit_work);
 
 	tlfs_commit(fs);
-	if (!fs->error && !sb_rdonly(fs->sb))
+	if (!fs->error && !READ_ONCE(fs->shutdown) && !READ_ONCE(fs->frozen) && !sb_rdonly(fs->sb))
 		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
 }
 

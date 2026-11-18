@@ -213,6 +213,8 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 	u64 start, got;
 	int err;
 
+	if (READ_ONCE(TLFS_FS(inode->i_sb)->shutdown))
+		return -EIO;
 	if (map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) {
 		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
 		if (err)
@@ -409,6 +411,8 @@ const struct file_operations tlfs_file_operations = {
 	.mmap_prepare = tlfs_mmap_prepare,
 	.open = tlfs_file_open,
 	.fsync = tlfs_fsync,
+	.unlocked_ioctl = tlfs_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 	.splice_read = filemap_splice_read,
 	.splice_write = iter_file_splice_write,
 };

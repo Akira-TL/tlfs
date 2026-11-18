@@ -62,6 +62,8 @@ int tlfs_main_lookup(struct tlfs_fs *fs, const struct tlfs_key *key, void *out, 
 {
 	int err;
 
+	if (READ_ONCE(fs->shutdown))
+		return -EIO;
 	down_read(&fs->main.lock);
 	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, key, out, room, size);
 	up_read(&fs->main.lock);
@@ -73,6 +75,8 @@ int tlfs_main_next(struct tlfs_fs *fs, const struct tlfs_key *after, struct tlfs
 {
 	int err;
 
+	if (READ_ONCE(fs->shutdown))
+		return -EIO;
 	down_read(&fs->main.lock);
 	err = tlfs_tree_next(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, after, key, out, room,
 			     size);

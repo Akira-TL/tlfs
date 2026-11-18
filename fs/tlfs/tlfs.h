@@ -32,6 +32,8 @@ struct tlfs_fs {
 	u64 generation;
 	bool changed;
 	int error;
+	bool shutdown;
+	bool frozen;
 	struct delayed_work commit_work;
 
 	struct tlfs_tree roots;
@@ -125,6 +127,7 @@ int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *t
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
+long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
