@@ -34,8 +34,8 @@ export TEST_DIR=/mnt/test
 export SCRATCH_DEV=/dev/vdc
 export SCRATCH_MNT=/mnt/scratch
 EOF
-watch=$(cat /opt/tlfs/watch 2>/dev/null || echo 600)
-(while sleep "$watch"; do
+watch=$(cat /opt/tlfs/watch 2>/dev/null || echo 0)
+[ "$watch" -gt 0 ] && (while sleep "$watch"; do
   echo w >/proc/sysrq-trigger
   echo l >/proc/sysrq-trigger
   dmesg | tail -n 300 | sed "s/^/tlfsxfs-watch: /" >/dev/console

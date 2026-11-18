@@ -36,7 +36,7 @@ run() {
   cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" "$run/payload/sbin/"
   cp "$root/tests/xfstests/init.sh" "$run/payload/opt/tlfs/init.sh"
   echo "$args" >"$run/payload/opt/tlfs/args"
-  echo "${TLFS_WATCH:-600}" >"$run/payload/opt/tlfs/watch"
+  echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
   tar -C "$run/payload" -cf "$run/payload.tar" .
   truncate -s 4G "$run/test.img" "$run/scratch.img"
   truncate -s 256M "$run/results.tar"
