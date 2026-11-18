@@ -121,6 +121,7 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 {
 	struct inode *dir = file_inode(file);
+	u64 last = *(u64 *)file->private_data;
 	struct tlfs_key key;
 	u8 *buf;
 	u16 size;
@@ -138,7 +139,8 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		u16 pos = 0;
 
 		err = tlfs_main_next(TLFS_FS(dir->i_sb), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
-		if (err == -ENOENT || (!err && (key.objectid != dir->i_ino || key.type != TLFS_DIRINDEX_KEY))) {
+		if (err == -ENOENT || (!err && (key.objectid != dir->i_ino || key.type != TLFS_DIRINDEX_KEY ||
+						 key.offset >= last))) {
 			err = 0;
 			break;
 		}
@@ -152,6 +154,32 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 	}
 	kfree(buf);
 	return err == -EOVERFLOW ? -EUCLEAN : err;
+}
+
+static int tlfs_dir_open(struct inode *inode, struct file *file)
+{
+	u64 *last = kmalloc(sizeof(*last), GFP_KERNEL);
+
+	if (!last)
+		return -ENOMEM;
+	*last = READ_ONCE(TLFS_I(inode)->dir_seq);
+	file->private_data = last;
+	return 0;
+}
+
+static int tlfs_dir_release(struct inode *inode, struct file *file)
+{
+	kfree(file->private_data);
+	return 0;
+}
+
+static loff_t tlfs_dir_llseek(struct file *file, loff_t offset, int whence)
+{
+	loff_t pos = generic_file_llseek(file, offset, whence);
+
+	if (pos == 0)
+		*(u64 *)file->private_data = READ_ONCE(TLFS_I(file_inode(file))->dir_seq);
+	return pos;
 }
 
 static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
@@ -410,7 +438,9 @@ const struct inode_operations tlfs_dir_inode_operations = {
 };
 
 const struct file_operations tlfs_dir_operations = {
-	.llseek = generic_file_llseek,
+	.open = tlfs_dir_open,
+	.release = tlfs_dir_release,
+	.llseek = tlfs_dir_llseek,
 	.read = generic_read_dir,
 	.iterate_shared = tlfs_readdir,
 };
