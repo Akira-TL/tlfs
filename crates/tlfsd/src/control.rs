@@ -221,7 +221,14 @@ impl Control {
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
         )
-        .map_err(|e| failure("not_found", format!("{path}: {e}")))
+        .map_err(|e| {
+            let kind = if matches!(e, rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) {
+                "permission"
+            } else {
+                "not_found"
+            };
+            failure(kind, format!("{path}: {e}"))
+        })
     }
 
     fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Failure> {
