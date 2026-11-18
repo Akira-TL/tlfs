@@ -11,9 +11,9 @@ const MORE: u16 = 0x8000;
 const ENTRY_VERSION: u8 = 1;
 const ENTRY_CONFLICT: u8 = 2;
 const ENTRY_RESOLVED: u8 = 3;
+const ENTRY_PRUNED_RUN: u8 = 4;
 const BODY_CHECKPOINT: u8 = 0;
 const BODY_DELTA: u8 = 1;
-const BODY_PRUNED: u8 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreError(pub String);
@@ -272,8 +272,18 @@ impl ManagedFile {
             self.sink.lines_done = self.next_id;
         }
         let mut log = Out(Vec::new());
-        for number in self.sink.versions_done..self.versions.len() {
+        let mut number = self.sink.versions_done;
+        while number < self.versions.len() {
             let version = &self.versions[number];
+            if version.pruned {
+                let run = self.versions[number..].iter().take_while(|v| v.pruned).count();
+                let mut p = Out(Vec::new());
+                p.u64(number as u64);
+                p.u64(run as u64);
+                log.entry(ENTRY_PRUNED_RUN, p);
+                number += run;
+                continue;
+            }
             let mut p = Out(Vec::new());
             let since = version.info.time.duration_since(UNIX_EPOCH).unwrap_or_default();
             p.u64(version.info.number);
@@ -289,11 +299,6 @@ impl ManagedFile {
                     p.u8(1);
                     p.u64(group);
                 }
-            }
-            if version.pruned {
-                p.u8(BODY_PRUNED);
-                log.entry(ENTRY_VERSION, p);
-                continue;
             }
             let full = version.lines.len() * 4;
             let hunks = match number.checked_sub(1).map(|n| &self.versions[n]) {
@@ -324,6 +329,7 @@ impl ManagedFile {
                 }
             }
             log.entry(ENTRY_VERSION, p);
+            number += 1;
         }
         self.sink.versions_done = self.versions.len();
         for conflict in &self.conflicts[self.sink.conflicts_done..] {
@@ -390,12 +396,6 @@ impl ManagedFile {
                 let group = if p.u8()? == 1 { Some(p.u64()?) } else { None };
                 let lines = match p.u8()? {
                     BODY_CHECKPOINT => p.ids()?,
-                    BODY_PRUNED => {
-                        let info = VersionInfo { number, time, origin, writer, group };
-                        let shape = Shape { eol, final_newline };
-                        self.versions.push(Version { info, lines: Arc::new(Vec::new()), shape, pruned: true, cost: 0 });
-                        return Ok(());
-                    }
                     BODY_DELTA => {
                         let previous = self.versions.last().ok_or_else(|| corrupt("delta before any version"))?;
                         let mut lines = Vec::new();
@@ -436,6 +436,15 @@ impl ManagedFile {
                     resolved: false,
                 };
                 self.conflicts.push(conflict);
+            }
+            ENTRY_PRUNED_RUN => {
+                let (first, count) = (p.u64()?, p.u64()?);
+                if first != self.versions.len() as u64 {
+                    return Err(corrupt("cleared versions out of order"));
+                }
+                for number in first..first + count {
+                    self.versions.push(Version::cleared(number));
+                }
             }
             ENTRY_RESOLVED => {
                 let id = p.u64()?;

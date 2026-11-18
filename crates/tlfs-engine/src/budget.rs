@@ -1,29 +1,32 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use crate::history::{EditError, Engine, LineId, ManagedFile, Writer};
+use crate::history::{EditError, Engine, LineId, ManagedFile, Version, Writer};
 use crate::merge::changes;
 use crate::text::{self, BLOCK_HEADER, BLOCK_SIZE, BUDGET_BLOCKS};
 
 const VERSION_COST: usize = 64;
+const PRUNED_RUN_COST: usize = 24;
 
 pub(crate) fn log_cost(previous: Option<&[LineId]>, lines: &[LineId]) -> usize {
     VERSION_COST
         + match previous {
-            Some(previous) => changes(previous, lines).iter().map(|h| 12 + 4 * h.lines.len()).sum(),
+            Some(previous) => 2 * changes(previous, lines).iter().map(|h| 12 + 4 * h.lines.len()).sum::<usize>(),
             None => 4 * lines.len(),
         }
 }
 
 impl ManagedFile {
-    fn retained(&self) -> impl Iterator<Item = &crate::history::Version> {
+    fn retained(&self) -> impl Iterator<Item = &Version> {
         self.versions.iter().filter(|v| !v.pruned)
     }
 
     pub fn usage_blocks(&self) -> usize {
         let live: BTreeSet<LineId> = self.retained().flat_map(|v| v.lines.iter().copied()).collect();
         let records = text::blocks_needed(live.iter().map(|id| self.texts[id].len()));
-        let log: usize = self.retained().map(|v| v.cost).sum();
+        let runs = self.versions.iter().zip(self.versions.iter().skip(1)).filter(|(a, b)| !a.pruned && b.pruned).count()
+            + self.versions.first().is_some_and(|v| v.pruned) as usize;
+        let log: usize = self.retained().map(|v| v.cost).sum::<usize>() + runs * PRUNED_RUN_COST;
         records + log.div_ceil(BLOCK_SIZE - BLOCK_HEADER)
     }
 
@@ -33,10 +36,7 @@ impl ManagedFile {
     }
 
     fn prune(&mut self, index: usize) {
-        let version = &mut self.versions[index];
-        version.pruned = true;
-        version.lines = Arc::new(Vec::new());
-        version.cost = 0;
+        self.versions[index] = Version::cleared(index as u64);
         let previous = self.versions[..index].iter().rev().find(|v| !v.pruned).map(|v| Arc::clone(&v.lines));
         if let Some(next) = self.versions[index + 1..].iter_mut().find(|v| !v.pruned) {
             next.cost = log_cost(previous.as_deref().map(Vec::as_slice), &next.lines);

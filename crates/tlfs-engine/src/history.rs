@@ -138,6 +138,18 @@ pub(crate) struct Version {
     pub(crate) cost: usize,
 }
 
+impl Version {
+    pub(crate) fn cleared(number: u64) -> Version {
+        Version {
+            info: VersionInfo { number, time: std::time::UNIX_EPOCH, origin: Origin::Edit, writer: None, group: None },
+            lines: Arc::new(Vec::new()),
+            shape: Shape { eol: crate::text::Eol::Lf, final_newline: true },
+            pruned: true,
+            cost: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ManagedFile {
     pub(crate) texts: HashMap<LineId, Vec<u8>>,
