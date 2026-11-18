@@ -1,45 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread::sleep;
-use std::time::Duration;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
-struct Mount {
-    point: PathBuf,
-    daemon: Child,
-}
+mod common;
 
-impl Mount {
-    fn start(backing: &Path, point: &Path) -> Mount {
-        let daemon = Command::new(env!("CARGO_BIN_EXE_tlfsd"))
-            .arg(backing)
-            .arg(point)
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start tlfsd");
-        let mount = Mount { point: point.to_path_buf(), daemon };
-        for _ in 0..100 {
-            let mounts = fs::read_to_string("/proc/self/mounts").unwrap();
-            if mounts.lines().any(|line| {
-                let f: Vec<&str> = line.split(' ').collect();
-                f.get(1).copied() == point.to_str() && f.get(2).is_some_and(|t| t.starts_with("fuse"))
-            }) {
-                return mount;
-            }
-            sleep(Duration::from_millis(50));
-        }
-        panic!("tlfs did not mount on {}", point.display());
-    }
-}
-
-impl Drop for Mount {
-    fn drop(&mut self) {
-        let _ = Command::new("fusermount3").arg("-u").arg(&self.point).status();
-        let _ = self.daemon.wait();
-    }
-}
+use common::Mount;
 
 fn have(program: &str) -> bool {
     Command::new("sh").arg("-c").arg(format!("command -v {program}")).stdout(Stdio::null()).status().unwrap().success()
@@ -58,7 +25,7 @@ fn snapshot(dir: &Path) -> BTreeMap<String, (u32, Vec<u8>)> {
             let entry = entry.unwrap();
             let path = entry.path();
             let name = path.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
-            if name.starts_with(".git/") || name == ".git" {
+            if [".git", ".tlfs"].iter().any(|skip| name == *skip || name.starts_with(&format!("{skip}/"))) {
                 continue;
             }
             let meta = fs::symlink_metadata(&path).unwrap();
@@ -110,19 +77,13 @@ fn scenarios() -> Vec<(&'static str, String)> {
 
 #[test]
 fn programs_see_an_ordinary_directory() {
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("save-patterns-{}", std::process::id()));
-    let (backing, point, plain) = (base.join("backing"), base.join("mnt"), base.join("plain"));
-    for dir in [&backing, &point, &plain] {
-        fs::create_dir_all(dir).unwrap();
+    let mount = Mount::start("save-patterns");
+    let plain = mount.base.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    for (name, script) in scenarios() {
+        run(&mount.point, &script);
+        run(&plain, &script);
+        assert_eq!(snapshot(&mount.point), snapshot(&plain), "trees differ after {name}");
     }
-    {
-        let _mount = Mount::start(&backing, &point);
-        for (name, script) in scenarios() {
-            run(&point, &script);
-            run(&plain, &script);
-            assert_eq!(snapshot(&point), snapshot(&plain), "trees differ after {name}");
-        }
-        assert_eq!(snapshot(&point), snapshot(&backing), "mount and backing differ");
-    }
-    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(snapshot(&mount.point), snapshot(&mount.backing), "mount and backing differ");
 }

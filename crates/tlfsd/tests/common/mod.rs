@@ -1,0 +1,66 @@
+#![allow(dead_code)]
+
+use std::fs;
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+
+use tlfs_proto::{Request, Response};
+
+pub struct Mount {
+    pub base: PathBuf,
+    pub backing: PathBuf,
+    pub point: PathBuf,
+    daemon: Child,
+}
+
+fn mounted(point: &Path) -> bool {
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap();
+    mounts.lines().any(|line| {
+        let fields: Vec<&str> = line.split(' ').collect();
+        fields.get(1).copied() == point.to_str() && fields.get(2).is_some_and(|t| t.starts_with("fuse"))
+    })
+}
+
+impl Mount {
+    pub fn start(name: &str) -> Mount {
+        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        let (backing, point) = (base.join("backing"), base.join("mnt"));
+        fs::create_dir_all(&backing).unwrap();
+        fs::create_dir_all(&point).unwrap();
+        let daemon = Command::new(env!("CARGO_BIN_EXE_tlfsd"))
+            .arg(&backing)
+            .arg(&point)
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start tlfsd");
+        let mount = Mount { base, backing, point, daemon };
+        let socket = tlfs_proto::socket_in(&fs::canonicalize(&mount.backing).unwrap());
+        for _ in 0..100 {
+            if mounted(&mount.point) && socket.exists() {
+                return mount;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        panic!("tlfs did not come up on {}", mount.point.display());
+    }
+
+    pub fn call(&self, request: &Request) -> Response {
+        let socket = tlfs_proto::socket_in(&fs::canonicalize(&self.backing).unwrap());
+        let stream = UnixStream::connect(socket).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        tlfs_proto::send(&mut writer, request).unwrap();
+        tlfs_proto::receive(&mut BufReader::new(stream)).unwrap().unwrap()
+    }
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        let _ = Command::new("fusermount3").arg("-u").arg(&self.point).status();
+        let _ = self.daemon.wait();
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}

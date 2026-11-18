@@ -1,4 +1,5 @@
 mod attr;
+mod control;
 mod fs;
 mod handles;
 mod nodes;
@@ -40,7 +41,19 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let filesystem = match fs::Tlfs::new(&args.backing, args.passthrough) {
+    let backing = match std::fs::canonicalize(&args.backing) {
+        Ok(path) if !path.to_string_lossy().contains(',') => path,
+        Ok(path) => {
+            eprintln!("tlfsd: {} contains a comma, which mount options cannot carry", path.display());
+            return ExitCode::from(2);
+        }
+        Err(err) => {
+            eprintln!("tlfsd: cannot open {}: {err}", args.backing.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let socket = tlfs_proto::socket_in(&backing);
+    let filesystem = match fs::Tlfs::new(&backing, args.passthrough) {
         Ok(filesystem) => filesystem,
         Err(err) => {
             eprintln!("tlfsd: cannot open {}: {err}", args.backing.display());
@@ -48,8 +61,11 @@ fn main() -> ExitCode {
         }
     };
     let mut config = Config::default();
-    config.mount_options =
-        vec![MountOption::FSName("tlfs".into()), MountOption::Subtype("tlfs".into()), MountOption::DefaultPermissions];
+    config.mount_options = vec![
+        MountOption::FSName(format!("{}{}", tlfs_proto::FSNAME_PREFIX, socket.display())),
+        MountOption::Subtype("tlfs".into()),
+        MountOption::DefaultPermissions,
+    ];
     if args.allow_other {
         config.acl = fuser::SessionACL::All;
     }
@@ -59,10 +75,23 @@ fn main() -> ExitCode {
         args.mountpoint.display(),
         if args.passthrough { "on" } else { "off" }
     );
-    match fuser::mount(filesystem, &args.mountpoint, &config) {
-        Ok(()) => ExitCode::SUCCESS,
+    let nodes = filesystem.shared_nodes();
+    let session = match fuser::spawn_mount(filesystem, &args.mountpoint, &config) {
+        Ok(session) => session,
         Err(err) => {
             eprintln!("tlfsd: mount failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(err) = control::Control::start(&socket, nodes, session.notifier()) {
+        eprintln!("tlfsd: cannot listen on {}: {err}", socket.display());
+        let _ = session.umount_and_join();
+        return ExitCode::FAILURE;
+    }
+    match session.join() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("tlfsd: session ended: {err}");
             ExitCode::FAILURE
         }
     }

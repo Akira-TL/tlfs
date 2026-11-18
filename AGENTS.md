@@ -17,3 +17,4 @@
 | --- | --- |
 | 第一次接手；理解行管理、存储布局、合并与冲突、接口和测试接缝 | [docs/design.md](docs/design.md) |
 | 构建、挂载与卸载、跑测试；改守护进程的节点表、句柄表或内核直通 | [docs/development.md](docs/development.md) |
+| 改版本引擎、控制套接字协议、控制命令行，或排查按行编辑 | [docs/development.md](docs/development.md)「行管理」「控制命令行」 |

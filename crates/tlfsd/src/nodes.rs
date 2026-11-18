@@ -84,6 +84,10 @@ impl Nodes {
         }
     }
 
+    pub fn ino_of(&self, stat: &Stat) -> Option<u64> {
+        self.by_key.get(&key_of(stat)).copied()
+    }
+
     pub fn backing(&self, ino: u64) -> Option<Arc<BackingId>> {
         self.by_ino.get(&ino).and_then(|node| node.backing.upgrade())
     }

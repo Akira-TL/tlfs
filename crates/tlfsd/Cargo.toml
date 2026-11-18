@@ -7,3 +7,9 @@ license.workspace = true
 [dependencies]
 fuser.workspace = true
 rustix.workspace = true
+tlfs-engine = { path = "../tlfs-engine" }
+tlfs-proto = { path = "../tlfs-proto" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tlfs-proto = { path = "../tlfs-proto" }

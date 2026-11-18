@@ -1,0 +1,237 @@
+use std::io::{BufReader, Read};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Component, Path};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+use fuser::{INodeNo, Notifier};
+use rustix::fs::{Mode, OFlags, ResolveFlags};
+use tlfs_engine::{EditError, Engine, Origin, Writer, text::Rejection};
+use tlfs_proto::{CONTROL_DIR, Edited, FileEdit, Request, Response, VersionEntry, WriterInfo};
+
+use crate::nodes::{self, Nodes};
+
+struct Caller {
+    uid: u32,
+    gid: u32,
+    pid: u32,
+}
+
+pub struct Control {
+    engine: Mutex<Engine>,
+    nodes: Arc<Mutex<Nodes>>,
+    notifier: Notifier,
+}
+
+fn failure(kind: &str, message: impl std::fmt::Display) -> Response {
+    Response::Error { kind: kind.into(), message: message.to_string() }
+}
+
+fn edit_failure(err: EditError) -> Response {
+    let kind = match &err {
+        EditError::NotManaged => "not_managed",
+        EditError::UnknownVersion(_) => "unknown_version",
+        EditError::StaleBase { .. } => "stale_base",
+        EditError::Overlap { .. } | EditError::OutOfRange { .. } => "bad_edit",
+        EditError::Rejected(Rejection::NotUtf8 | Rejection::HasNul) => "not_text",
+        EditError::Rejected(_) => "too_large",
+    };
+    failure(kind, err)
+}
+
+fn checked_path(path: &str) -> Result<&str, Response> {
+    let mut components = Path::new(path).components();
+    let first = components.next();
+    let valid = matches!(first, Some(Component::Normal(name)) if name != CONTROL_DIR)
+        && components.all(|c| matches!(c, Component::Normal(_)));
+    if valid { Ok(path) } else { Err(failure("bad_path", format!("{path:?} is not a path inside the mount"))) }
+}
+
+fn permitted(stat: &rustix::fs::Stat, caller: &Caller, write: bool) -> bool {
+    if caller.uid == 0 {
+        return true;
+    }
+    let bits = if caller.uid == stat.st_uid {
+        stat.st_mode >> 6
+    } else if caller.gid == stat.st_gid {
+        stat.st_mode >> 3
+    } else {
+        stat.st_mode
+    };
+    bits & if write { 0o2 } else { 0o4 } != 0
+}
+
+fn read_proc(pid: u32, name: &str) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/{name}")).unwrap_or_default()
+}
+
+fn writer_of(caller: &Caller, requested_agent: Option<String>) -> Writer {
+    let program = String::from_utf8_lossy(&read_proc(caller.pid, "comm")).trim_end().to_owned();
+    let agent = requested_agent.or_else(|| {
+        let prefix = format!("{}=", tlfs_proto::AGENT_ENV);
+        read_proc(caller.pid, "environ")
+            .split(|&b| b == 0)
+            .find_map(|var| var.strip_prefix(prefix.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
+    });
+    Writer { uid: caller.uid, pid: caller.pid, program, agent }
+}
+
+fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
+    VersionEntry {
+        number: info.number,
+        unix_time: info.time.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        origin: match info.origin {
+            Origin::Activation => "activation",
+            Origin::Edit => "edit",
+            Origin::External => "external",
+        }
+        .into(),
+        writer: info.writer.as_ref().map(|w| WriterInfo {
+            uid: w.uid,
+            pid: w.pid,
+            program: w.program.clone(),
+            agent: w.agent.clone(),
+        }),
+    }
+}
+
+impl Control {
+    pub fn start(socket: &Path, nodes: Arc<Mutex<Nodes>>, notifier: Notifier) -> std::io::Result<()> {
+        if let Some(dir) = socket.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let _ = std::fs::remove_file(socket);
+        let listener = UnixListener::bind(socket)?;
+        rustix::fs::chmod(socket, Mode::from_raw_mode(0o666))?;
+        let control = Arc::new(Control { engine: Mutex::new(Engine::default()), nodes, notifier });
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let control = Arc::clone(&control);
+                std::thread::spawn(move || control.serve(stream));
+            }
+        });
+        Ok(())
+    }
+
+    fn serve(&self, stream: UnixStream) {
+        let Ok(cred) = rustix::net::sockopt::socket_peercred(&stream) else { return };
+        let caller =
+            Caller { uid: cred.uid.as_raw(), gid: cred.gid.as_raw(), pid: cred.pid.as_raw_nonzero().get() as u32 };
+        let Ok(mut writer) = stream.try_clone() else { return };
+        let mut reader = BufReader::new(stream);
+        while let Ok(Some(request)) = tlfs_proto::receive::<Request>(&mut reader) {
+            let response = self.handle(&caller, request);
+            if tlfs_proto::send(&mut writer, &response).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn engine(&self) -> std::sync::MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Response> {
+        let root =
+            self.nodes.lock().unwrap_or_else(|p| p.into_inner()).fd(nodes::ROOT).map_err(|e| failure("io", e))?;
+        let flags = if write { OFlags::RDWR } else { OFlags::RDONLY };
+        let fd = rustix::fs::openat2(
+            root.as_fd(),
+            path,
+            flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(|e| failure("not_found", format!("{path}: {e}")))?;
+        let stat = rustix::fs::fstat(&fd).map_err(|e| failure("io", e))?;
+        if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+            return Err(failure("not_text", format!("{path} is not a regular file")));
+        }
+        if !permitted(&stat, caller, write) {
+            return Err(failure("permission", format!("{path}: permission denied")));
+        }
+        Ok(fd)
+    }
+
+    fn handle(&self, caller: &Caller, request: Request) -> Response {
+        let result = match request {
+            Request::Status { path } => self.status(caller, &path),
+            Request::Log { path } => self.log(caller, &path),
+            Request::Show { path, version } => self.show(caller, &path, version),
+            Request::Edit { agent, files } => self.edit(caller, agent, files),
+        };
+        result.unwrap_or_else(|response| response)
+    }
+
+    fn status(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+        self.open(checked_path(path)?, caller, false)?;
+        let version = self.engine().file(path).map(|file| file.current_number());
+        Ok(Response::Status { managed: version.is_some(), version })
+    }
+
+    fn log(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+        self.open(checked_path(path)?, caller, false)?;
+        let engine = self.engine();
+        let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
+        Ok(Response::Log { versions: file.history().map(version_entry).collect() })
+    }
+
+    fn show(&self, caller: &Caller, path: &str, version: Option<u64>) -> Result<Response, Response> {
+        let fd = self.open(checked_path(path)?, caller, false)?;
+        let content = match self.engine().file(path) {
+            Some(file) => file.content(version).map_err(edit_failure)?,
+            None if version.is_none() => read_all(&fd).map_err(|e| failure("io", e))?,
+            None => return Err(edit_failure(EditError::NotManaged)),
+        };
+        Ok(Response::Show { content: String::from_utf8_lossy(&content).into_owned() })
+    }
+
+    fn edit(&self, caller: &Caller, agent: Option<String>, files: Vec<FileEdit>) -> Result<Response, Response> {
+        let [file]: [FileEdit; 1] = files.try_into().map_err(|_| {
+            failure("unsupported", "an edit request names exactly one file until multi-file edits land")
+        })?;
+        let path = checked_path(&file.path)?;
+        let fd = self.open(path, caller, true)?;
+        let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
+        let replaces = file
+            .replaces
+            .into_iter()
+            .map(|r| tlfs_engine::Replace {
+                start: r.start,
+                delete: r.delete,
+                lines: r.lines.into_iter().map(String::into_bytes).collect(),
+            })
+            .collect();
+        let writer = writer_of(caller, agent);
+        let applied = self.engine().edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
+        write_all(&fd, &applied.content).map_err(|e| failure("io", e))?;
+        self.invalidate(&fd);
+        Ok(Response::Edited { files: vec![Edited { path: path.to_owned(), version: applied.version }] })
+    }
+
+    fn invalidate(&self, fd: &OwnedFd) {
+        let Ok(stat) = rustix::fs::fstat(fd) else { return };
+        let ino = self.nodes.lock().unwrap_or_else(|p| p.into_inner()).ino_of(&stat);
+        if let Some(ino) = ino {
+            let _ = self.notifier.inval_inode(INodeNo(ino), 0, 0);
+        }
+    }
+}
+
+fn read_all(fd: &OwnedFd) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::from(fd.try_clone()?);
+    let mut out = Vec::new();
+    std::io::Seek::rewind(&mut file)?;
+    file.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn write_all(fd: &OwnedFd, content: &[u8]) -> std::io::Result<()> {
+    let mut written = 0;
+    while written < content.len() {
+        written += rustix::io::pwrite(fd, &content[written..], written as u64)?;
+    }
+    rustix::fs::ftruncate(fd, content.len() as u64)?;
+    Ok(())
+}

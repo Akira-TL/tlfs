@@ -12,6 +12,8 @@ use fuser::{
 };
 use rustix::fs::{AtFlags, Mode, OFlags, Timespec, Timestamps};
 
+use tlfs_proto::CONTROL_DIR;
+
 use crate::attr;
 use crate::handles::{DirEntry, Handle, Handles};
 use crate::nodes::{self, Nodes};
@@ -19,6 +21,10 @@ use crate::nodes::{self, Nodes};
 const TTL: Duration = Duration::from_secs(1);
 
 type Result<T> = std::result::Result<T, Errno>;
+
+fn is_control(parent: INodeNo, name: &OsStr) -> bool {
+    parent == INodeNo::ROOT && name == CONTROL_DIR
+}
 
 fn errno(err: rustix::io::Errno) -> Errno {
     Errno::from_i32(err.raw_os_error())
@@ -46,7 +52,7 @@ struct AttrChange {
 }
 
 pub struct Tlfs {
-    nodes: Mutex<Nodes>,
+    nodes: Arc<Mutex<Nodes>>,
     handles: Mutex<Handles>,
     passthrough: bool,
     root_daemon: bool,
@@ -55,11 +61,15 @@ pub struct Tlfs {
 impl Tlfs {
     pub fn new(backing: &Path, passthrough: bool) -> std::result::Result<Self, rustix::io::Errno> {
         Ok(Self {
-            nodes: Mutex::new(Nodes::open(backing)?),
+            nodes: Arc::new(Mutex::new(Nodes::open(backing)?)),
             handles: Mutex::new(Handles::default()),
             passthrough,
             root_daemon: rustix::process::geteuid().is_root(),
         })
+    }
+
+    pub fn shared_nodes(&self) -> Arc<Mutex<Nodes>> {
+        Arc::clone(&self.nodes)
     }
 
     fn nodes(&self) -> MutexGuard<'_, Nodes> {
@@ -170,6 +180,9 @@ impl Tlfs {
         let mut entries = Vec::new();
         while let Some(entry) = dir.read() {
             let entry = entry.map_err(errno)?;
+            if is_control(ino, OsStr::from_bytes(entry.file_name().to_bytes())) {
+                continue;
+            }
             entries.push(DirEntry {
                 ino: entry.ino(),
                 kind: attr::kind(entry.file_type().as_raw_mode()),
@@ -224,6 +237,9 @@ impl Filesystem for Tlfs {
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        if is_control(parent, name) {
+            return reply.error(Errno::ENOENT);
+        }
         match self.entry(parent, name) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(err) => reply.error(err),
@@ -274,6 +290,9 @@ impl Filesystem for Tlfs {
     }
 
     fn mknod(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, rdev: u32, reply: ReplyEntry) {
+        if is_control(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let result = self.fd(parent).and_then(|parent_fd| {
             rustix::fs::mknodat(
                 parent_fd.as_fd(),
@@ -293,6 +312,9 @@ impl Filesystem for Tlfs {
     }
 
     fn mkdir(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, reply: ReplyEntry) {
+        if is_control(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let result = self.fd(parent).and_then(|parent_fd| {
             rustix::fs::mkdirat(parent_fd.as_fd(), name, Mode::from_raw_mode(mode & !umask)).map_err(errno)?;
             self.give_to_caller(req, parent, name)?;
@@ -305,6 +327,9 @@ impl Filesystem for Tlfs {
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if is_control(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let result =
             self.fd(parent).and_then(|fd| rustix::fs::unlinkat(fd.as_fd(), name, AtFlags::empty()).map_err(errno));
         match result {
@@ -314,6 +339,9 @@ impl Filesystem for Tlfs {
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if is_control(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let result =
             self.fd(parent).and_then(|fd| rustix::fs::unlinkat(fd.as_fd(), name, AtFlags::REMOVEDIR).map_err(errno));
         match result {
@@ -323,6 +351,9 @@ impl Filesystem for Tlfs {
     }
 
     fn symlink(&self, req: &Request, parent: INodeNo, link_name: &OsStr, target: &Path, reply: ReplyEntry) {
+        if is_control(parent, link_name) {
+            return reply.error(Errno::EPERM);
+        }
         let result = self.fd(parent).and_then(|parent_fd| {
             rustix::fs::symlinkat(target, parent_fd.as_fd(), link_name).map_err(errno)?;
             self.give_to_caller(req, parent, link_name)?;
@@ -344,6 +375,9 @@ impl Filesystem for Tlfs {
         flags: RenameFlags,
         reply: ReplyEmpty,
     ) {
+        if is_control(parent, name) || is_control(newparent, newname) {
+            return reply.error(Errno::EPERM);
+        }
         let result = self.fd(parent).and_then(|from| {
             let to = self.fd(newparent)?;
             rustix::fs::renameat_with(
@@ -362,6 +396,9 @@ impl Filesystem for Tlfs {
     }
 
     fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry) {
+        if is_control(newparent, newname) {
+            return reply.error(Errno::EPERM);
+        }
         let result = self.fd(ino).and_then(|fd| {
             let to = self.fd(newparent)?;
             rustix::fs::linkat(
@@ -574,6 +611,9 @@ impl Filesystem for Tlfs {
         flags: i32,
         reply: ReplyCreate,
     ) {
+        if is_control(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let created = self.fd(parent).and_then(|parent_fd| {
             let file = rustix::fs::openat(
                 parent_fd.as_fd(),

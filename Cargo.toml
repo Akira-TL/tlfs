@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tlfsd"]
+members = ["crates/tlfs-engine", "crates/tlfs-proto", "crates/tlfsd", "crates/tlfs"]
 
 [workspace.package]
 edition = "2024"
@@ -8,4 +8,6 @@ license = "MIT"
 
 [workspace.dependencies]
 fuser = "0.18"
-rustix = { version = "1", features = ["fs", "process", "std"] }
+rustix = { version = "1", features = ["fs", "net", "process", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
