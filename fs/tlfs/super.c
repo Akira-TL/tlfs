@@ -11,6 +11,7 @@
 
 struct tlfs_mount_opts {
 	bool discard;
+	unsigned int commit_secs;
 };
 
 static int read_super(struct super_block *sb, struct tlfs_fs *fs)
@@ -192,7 +193,7 @@ static int tlfs_unfreeze_fs(struct super_block *sb)
 
 	WRITE_ONCE(fs->frozen, false);
 	if (!sb_rdonly(sb) && !READ_ONCE(fs->shutdown) && !fs->error)
-		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	return 0;
 }
 
@@ -249,6 +250,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		return -ENOMEM;
 	fs->sb = sb;
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
+	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
+	mutex_init(&fs->log_lock);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);
@@ -270,6 +273,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = tlfs_tx_load(fs);
 	if (!err)
 		err = find_main_branch(sb, fs);
+	if (!err)
+		err = tlfs_log_replay(fs);
 	if (err)
 		goto fail;
 	root = tlfs_iget(sb, TLFS_ROOT_INO);
@@ -284,7 +289,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	if (!sb_rdonly(sb)) {
 		cleanup_orphans(sb);
-		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
 	return 0;
 fail:
@@ -298,11 +303,12 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
-enum { OPT_DISCARD, OPT_NODISCARD };
+enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT };
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("discard", OPT_DISCARD),
 	fsparam_flag("nodiscard", OPT_NODISCARD),
+	fsparam_u32("commit", OPT_COMMIT),
 	{}
 };
 
@@ -314,7 +320,10 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 
 	if (opt < 0)
 		return opt;
-	opts->discard = opt == OPT_DISCARD;
+	if (opt == OPT_COMMIT)
+		opts->commit_secs = result.uint_32;
+	else
+		opts->discard = opt == OPT_DISCARD;
 	return 0;
 }
 
@@ -333,8 +342,10 @@ static int tlfs_reconfigure(struct fs_context *fc)
 	} else if (!to_ro && sb_rdonly(sb)) {
 		if (fs->error || READ_ONCE(fs->shutdown))
 			return -EROFS;
-		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
+	if (opts->commit_secs)
+		fs->commit_secs = opts->commit_secs;
 	fs->discard = opts->discard;
 	return err;
 }

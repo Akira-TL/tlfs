@@ -110,7 +110,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
 }
 
-static void fill_item(struct tlfs_inode_item *item, struct inode *inode)
+void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
 
@@ -136,7 +136,7 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item item;
 
-	fill_item(&item, inode);
+	tlfs_fill_item(&item, inode);
 	return tlfs_op_put(op, &key, &item, sizeof(item), !create);
 }
 

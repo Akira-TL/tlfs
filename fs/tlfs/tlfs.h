@@ -35,6 +35,7 @@ struct tlfs_fs {
 	bool shutdown;
 	bool frozen;
 	bool discard;
+	unsigned int commit_secs;
 	struct delayed_work commit_work;
 
 	struct tlfs_tree roots;
@@ -57,6 +58,14 @@ struct tlfs_fs {
 	unsigned long *reserved;
 
 	struct xarray dirty;
+	struct mutex log_lock;
+	u64 log_seq;
+	u64 log_head;
+	u64 *log_blocks;
+	unsigned int log_nblocks;
+	unsigned int log_cap;
+	unsigned long *logged;
+
 	struct workqueue_struct *endio_wq;
 	spinlock_t endio_lock;
 	struct list_head endio_list;
@@ -65,6 +74,7 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
+	u64 name_gen;
 	struct timespec64 btime;
 	u64 parent;
 	u64 dir_seq;
@@ -129,6 +139,12 @@ void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
 long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n);
+void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode);
+int tlfs_log_inode(struct inode *inode);
+int tlfs_log_replay(struct tlfs_fs *fs);
+void tlfs_log_release(struct tlfs_fs *fs);
+void tlfs_log_free(struct tlfs_fs *fs);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);

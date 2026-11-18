@@ -163,11 +163,13 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 			err = -EUCLEAN;
 			break;
 		}
+		if (delta > 0 && !fs->rc[b] && !test_and_clear_bit(b, fs->pinned))
+			fs->free_blocks--;
 		fs->rc[b] += delta;
 		rc_touch(fs, b);
 		if (fs->rc[b])
 			continue;
-		if (test_and_clear_bit(b, fs->fresh)) {
+		if (test_and_clear_bit(b, fs->fresh) && !test_bit(b, fs->logged)) {
 			fs->free_blocks++;
 			mutex_unlock(&fs->alloc_lock);
 			forget_dirty(fs, b);
@@ -274,7 +276,9 @@ int tlfs_tx_load(struct tlfs_fs *fs)
 	fs->fresh = kvcalloc(longs, sizeof(long), GFP_KERNEL);
 	fs->pinned = kvcalloc(longs, sizeof(long), GFP_KERNEL);
 	fs->reserved = kvcalloc(longs, sizeof(long), GFP_KERNEL);
-	if (!fs->rc || !fs->rc_slot || !fs->rc_dirty || !fs->fresh || !fs->pinned || !fs->reserved)
+	fs->logged = kvcalloc(longs, sizeof(long), GFP_KERNEL);
+	if (!fs->rc || !fs->rc_slot || !fs->rc_dirty || !fs->fresh || !fs->pinned || !fs->reserved ||
+	    !fs->logged)
 		return -ENOMEM;
 	for (p = 0; p < fs->rc_pages; p++) {
 		err = load_page(fs, p);
@@ -303,6 +307,8 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 	kvfree(fs->fresh);
 	kvfree(fs->pinned);
 	kvfree(fs->reserved);
+	kvfree(fs->logged);
+	tlfs_log_free(fs);
 }
 
 int tlfs_tx_begin(struct tlfs_fs *fs)
@@ -346,7 +352,7 @@ static int save_main(struct tlfs_fs *fs)
 	return err;
 }
 
-static int write_and_wait(struct buffer_head **bhs, unsigned int n)
+int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
 {
 	unsigned int i;
 	int err = 0;
@@ -376,11 +382,11 @@ static int write_nodes(struct tlfs_fs *fs)
 		unlock_buffer(bh);
 		batch[n++] = bh;
 		if (n == ARRAY_SIZE(batch)) {
-			err = err ?: write_and_wait(batch, n);
+			err = err ?: tlfs_write_bhs(batch, n);
 			n = 0;
 		}
 	}
-	return err ?: write_and_wait(batch, n);
+	return err ?: tlfs_write_bhs(batch, n);
 }
 
 static int write_refcounts(struct tlfs_fs *fs)
@@ -406,7 +412,7 @@ static int write_refcounts(struct tlfs_fs *fs)
 		tlfs_block_seal(page);
 		set_buffer_uptodate(bh);
 		unlock_buffer(bh);
-		err = err ?: write_and_wait(&bh, 1);
+		err = err ?: tlfs_write_bhs(&bh, 1);
 		brelse(bh);
 	}
 	return err;
@@ -457,6 +463,7 @@ static void finish_commit(struct tlfs_fs *fs)
 	unsigned long index;
 	u64 p;
 
+	tlfs_log_release(fs);
 	if (fs->discard)
 		discard_freed(fs);
 	xa_for_each(&fs->dirty, index, bh) {
@@ -518,7 +525,7 @@ void tlfs_commit_work(struct work_struct *work)
 
 	tlfs_commit(fs);
 	if (!fs->error && !READ_ONCE(fs->shutdown) && !READ_ONCE(fs->frozen) && !sb_rdonly(fs->sb))
-		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 }
 
 static bool usable(struct tlfs_fs *fs, u64 b)

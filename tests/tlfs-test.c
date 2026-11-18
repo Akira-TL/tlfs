@@ -559,6 +559,22 @@ static int stress(int argc, char **argv)
 	return failed;
 }
 
+static int sync_files(int argc, char **argv)
+{
+	bool data_only = !strcmp(argv[1], "fdatasync");
+
+	for (int i = 2; i < argc; i++) {
+		int fd = open(argv[i], O_RDONLY);
+
+		if (fd < 0)
+			return fail("open %s", argv[i]);
+		if (data_only ? fdatasync(fd) : fsync(fd))
+			return fail("sync %s", argv[i]);
+		close(fd);
+	}
+	return 0;
+}
+
 static int fs_control(int argc, char **argv)
 {
 	unsigned long cmd = !strcmp(argv[1], "freeze") ? FIFREEZE : !strcmp(argv[1], "thaw") ? FITHAW : FS_IOC_SHUTDOWN;
@@ -575,6 +591,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && (!strcmp(argv[1], "fsync") || !strcmp(argv[1], "fdatasync")))
+		return sync_files(argc, argv);
 	if (argc >= 3 && (!strcmp(argv[1], "shutdown") || !strcmp(argv[1], "freeze") || !strcmp(argv[1], "thaw")))
 		return fs_control(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "copy-direct"))
@@ -596,6 +614,7 @@ int main(int argc, char **argv)
 			"       tlfs-test copy-direct SRC DST\n"
 			"       tlfs-test stress DIR PROCS SECONDS\n"
 			"       tlfs-test shutdown MOUNTPOINT [0|1|2]\n"
-			"       tlfs-test freeze|thaw MOUNTPOINT\n");
+			"       tlfs-test freeze|thaw MOUNTPOINT\n"
+			"       tlfs-test fsync|fdatasync FILE...\n");
 	return 2;
 }

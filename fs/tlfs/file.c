@@ -417,7 +417,7 @@ static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	if (!err)
 		err = sync_inode_metadata(inode, 1);
 	if (!err)
-		err = tlfs_commit(TLFS_FS(inode->i_sb));
+		err = tlfs_log_inode(inode);
 	return err;
 }
 

@@ -557,6 +557,69 @@ static void compare_refcounts(struct checker *c)
 	}
 }
 
+static bool log_records_ok(const u8 *block, unsigned int *records)
+{
+	u32 used = le32_to_cpu(((const struct tlfs_log_block *)block)->used);
+	u32 pos = sizeof(struct tlfs_log_block);
+
+	if (used < pos || used > TLFS_BLOCK_SIZE)
+		return false;
+	while (pos < used) {
+		const struct tlfs_log_record *rec = (const struct tlfs_log_record *)(block + pos);
+		u16 type, len;
+
+		if (used - pos < sizeof(*rec))
+			return false;
+		type = le16_to_cpu(rec->type);
+		len = le16_to_cpu(rec->len);
+		if (used - pos - sizeof(*rec) < len || type < TLFS_LOG_INODE || type > TLFS_LOG_EXTENTS ||
+		    (type == TLFS_LOG_INODE && len != sizeof(struct tlfs_inode_item)) ||
+		    (type == TLFS_LOG_EXTENTS && len % sizeof(struct tlfs_log_extent)))
+			return false;
+		pos += sizeof(*rec) + len;
+		(*records)++;
+	}
+	return true;
+}
+
+static void check_log(struct checker *c)
+{
+	u8 block[TLFS_BLOCK_SIZE];
+	u64 anchor = TLFS_LOG_ANCHOR(le64_to_cpu(c->sb.rc_pages)), seq = 0, bnr = 0, blocks = 0;
+	unsigned int records = 0;
+	bool found = false;
+
+	for (u64 slot = 0; slot < TLFS_LOG_ANCHORS; slot++) {
+		const struct tlfs_log_anchor *a = (const struct tlfs_log_anchor *)block;
+
+		if (read_block(c->fd, anchor + slot, block) || le32_to_cpu(a->magic) != TLFS_ANCHOR_MAGIC ||
+		    !tlfs_block_csum_ok(block) || le64_to_cpu(a->committed) != c->generation)
+			continue;
+		if (!found || le64_to_cpu(a->seq) > seq) {
+			seq = le64_to_cpu(a->seq);
+			bnr = le64_to_cpu(a->head);
+			found = true;
+		}
+	}
+	while (found && bnr) {
+		const struct tlfs_log_block *lb = (const struct tlfs_log_block *)block;
+
+		if (bnr < c->data_start || bnr >= c->total || blocks >= c->total || read_block(c->fd, bnr, block) ||
+		    le32_to_cpu(lb->magic) != TLFS_LOG_MAGIC || !tlfs_block_csum_ok(block) ||
+		    le64_to_cpu(lb->bytenr) != bnr || le64_to_cpu(lb->committed) != c->generation ||
+		    le64_to_cpu(lb->seq) > seq || !log_records_ok(block, &records)) {
+			report(c, bnr, "damaged log block");
+			return;
+		}
+		if (c->found[bnr] || c->stored[bnr])
+			report(c, bnr, "log block is also in use");
+		blocks++;
+		bnr = le64_to_cpu(lb->prev);
+	}
+	if (found)
+		printf("pending log: %llu block(s), %u record(s)\n", (unsigned long long)blocks, records);
+}
+
 int main(int argc, char **argv)
 {
 	struct checker c = { 0 };
@@ -595,6 +658,7 @@ int main(int argc, char **argv)
 	load_refcounts(&c);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
 	compare_refcounts(&c);
+	check_log(&c);
 	printf("%s: %u problem(s), generation %llu\n", path, c.problems, (unsigned long long)c.generation);
 	return c.problems ? 1 : 0;
 }

@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/blkdev.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+
+#include "tlfs.h"
+
+#define LOG_HEADER sizeof(struct tlfs_log_block)
+#define LOG_SPACE (TLFS_BLOCK_SIZE - LOG_HEADER)
+#define EXTENTS_PER_RECORD ((LOG_SPACE - sizeof(struct tlfs_log_record)) / sizeof(struct tlfs_log_extent))
+
+struct log_writer {
+	u8 **blocks;
+	unsigned int n;
+	unsigned int cap;
+	int err;
+};
+
+static u8 *room(struct log_writer *w, u16 len)
+{
+	struct tlfs_log_block *cur = w->n ? (struct tlfs_log_block *)w->blocks[w->n - 1] : NULL;
+	u8 *block;
+
+	if (cur && le32_to_cpu(cur->used) + len <= TLFS_BLOCK_SIZE) {
+		u8 *at = (u8 *)cur + le32_to_cpu(cur->used);
+
+		cur->used = cpu_to_le32(le32_to_cpu(cur->used) + len);
+		return at;
+	}
+	if (w->n == w->cap) {
+		unsigned int cap = w->cap ? w->cap * 2 : 8;
+		u8 **blocks = krealloc(w->blocks, cap * sizeof(*blocks), GFP_NOFS);
+
+		if (!blocks)
+			return NULL;
+		w->blocks = blocks;
+		w->cap = cap;
+	}
+	block = kzalloc(TLFS_BLOCK_SIZE, GFP_NOFS);
+	if (!block)
+		return NULL;
+	w->blocks[w->n++] = block;
+	((struct tlfs_log_block *)block)->used = cpu_to_le32(LOG_HEADER + len);
+	return block + LOG_HEADER;
+}
+
+static void *add_record(struct log_writer *w, u16 type, u64 ino, u16 payload)
+{
+	struct tlfs_log_record *rec;
+
+	if (w->err)
+		return NULL;
+	rec = (struct tlfs_log_record *)room(w, sizeof(*rec) + payload);
+	if (!rec) {
+		w->err = -ENOMEM;
+		return NULL;
+	}
+	rec->type = cpu_to_le16(type);
+	rec->len = cpu_to_le16(payload);
+	rec->reserved = 0;
+	rec->ino = cpu_to_le64(ino);
+	return rec + 1;
+}
+
+static void free_writer(struct log_writer *w)
+{
+	while (w->n)
+		kfree(w->blocks[--w->n]);
+	kfree(w->blocks);
+}
+
+static bool past_extents(int err, const struct tlfs_key *key, u64 ino)
+{
+	return err == -ENOENT || ((!err || err == -EOVERFLOW) && (key->objectid != ino || key->type != TLFS_EXTENT_KEY));
+}
+
+static void flush_extents(struct log_writer *w, u64 ino, const struct tlfs_log_extent *buf, unsigned int n)
+{
+	void *p = n ? add_record(w, TLFS_LOG_EXTENTS, ino, n * sizeof(*buf)) : NULL;
+
+	if (p)
+		memcpy(p, buf, n * sizeof(*buf));
+}
+
+static int log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
+{
+	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
+	struct tlfs_log_extent *buf;
+	struct tlfs_extent ext;
+	unsigned int n = 0;
+	u16 size;
+	int err;
+
+	buf = kmalloc_array(EXTENTS_PER_RECORD, sizeof(*buf), GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	for (;;) {
+		err = tlfs_main_next(fs, &after, &key, &ext, sizeof(ext), &size);
+		if (past_extents(err, &key, ino)) {
+			err = 0;
+			break;
+		}
+		if (!err && size != sizeof(ext))
+			err = -EUCLEAN;
+		if (err)
+			break;
+		after = key;
+		buf[n].count = ext.blocks;
+		buf[n].bytenr = ext.bytenr;
+		buf[n].first = cpu_to_le64(key.offset + 1 - le64_to_cpu(ext.blocks));
+		bitmap_set(fs->logged, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
+		if (++n == EXTENTS_PER_RECORD) {
+			flush_extents(w, ino, buf, n);
+			n = 0;
+		}
+	}
+	if (!err)
+		flush_extents(w, ino, buf, n);
+	kfree(buf);
+	return err ? err : w->err;
+}
+
+static int remember_blocks(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	while (fs->log_nblocks + count > fs->log_cap) {
+		unsigned int cap = fs->log_cap ? fs->log_cap * 2 : 64;
+		u64 *blocks = krealloc(fs->log_blocks, cap * sizeof(*blocks), GFP_NOFS);
+
+		if (!blocks)
+			return -ENOMEM;
+		fs->log_blocks = blocks;
+		fs->log_cap = cap;
+	}
+	while (count--)
+		fs->log_blocks[fs->log_nblocks++] = start++;
+	return 0;
+}
+
+static int write_log_blocks(struct tlfs_fs *fs, struct log_writer *w, u64 *head)
+{
+	u64 prev = fs->log_head, seq = fs->log_seq + 1;
+	unsigned int i = 0;
+	int err = 0;
+
+	while (i < w->n && !err) {
+		struct buffer_head *bhs[16];
+		u64 start, got, j;
+
+		err = tlfs_reserve(fs, min_t(u64, w->n - i, ARRAY_SIZE(bhs)), &start, &got);
+		if (err)
+			break;
+		err = remember_blocks(fs, start, got);
+		if (err) {
+			tlfs_unreserve(fs, start, got);
+			break;
+		}
+		for (j = 0; j < got; j++, i++) {
+			struct tlfs_log_block *lb = (struct tlfs_log_block *)w->blocks[i];
+
+			lb->magic = cpu_to_le32(TLFS_LOG_MAGIC);
+			lb->bytenr = cpu_to_le64(start + j);
+			lb->committed = cpu_to_le64(fs->committed);
+			lb->seq = cpu_to_le64(seq);
+			lb->prev = cpu_to_le64(prev);
+			tlfs_block_seal(lb);
+			prev = start + j;
+			bhs[j] = sb_getblk(fs->sb, start + j);
+			if (!bhs[j]) {
+				err = -ENOMEM;
+				got = j;
+				break;
+			}
+			lock_buffer(bhs[j]);
+			memcpy(bhs[j]->b_data, lb, TLFS_BLOCK_SIZE);
+			set_buffer_uptodate(bhs[j]);
+			unlock_buffer(bhs[j]);
+		}
+		if (!err)
+			err = tlfs_write_bhs(bhs, got);
+		for (j = 0; j < got; j++)
+			brelse(bhs[j]);
+	}
+	*head = prev;
+	return err;
+}
+
+static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
+{
+	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_LOG_ANCHOR(fs->rc_pages) + seq % TLFS_LOG_ANCHORS);
+	struct tlfs_log_anchor *a;
+	int err;
+
+	if (!bh)
+		return -ENOMEM;
+	lock_buffer(bh);
+	memset(bh->b_data, 0, TLFS_BLOCK_SIZE);
+	a = (struct tlfs_log_anchor *)bh->b_data;
+	a->magic = cpu_to_le32(TLFS_ANCHOR_MAGIC);
+	a->committed = cpu_to_le64(fs->committed);
+	a->seq = cpu_to_le64(seq);
+	a->head = cpu_to_le64(head);
+	tlfs_block_seal(a);
+	set_buffer_uptodate(bh);
+	unlock_buffer(bh);
+	mark_buffer_dirty(bh);
+	err = __sync_dirty_buffer(bh, REQ_SYNC | REQ_PREFLUSH | REQ_FUA);
+	brelse(bh);
+	return err;
+}
+
+int tlfs_log_inode(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct log_writer w = { 0 };
+	struct tlfs_inode_item *item;
+	u64 head;
+	int err;
+
+	if (READ_ONCE(TLFS_I(inode)->name_gen) >= READ_ONCE(fs->generation))
+		return tlfs_commit(fs);
+	err = tlfs_tx_begin(fs);
+	if (err)
+		return err;
+	mutex_lock(&fs->log_lock);
+	if (TLFS_I(inode)->name_gen >= fs->generation) {
+		mutex_unlock(&fs->log_lock);
+		tlfs_tx_end(fs);
+		return tlfs_commit(fs);
+	}
+	item = add_record(&w, TLFS_LOG_INODE, inode->i_ino, sizeof(*item));
+	if (item)
+		tlfs_fill_item(item, inode);
+	add_record(&w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
+	err = w.err;
+	if (!err && S_ISREG(inode->i_mode))
+		err = log_extents(fs, &w, inode->i_ino);
+	if (!err)
+		err = write_log_blocks(fs, &w, &head);
+	if (!err)
+		err = blkdev_issue_flush(fs->sb->s_bdev);
+	if (!err)
+		err = write_anchor(fs, fs->log_seq + 1, head);
+	if (!err) {
+		fs->log_seq++;
+		fs->log_head = head;
+	}
+	mutex_unlock(&fs->log_lock);
+	tlfs_tx_end(fs);
+	free_writer(&w);
+	return err;
+}
+
+void tlfs_log_release(struct tlfs_fs *fs)
+{
+	unsigned int i;
+
+	for (i = 0; i < fs->log_nblocks; i++)
+		tlfs_unreserve(fs, fs->log_blocks[i], 1);
+	fs->log_nblocks = 0;
+	fs->log_seq = 0;
+	fs->log_head = 0;
+	bitmap_zero(fs->logged, fs->total_blocks);
+}
+
+void tlfs_log_free(struct tlfs_fs *fs)
+{
+	kfree(fs->log_blocks);
+	fs->log_blocks = NULL;
+	fs->log_cap = 0;
+	fs->log_nblocks = 0;
+}
+
+static int find_anchor(struct tlfs_fs *fs, u64 *seq, u64 *head)
+{
+	int slot, found = 0;
+
+	for (slot = 0; slot < TLFS_LOG_ANCHORS; slot++) {
+		struct buffer_head *bh = sb_bread(fs->sb, TLFS_LOG_ANCHOR(fs->rc_pages) + slot);
+		const struct tlfs_log_anchor *a;
+
+		if (!bh)
+			continue;
+		a = (const struct tlfs_log_anchor *)bh->b_data;
+		if (le32_to_cpu(a->magic) == TLFS_ANCHOR_MAGIC && tlfs_block_csum_ok(a) &&
+		    le64_to_cpu(a->committed) == fs->committed && (!found || le64_to_cpu(a->seq) > *seq)) {
+			*seq = le64_to_cpu(a->seq);
+			*head = le64_to_cpu(a->head);
+			found = 1;
+		}
+		brelse(bh);
+	}
+	return found;
+}
+
+static int read_chain(struct tlfs_fs *fs, u64 seq, u64 head, u8 ***out, unsigned int *count)
+{
+	unsigned int n = 0, cap = 0;
+	u8 **blocks = NULL;
+	u64 bnr = head;
+
+	while (bnr) {
+		struct buffer_head *bh;
+		const struct tlfs_log_block *lb;
+		u8 *copy;
+
+		if (bnr < fs->data_start || bnr >= fs->total_blocks || n >= fs->total_blocks)
+			goto bad;
+		bh = sb_bread(fs->sb, bnr);
+		if (!bh)
+			goto bad;
+		lb = (const struct tlfs_log_block *)bh->b_data;
+		if (le32_to_cpu(lb->magic) != TLFS_LOG_MAGIC || !tlfs_block_csum_ok(lb) ||
+		    le64_to_cpu(lb->bytenr) != bnr || le64_to_cpu(lb->committed) != fs->committed ||
+		    le64_to_cpu(lb->seq) > seq || le32_to_cpu(lb->used) < LOG_HEADER ||
+		    le32_to_cpu(lb->used) > TLFS_BLOCK_SIZE) {
+			brelse(bh);
+			goto bad;
+		}
+		if (n == cap) {
+			u8 **more = krealloc(blocks, (cap = cap ? cap * 2 : 16) * sizeof(*blocks), GFP_KERNEL);
+
+			if (!more) {
+				brelse(bh);
+				goto nomem;
+			}
+			blocks = more;
+		}
+		copy = kmemdup(bh->b_data, TLFS_BLOCK_SIZE, GFP_KERNEL);
+		bnr = le64_to_cpu(lb->prev);
+		brelse(bh);
+		if (!copy)
+			goto nomem;
+		blocks[n++] = copy;
+	}
+	*out = blocks;
+	*count = n;
+	return 0;
+bad:
+	tlfs_err(fs->sb, "log block %llu is damaged", bnr);
+	while (n)
+		kfree(blocks[--n]);
+	kfree(blocks);
+	return -EUCLEAN;
+nomem:
+	while (n)
+		kfree(blocks[--n]);
+	kfree(blocks);
+	return -ENOMEM;
+}
+
+static int drop_extents(struct tlfs_op *op, u64 ino)
+{
+	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
+	struct tlfs_extent ext;
+	u16 size;
+	int err;
+
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
+		if (past_extents(err, &key, ino))
+			return 0;
+		if (err)
+			return err;
+		err = tlfs_op_delete(op, &key);
+		if (err)
+			return err;
+	}
+}
+
+static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_extent *x, unsigned int n)
+{
+	unsigned int i;
+	int err = 0;
+
+	for (i = 0; i < n && !err; i++) {
+		u64 first = le64_to_cpu(x[i].first), count = le64_to_cpu(x[i].count);
+		struct tlfs_key key = { ino, TLFS_EXTENT_KEY, first + count - 1 };
+		struct tlfs_extent ext = { x[i].bytenr, x[i].count, 0 };
+
+		err = tlfs_ref_range(op->fs, le64_to_cpu(x[i].bytenr), count, 1);
+		if (!err)
+			err = tlfs_op_put(op, &key, &ext, sizeof(ext), false);
+	}
+	return err;
+}
+
+static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, unsigned int *records)
+{
+	u64 ino = le64_to_cpu(rec->ino);
+	u16 len = le16_to_cpu(rec->len);
+	const void *payload = rec + 1;
+	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item old;
+	u16 size;
+
+	(*records)++;
+	switch (le16_to_cpu(rec->type)) {
+	case TLFS_LOG_INODE:
+		if (len != sizeof(struct tlfs_inode_item))
+			return -EUCLEAN;
+		if (tlfs_op_lookup(op, &key, &old, sizeof(old), &size))
+			return -EUCLEAN;
+		return tlfs_op_put(op, &key, payload, len, true);
+	case TLFS_LOG_DROP_EXTENTS:
+		return drop_extents(op, ino);
+	case TLFS_LOG_EXTENTS:
+		if (len % sizeof(struct tlfs_log_extent))
+			return -EUCLEAN;
+		return apply_extents(op, ino, payload, len / sizeof(struct tlfs_log_extent));
+	default:
+		return -EUCLEAN;
+	}
+}
+
+static int apply_block(struct tlfs_op *op, const u8 *block, unsigned int *records)
+{
+	u32 used = le32_to_cpu(((const struct tlfs_log_block *)block)->used);
+	u32 pos = LOG_HEADER;
+	int err = 0;
+
+	while (!err && pos < used) {
+		const struct tlfs_log_record *rec = (const struct tlfs_log_record *)(block + pos);
+
+		if (used - pos < sizeof(*rec) || used - pos - sizeof(*rec) < le16_to_cpu(rec->len))
+			return -EUCLEAN;
+		err = apply_record(op, rec, records);
+		pos += sizeof(*rec) + le16_to_cpu(rec->len);
+	}
+	return err;
+}
+
+int tlfs_log_replay(struct tlfs_fs *fs)
+{
+	unsigned int n = 0, records = 0, i;
+	u8 **blocks = NULL;
+	struct tlfs_op op;
+	u64 seq, head;
+	int err;
+
+	if (!find_anchor(fs, &seq, &head))
+		return 0;
+	err = read_chain(fs, seq, head, &blocks, &n);
+	if (err)
+		return err;
+	err = tlfs_op_begin(fs, &op);
+	if (!err) {
+		op.changed = true;
+		for (i = n; i > 0 && !err; i--)
+			err = apply_block(&op, blocks[i - 1], &records);
+		err = tlfs_op_end(&op, err);
+	}
+	for (i = 0; i < n; i++)
+		kfree(blocks[i]);
+	kfree(blocks);
+	if (err) {
+		tlfs_err(fs->sb, "log replay failed (%d)", err);
+		return err;
+	}
+	pr_info("tlfs (%s): replayed %u log record(s) from %u block(s)\n", fs->sb->s_id, records, n);
+	return sb_rdonly(fs->sb) ? 0 : tlfs_commit(fs);
+}

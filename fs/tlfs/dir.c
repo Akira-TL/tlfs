@@ -44,6 +44,12 @@ static int find_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	return 0;
 }
 
+static void names_changed(struct tlfs_op *op, struct inode *inode)
+{
+	if (inode)
+		TLFS_I(inode)->name_gen = op->fs->generation;
+}
+
 static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
 {
 	struct tlfs_key hkey = hash_key(dir, name);
@@ -226,8 +232,10 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		touch(dir);
 		err = tlfs_op_write_inode(&op, dir, false);
 	}
-	if (!err)
+	if (!err) {
 		op.fs->inode_count++;
+		names_changed(&op, inode);
+	}
 	err = tlfs_op_end(&op, err);
 	if (err)
 		goto fail;
@@ -275,6 +283,7 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
 		if (!err) {
 			inc_nlink(inode);
+			names_changed(&op, inode);
 			inode_set_ctime_current(inode);
 			touch(dir);
 			err = tlfs_op_write_inode(&op, inode, false);
@@ -312,6 +321,7 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 			} else {
 				drop_nlink(inode);
 			}
+			names_changed(&op, inode);
 			inode_set_ctime_current(inode);
 			touch(dir);
 			err = tlfs_op_write_inode(&op, inode, false);
@@ -396,6 +406,8 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *o
 	inode_set_ctime_current(old);
 	if (new)
 		inode_set_ctime_current(new);
+	names_changed(op, old);
+	names_changed(op, new);
 	touch(old_dir);
 	touch(new_dir);
 	if (new && !new->i_nlink) {
