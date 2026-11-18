@@ -27,7 +27,7 @@ timeout "${TLFS_TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -smp "$
   -append "console=ttyS0 panic=-1 loglevel=4" \
   -drive file=disk-a.img,if=virtio,format=raw,cache=unsafe -drive file=disk-b.img,if=virtio,format=raw,cache=unsafe \
   </dev/null >console.log 2>&1 || true
-grep -a "^tlfstest:" console.log | sed 's/\r$//' | tee results.txt
+grep -ao "tlfstest: .*" console.log | sed 's/\r$//' | tee results.txt
 echo "elapsed $(($(date +%s) - start)) s, console log $work/console.log"
 grep -q "^tlfstest: done" results.txt || { echo "tlfstest: FAIL run did not finish"; exit 1; }
 ! grep -q "^tlfstest: FAIL" results.txt
