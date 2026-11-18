@@ -4,6 +4,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use fuser::{BackingId, FileType};
+use tlfs_engine::Writer;
 
 pub struct DirEntry {
     pub ino: u64,
@@ -12,7 +13,7 @@ pub struct DirEntry {
 }
 
 pub enum Handle {
-    File { fd: Arc<OwnedFd>, _backing: Option<Arc<BackingId>> },
+    File { fd: Arc<OwnedFd>, _backing: Option<Arc<BackingId>>, saver: Option<Writer> },
     Dir { fd: Arc<OwnedFd>, entries: Arc<Vec<DirEntry>> },
 }
 
@@ -43,7 +44,10 @@ impl Handles {
         }
     }
 
-    pub fn remove(&mut self, fh: u64) {
-        self.open.remove(&fh);
+    pub fn remove(&mut self, fh: u64) -> Option<Writer> {
+        match self.open.remove(&fh) {
+            Some(Handle::File { saver, .. }) => saver,
+            _ => None,
+        }
     }
 }

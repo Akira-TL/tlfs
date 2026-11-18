@@ -416,6 +416,7 @@ impl ManagedFile {
 pub struct EngineFlush {
     pub index: Vec<u8>,
     pub files: Vec<(u64, Flush)>,
+    pub released: Vec<u64>,
 }
 
 impl Engine {
@@ -429,13 +430,17 @@ impl Engine {
             index.extend_from_slice(format!("{key}\t{path}\n").as_bytes());
         }
         self.keys_done = self.keys.len();
+        let released = std::mem::take(&mut self.released);
+        for key in &released {
+            index.extend_from_slice(format!("-{key}\n").as_bytes());
+        }
         let mut files = Vec::new();
         for (key, path) in &self.keys {
             if let Some(flush) = self.files.get_mut(path).and_then(ManagedFile::pending) {
                 files.push((*key, flush));
             }
         }
-        EngineFlush { index, files }
+        EngineFlush { index, files, released }
     }
 
     pub fn load(
@@ -443,9 +448,20 @@ impl Engine {
         mut read: impl FnMut(u64) -> Result<(Vec<u8>, Vec<u8>), StoreError>,
     ) -> Result<Engine, StoreError> {
         let mut engine = Engine::default();
+        let mut live: Vec<(u64, &str)> = Vec::new();
         for line in index.lines().filter(|line| !line.is_empty()) {
+            if let Some(gone) = line.strip_prefix('-') {
+                let gone: u64 = gone.parse().map_err(|_| corrupt("index key"))?;
+                live.retain(|(key, _)| *key != gone);
+                engine.highest_key = engine.highest_key.max(gone);
+                continue;
+            }
             let (key, path) = line.split_once('\t').ok_or_else(|| corrupt("index line"))?;
             let key: u64 = key.parse().map_err(|_| corrupt("index key"))?;
+            engine.highest_key = engine.highest_key.max(key);
+            live.push((key, path));
+        }
+        for (key, path) in live {
             let (blocks, log) = read(key)?;
             let file = ManagedFile::load(&blocks, &log)?;
             engine.last_conflict = engine.last_conflict.max(file.conflicts.iter().map(|c| c.id).max().unwrap_or(0));
@@ -565,6 +581,23 @@ mod tests {
         let again = disk.load();
         assert_eq!(again.file("f").unwrap().content(None).unwrap(), b"a\nb\nc\n");
         assert_eq!(again.file("f").unwrap().current_number(), 2);
+    }
+
+    #[test]
+    fn released_files_stay_released_after_a_reload() {
+        let mut engine = Engine::default();
+        let mut disk = Disk::default();
+        engine.edit("f", b"a\n", None, vec![replace(2, 0, &["b"])], None).unwrap();
+        engine.edit("g", b"a\n", None, vec![replace(2, 0, &["b"])], None).unwrap();
+        disk.write(engine.pending());
+        assert!(engine.unmanage("f"));
+        let flush = engine.pending();
+        assert_eq!(flush.released, vec![1]);
+        disk.write(flush);
+        let mut loaded = disk.load();
+        assert!(loaded.file("f").is_none() && loaded.file("g").is_some());
+        loaded.edit("f", b"a\n", None, vec![replace(2, 0, &["c"])], None).unwrap();
+        assert_eq!(loaded.pending().index, b"3\tf\n");
     }
 
     #[test]

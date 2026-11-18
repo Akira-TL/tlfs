@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,9 @@ use tlfs_proto::CONTROL_DIR;
 
 use crate::attr;
 use crate::handles::{DirEntry, Handle, Handles};
+use crate::identity;
 use crate::nodes::{self, Nodes};
+use tlfs_engine::Writer;
 
 const TTL: Duration = Duration::from_secs(1);
 
@@ -24,6 +26,10 @@ type Result<T> = std::result::Result<T, Errno>;
 
 fn is_control(parent: INodeNo, name: &OsStr) -> bool {
     parent == INodeNo::ROOT && name == CONTROL_DIR
+}
+
+fn saver_of(req: &Request) -> Writer {
+    identity::writer(req.uid(), req.pid(), None)
 }
 
 fn errno(err: rustix::io::Errno) -> Errno {
@@ -51,11 +57,17 @@ struct AttrChange {
     fh: Option<FileHandle>,
 }
 
-pub type SyncHook = Arc<OnceLock<Box<dyn Fn() -> std::io::Result<()> + Send + Sync>>>;
+pub trait SaveHook: Send + Sync {
+    fn saved(&self, path: &str, writer: Writer);
+    fn sync(&self) -> std::io::Result<()>;
+}
+
+pub type Hook = Arc<OnceLock<Arc<dyn SaveHook>>>;
 
 pub struct Tlfs {
     nodes: Arc<Mutex<Nodes>>,
-    sync_hook: SyncHook,
+    hook: Hook,
+    root: PathBuf,
     handles: Mutex<Handles>,
     passthrough: bool,
     root_daemon: bool,
@@ -65,15 +77,36 @@ impl Tlfs {
     pub fn new(backing: &Path, passthrough: bool) -> std::result::Result<Self, rustix::io::Errno> {
         Ok(Self {
             nodes: Arc::new(Mutex::new(Nodes::open(backing)?)),
-            sync_hook: Arc::new(OnceLock::new()),
+            hook: Arc::new(OnceLock::new()),
+            root: backing.to_path_buf(),
             handles: Mutex::new(Handles::default()),
             passthrough,
             root_daemon: rustix::process::geteuid().is_root(),
         })
     }
 
-    pub fn sync_hook(&self) -> SyncHook {
-        Arc::clone(&self.sync_hook)
+    pub fn save_hook(&self) -> Hook {
+        Arc::clone(&self.hook)
+    }
+
+    fn path_of(&self, ino: INodeNo, name: Option<&OsStr>) -> Option<String> {
+        let fd = self.fd(ino).ok()?;
+        let target = rustix::fs::readlink(nodes::proc_path(fd.as_fd()), Vec::new()).ok()?;
+        let mut path = PathBuf::from(OsStr::from_bytes(target.as_bytes()));
+        if let Some(name) = name {
+            path.push(name);
+        }
+        let relative = path.strip_prefix(&self.root).ok()?;
+        Some(relative.to_str()?.to_owned())
+    }
+
+    fn report(&self, ino: INodeNo, name: Option<&OsStr>, saver: Writer) {
+        if let Some(hook) = self.hook.get()
+            && let Some(path) = self.path_of(ino, name)
+            && !path.is_empty()
+        {
+            hook.saved(&path, saver);
+        }
     }
 
     pub fn shared_nodes(&self) -> Arc<Mutex<Nodes>> {
@@ -375,7 +408,7 @@ impl Filesystem for Tlfs {
 
     fn rename(
         &self,
-        _req: &Request,
+        req: &Request,
         parent: INodeNo,
         name: &OsStr,
         newparent: INodeNo,
@@ -398,7 +431,10 @@ impl Filesystem for Tlfs {
             .map_err(errno)
         });
         match result {
-            Ok(()) => reply.ok(),
+            Ok(()) => {
+                reply.ok();
+                self.report(newparent, Some(newname), saver_of(req));
+            }
             Err(err) => reply.error(err),
         }
     }
@@ -425,13 +461,15 @@ impl Filesystem for Tlfs {
         }
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(&self, req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
         let file = match self.reopen(ino, Self::open_flags(flags.0)) {
             Ok(file) => Arc::new(file),
             Err(err) => return reply.error(err),
         };
         let backing = self.backing_for(ino, |fd| reply.open_backing(fd));
-        let fh = self.handles().insert(Handle::File { fd: file, _backing: backing.clone() });
+        let writes = flags.0 & rustix::fs::OFlags::ACCMODE.bits() as i32 != rustix::fs::OFlags::RDONLY.bits() as i32;
+        let saver = writes.then(|| saver_of(req));
+        let fh = self.handles().insert(Handle::File { fd: file, _backing: backing.clone(), saver });
         match backing {
             Some(backing) => reply.opened_passthrough(FileHandle(fh), FopenFlags::empty(), &backing),
             None => reply.opened(FileHandle(fh), FopenFlags::empty()),
@@ -483,24 +521,28 @@ impl Filesystem for Tlfs {
     fn release(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        self.handles().remove(fh.0);
+        let saver = self.handles().remove(fh.0);
         reply.ok();
+        if let Some(saver) = saver {
+            self.report(ino, None, saver);
+        }
     }
 
-    fn fsync(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, datasync: bool, reply: ReplyEmpty) {
+    fn fsync(&self, req: &Request, ino: INodeNo, fh: FileHandle, datasync: bool, reply: ReplyEmpty) {
         let Some(file) = self.handles().file(fh.0) else { return reply.error(Errno::EBADF) };
         let result = if datasync { rustix::fs::fdatasync(file.as_fd()) } else { rustix::fs::fsync(file.as_fd()) };
         if let Err(err) = result {
             return reply.error(errno(err));
         }
-        match self.sync_hook.get().map(|hook| hook()) {
+        self.report(ino, None, saver_of(req));
+        match self.hook.get().map(|hook| hook.sync()) {
             Some(Err(err)) => reply.error(Errno::from(err)),
             _ => reply.ok(),
         }
@@ -641,7 +683,8 @@ impl Filesystem for Tlfs {
             Err(err) => return reply.error(err),
         };
         let backing = self.backing_for(attr.ino, |fd| reply.open_backing(fd));
-        let fh = self.handles().insert(Handle::File { fd: Arc::new(file), _backing: backing.clone() });
+        let saver = Some(saver_of(req));
+        let fh = self.handles().insert(Handle::File { fd: Arc::new(file), _backing: backing.clone(), saver });
         match backing {
             Some(backing) => {
                 reply.created_passthrough(&TTL, &attr, Generation(0), FileHandle(fh), FopenFlags::empty(), &backing)

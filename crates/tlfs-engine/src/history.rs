@@ -300,7 +300,18 @@ impl ManagedFile {
             return Ok(None);
         }
         let (lines, shape) = text::split(bytes)?;
-        let ids = lines.into_iter().map(|text| self.store(text)).collect();
+        let old = Arc::clone(&self.current().lines);
+        let old_texts: Vec<&[u8]> = old.iter().map(|id| self.texts[id].as_slice()).collect();
+        let new_texts: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
+        let mut kept: Vec<Option<LineId>> = vec![None; lines.len()];
+        for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old_texts, &new_texts) {
+            if let similar::DiffOp::Equal { old_index, new_index, len } = op {
+                for offset in 0..len {
+                    kept[new_index + offset] = Some(old[old_index + offset]);
+                }
+            }
+        }
+        let ids = kept.into_iter().zip(lines).map(|(id, text)| id.unwrap_or_else(|| self.store(text))).collect();
         Ok(Some(self.push(ids, shape, Origin::External, writer)))
     }
 }
@@ -311,6 +322,16 @@ pub struct Engine {
     pub(crate) last_conflict: u64,
     pub(crate) keys: Vec<(u64, String)>,
     pub(crate) keys_done: usize,
+    pub(crate) released: Vec<u64>,
+    pub(crate) highest_key: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Observed {
+    NotManaged,
+    Unchanged,
+    Recorded(u64),
+    Released(Rejection),
 }
 
 pub struct Applied {
@@ -359,7 +380,8 @@ impl Engine {
                     same_gap_inserts: outcome.same_gap_inserts,
                 };
                 if activating {
-                    let key = self.keys.last().map_or(1, |(key, _)| key + 1);
+                    self.highest_key += 1;
+                    let key = self.highest_key;
                     self.keys.push((key, path.to_owned()));
                 }
                 Ok(applied)
@@ -371,6 +393,32 @@ impl Engine {
                 Err(err)
             }
         }
+    }
+
+    pub fn observe(&mut self, path: &str, on_disk: &[u8], writer: Option<Writer>) -> Observed {
+        let Some(file) = self.files.get_mut(path) else { return Observed::NotManaged };
+        match file.observe(on_disk, writer) {
+            Ok(Some(version)) => Observed::Recorded(version),
+            Ok(None) => Observed::Unchanged,
+            Err(rejection) => {
+                self.unmanage(path);
+                Observed::Released(rejection)
+            }
+        }
+    }
+
+    pub fn unmanage(&mut self, path: &str) -> bool {
+        if self.files.remove(path).is_none() {
+            return false;
+        }
+        if let Some(at) = self.keys.iter().position(|(_, p)| p == path) {
+            let (key, _) = self.keys.remove(at);
+            if at < self.keys_done {
+                self.keys_done -= 1;
+                self.released.push(key);
+            }
+        }
+        true
     }
 
     pub fn resolve(
@@ -523,6 +571,39 @@ mod tests {
         let result = engine.edit("bin", b"\0\x01", None, vec![], None);
         assert_eq!(result.err(), Some(EditError::Rejected(Rejection::HasNul)));
         assert!(engine.file("bin").is_none());
+    }
+
+    #[test]
+    fn a_plain_write_keeps_the_ids_of_unchanged_lines() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\nb\nc\nd\n", None, vec![replace(1, 0, &["top"])], writer("one")).unwrap();
+        let plain = Writer { uid: 1000, pid: 2, program: "sed".into(), agent: None };
+        assert_eq!(engine.observe("f", b"top\na\nb\nC\nd\n", Some(plain.clone())), Observed::Recorded(2));
+        assert_eq!(engine.observe("f", b"top\na\nb\nC\nd\n", Some(plain)), Observed::Unchanged);
+        let merged =
+            engine.edit("f", b"top\na\nb\nC\nd\n", Some(1), vec![replace(2, 1, &["A"])], writer("two")).unwrap();
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.content, b"top\nA\nb\nC\nd\n");
+        let history: Vec<_> = engine.file("f").unwrap().history().map(|v| v.origin).collect();
+        assert_eq!(history, [Origin::Activation, Origin::Edit, Origin::External, Origin::Edit]);
+    }
+
+    #[test]
+    fn a_plain_write_to_the_changed_line_still_clashes() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\nb\n", None, vec![replace(1, 0, &["top"])], writer("one")).unwrap();
+        engine.observe("f", b"top\nA\nb\n", None);
+        let clash = engine.edit("f", b"top\nA\nb\n", Some(1), vec![replace(2, 1, &["a2"])], writer("two")).unwrap();
+        assert_eq!(clash.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn a_plain_write_that_breaks_the_limits_releases_the_file() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\n", None, vec![replace(1, 0, &["x"])], None).unwrap();
+        assert_eq!(engine.observe("f", b"\0binary", None), Observed::Released(Rejection::HasNul));
+        assert!(engine.file("f").is_none());
+        assert_eq!(engine.observe("g", b"x\n", None), Observed::NotManaged);
     }
 
     #[test]

@@ -7,11 +7,13 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
-use tlfs_engine::{EditError, Engine, Origin, Writer, text::Rejection};
+use tlfs_engine::{EditError, Engine, Observed, Origin, Writer, text::Rejection};
 use tlfs_proto::{
     CONTROL_DIR, Change, ConflictInfo, Edited, FileEdit, Request, Response, Take, VersionEntry, WriterInfo,
 };
 
+use crate::fs::SaveHook;
+use crate::identity;
 use crate::nodes::{self, Nodes};
 use crate::persist::Store;
 
@@ -85,19 +87,8 @@ fn permitted(stat: &rustix::fs::Stat, caller: &Caller, write: bool) -> bool {
     bits & if write { 0o2 } else { 0o4 } != 0
 }
 
-fn read_proc(pid: u32, name: &str) -> Vec<u8> {
-    std::fs::read(format!("/proc/{pid}/{name}")).unwrap_or_default()
-}
-
 fn writer_of(caller: &Caller, requested_agent: Option<String>) -> Writer {
-    let program = String::from_utf8_lossy(&read_proc(caller.pid, "comm")).trim_end().to_owned();
-    let agent = requested_agent.or_else(|| {
-        let prefix = format!("{}=", tlfs_proto::AGENT_ENV);
-        read_proc(caller.pid, "environ")
-            .split(|&b| b == 0)
-            .find_map(|var| var.strip_prefix(prefix.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
-    });
-    Writer { uid: caller.uid, pid: caller.pid, program, agent }
+    identity::writer(caller.uid, caller.pid, requested_agent)
 }
 
 fn writer_info(w: &Writer) -> WriterInfo {
@@ -219,18 +210,22 @@ impl Control {
         self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Failure> {
+    fn open_beneath(&self, path: &str, write: bool) -> Result<OwnedFd, Failure> {
         let root =
             self.nodes.lock().unwrap_or_else(|p| p.into_inner()).fd(nodes::ROOT).map_err(|e| failure("io", e))?;
         let flags = if write { OFlags::RDWR } else { OFlags::RDONLY };
-        let fd = rustix::fs::openat2(
+        rustix::fs::openat2(
             root.as_fd(),
             path,
             flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
         )
-        .map_err(|e| failure("not_found", format!("{path}: {e}")))?;
+        .map_err(|e| failure("not_found", format!("{path}: {e}")))
+    }
+
+    fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Failure> {
+        let fd = self.open_beneath(path, write)?;
         let stat = rustix::fs::fstat(&fd).map_err(|e| failure("io", e))?;
         if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
             return Err(failure("not_text", format!("{path} is not a regular file")));
@@ -299,6 +294,9 @@ impl Control {
         self.write_back(&fd, &applied)?;
         self.flush_if_over_limit(&mut engine);
         drop(engine);
+        if applied.created {
+            self.invalidate(&fd);
+        }
         self.announce(path, &applied);
         let conflicts = applied.conflicts.iter().map(|c| conflict_info(path, c)).collect();
         let edited = Edited {
@@ -334,7 +332,6 @@ impl Control {
     fn write_back(&self, fd: &OwnedFd, applied: &tlfs_engine::Applied) -> Result<(), Failure> {
         if applied.created {
             write_all(fd, &applied.content).map_err(|e| failure("io", e))?;
-            self.invalidate(fd);
         }
         Ok(())
     }
@@ -358,6 +355,9 @@ impl Control {
         self.write_back(&fd, &applied)?;
         self.flush_if_over_limit(&mut engine);
         drop(engine);
+        if applied.created {
+            self.invalidate(&fd);
+        }
         self.announce(path, &applied);
         let edited = Edited {
             path: path.to_owned(),
@@ -393,4 +393,24 @@ fn write_all(fd: &OwnedFd, content: &[u8]) -> std::io::Result<()> {
     }
     rustix::fs::ftruncate(fd, content.len() as u64)?;
     Ok(())
+}
+
+impl SaveHook for Control {
+    fn saved(&self, path: &str, writer: Writer) {
+        let mut engine = self.engine();
+        if engine.file(path).is_none() {
+            return;
+        }
+        let Ok(fd) = self.open_beneath(path, false) else { return };
+        let Ok(on_disk) = read_all(&fd) else { return };
+        match engine.observe(path, &on_disk, Some(writer)) {
+            Observed::Recorded(_) => self.flush_if_over_limit(&mut engine),
+            Observed::Released(reason) => eprintln!("tlfsd: {path} leaves line management: {reason}"),
+            Observed::NotManaged | Observed::Unchanged => {}
+        }
+    }
+
+    fn sync(&self) -> std::io::Result<()> {
+        self.flush()
+    }
 }

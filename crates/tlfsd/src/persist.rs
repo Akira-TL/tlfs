@@ -72,6 +72,14 @@ impl Store {
                 Store::append(&self.log_path(*key), &file.log)?;
             }
         }
+        for key in &flush.released {
+            for path in [self.blocks_path(*key), self.log_path(*key)] {
+                match fs::remove_file(path) {
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                    _ => {}
+                }
+            }
+        }
         if !flush.files.is_empty() || !flush.index.is_empty() {
             File::open(&self.dir)?.sync_all()?;
         }

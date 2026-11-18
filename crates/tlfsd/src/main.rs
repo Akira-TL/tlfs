@@ -2,6 +2,7 @@ mod attr;
 mod control;
 mod fs;
 mod handles;
+mod identity;
 mod nodes;
 mod persist;
 
@@ -104,7 +105,7 @@ fn main() -> ExitCode {
         if args.passthrough { "on" } else { "off" }
     );
     let nodes = filesystem.shared_nodes();
-    let sync_hook = filesystem.sync_hook();
+    let save_hook = filesystem.save_hook();
     let store = match persist::Store::new(backing.join(tlfs_proto::CONTROL_DIR).join("store")) {
         Ok(store) => store,
         Err(err) => {
@@ -128,8 +129,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let flushing = std::sync::Arc::clone(&control);
-    let _ = sync_hook.set(Box::new(move || flushing.flush()));
+    let hook: std::sync::Arc<dyn fs::SaveHook> = control.clone();
+    let _ = save_hook.set(hook);
     let ended = session.join();
     if let Err(err) = control.flush() {
         eprintln!("tlfsd: writing the version store at exit failed: {err}");

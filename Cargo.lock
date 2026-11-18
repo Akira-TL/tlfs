@@ -325,6 +325,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "similar"
+version = "3.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -362,6 +368,9 @@ dependencies = [
 [[package]]
 name = "tlfs-engine"
 version = "0.1.0"
+dependencies = [
+ "similar",
+]
 
 [[package]]
 name = "tlfs-proto"
