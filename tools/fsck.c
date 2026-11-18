@@ -187,6 +187,9 @@ struct ns_inode {
 	u64 names;
 	u64 max_index;
 	u64 inline_bytes;
+	u64 blocks;
+	u64 extent_blocks;
+	u64 extent_end;
 };
 
 struct ns_entry {
@@ -260,6 +263,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->parent = le64_to_cpu(it->parent);
 	n->size = le64_to_cpu(it->size);
 	n->dir_seq = le64_to_cpu(it->dir_seq);
+	n->blocks = le64_to_cpu(it->blocks);
 }
 
 static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,
@@ -309,6 +313,27 @@ static void add_index_item(struct ns *ns, const struct tlfs_key *key, const u8 *
 	add_entry(&ns->by_index, &ns->nindex, &ns->cap_index, key->objectid, de, name);
 }
 
+static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_extent *ext = (const struct tlfs_extent *)data;
+	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
+	u64 count;
+
+	if (size != sizeof(*ext)) {
+		report_ino(ns->c, key->objectid, "extent item has the wrong size");
+		return;
+	}
+	count = le64_to_cpu(ext->blocks);
+	if (!count || count > key->offset + 1 || !le64_to_cpu(ext->bytenr)) {
+		report_ino(ns->c, key->objectid, "malformed extent");
+		return;
+	}
+	if (key->offset + 1 - count < n->extent_end)
+		report_ino(ns->c, key->objectid, "overlapping extents");
+	n->extent_end = key->offset + 1;
+	n->extent_blocks += count;
+}
+
 static void collect(struct ns *ns, u64 root, unsigned int level)
 {
 	struct tlfs_key after = { 0, 0, 0 }, key;
@@ -330,6 +355,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_hash_item(ns, &key, data, size);
 		else if (key.type == TLFS_DIRINDEX_KEY)
 			add_index_item(ns, &key, data, size);
+		else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			add_extent(ns, &key, data, size);
 		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			ns->inodes[ns->ninodes - 1].inline_bytes += size;
 	}
@@ -410,6 +437,12 @@ static void check_inodes(struct ns *ns)
 		const struct ns_inode *n = &ns->inodes[i];
 		bool root = n->ino == TLFS_ROOT_INO;
 
+		if (n->blocks != n->extent_blocks)
+			report_ino(ns->c, n->ino, "block count disagrees with its extents");
+		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
+			report_ino(ns->c, n->ino, "extents on something that is not a regular file");
+		if (n->extent_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
+			report_ino(ns->c, n->ino, "extent beyond the end of the file");
 		if ((n->mode & S_IFMT) == S_IFDIR) {
 			if (n->nlink != 2 + n->subdirs) {
 				snprintf(what, sizeof(what), "link count %u, expected %u", n->nlink, 2 + n->subdirs);

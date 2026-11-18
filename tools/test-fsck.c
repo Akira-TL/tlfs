@@ -228,6 +228,15 @@ static int add_dangling_entry(struct image *img)
 	return err ? err : tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &index, de, sizeof(de), false);
 }
 
+static int add_extent_to_dir(struct image *img)
+{
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_EXTENT_KEY, 0 };
+	struct tlfs_extent ext = { cpu_to_le64(img->total - 1), cpu_to_le64(1), 0 };
+
+	img->rc[img->total - 1] = 1;
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &ext, sizeof(ext), false);
+}
+
 static void test_namespace(const char *name, int (*change)(struct image *img), const char *want)
 {
 	char path[600], out[4096];
@@ -255,6 +264,7 @@ int main(int argc, char **argv)
 	test_dangling();
 	test_namespace("nlink", bump_root_nlink, "inode 256: link count 3, expected 2");
 	test_namespace("entry", add_dangling_entry, "inode 256: directory entry points to a missing inode");
+	test_namespace("extent", add_extent_to_dir, "inode 256: extents on something that is not a regular file");
 	if (failures)
 		return 1;
 	printf("test-fsck: all passed\n");
