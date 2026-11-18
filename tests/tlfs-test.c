@@ -559,6 +559,26 @@ static int stress(int argc, char **argv)
 	return failed;
 }
 
+static int osync_write(int argc, char **argv)
+{
+	long size = argc >= 4 ? atol(argv[3]) : 0, chunk = argc >= 5 ? atol(argv[4]) : 65536;
+	bool direct = argc >= 6 && !strcmp(argv[5], "direct");
+	char *buf = NULL;
+	int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC | O_SYNC | (direct ? O_DIRECT : 0), 0644);
+
+	if (posix_memalign((void **)&buf, 4096, chunk))
+		buf = NULL;
+
+	if (fd < 0 || !buf || size <= 0 || chunk <= 0)
+		return fd < 0 ? fail("open %s", argv[2]) : 2;
+	memset(buf, 0x5a, chunk);
+	for (long off = 0; off < size; off += chunk)
+		if (pwrite(fd, buf, chunk, off) != chunk)
+			return fail("write %s", argv[2]);
+	close(fd);
+	return 0;
+}
+
 static int sync_files(int argc, char **argv)
 {
 	bool data_only = !strcmp(argv[1], "fdatasync");
@@ -591,6 +611,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 4 && !strcmp(argv[1], "osync"))
+		return osync_write(argc, argv);
 	if (argc >= 3 && (!strcmp(argv[1], "fsync") || !strcmp(argv[1], "fdatasync")))
 		return sync_files(argc, argv);
 	if (argc >= 3 && (!strcmp(argv[1], "shutdown") || !strcmp(argv[1], "freeze") || !strcmp(argv[1], "thaw")))
@@ -615,6 +637,7 @@ int main(int argc, char **argv)
 			"       tlfs-test stress DIR PROCS SECONDS\n"
 			"       tlfs-test shutdown MOUNTPOINT [0|1|2]\n"
 			"       tlfs-test freeze|thaw MOUNTPOINT\n"
-			"       tlfs-test fsync|fdatasync FILE...\n");
+			"       tlfs-test fsync|fdatasync FILE...\n"
+			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n");
 	return 2;
 }

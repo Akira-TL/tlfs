@@ -216,8 +216,6 @@ int tlfs_log_inode(struct inode *inode)
 	u64 head;
 	int err;
 
-	if (READ_ONCE(TLFS_I(inode)->name_gen) >= READ_ONCE(fs->generation))
-		return tlfs_commit(fs);
 	err = tlfs_tx_begin(fs);
 	if (err)
 		return err;
@@ -429,6 +427,38 @@ static int apply_block(struct tlfs_op *op, const u8 *block, unsigned int *record
 	return err;
 }
 
+static int visit_extents(struct tlfs_fs *fs, u8 **blocks, unsigned int n, bool reserve)
+{
+	unsigned int i;
+	int err = 0;
+
+	for (i = 0; i < n && !err; i++) {
+		u32 used = le32_to_cpu(((const struct tlfs_log_block *)blocks[i])->used);
+		u32 pos = LOG_HEADER;
+
+		while (!err && pos < used) {
+			const struct tlfs_log_record *rec = (const struct tlfs_log_record *)(blocks[i] + pos);
+			const struct tlfs_log_extent *x = (const struct tlfs_log_extent *)(rec + 1);
+			u16 len;
+			unsigned int k;
+
+			if (used - pos < sizeof(*rec) || used - pos - sizeof(*rec) < le16_to_cpu(rec->len))
+				return -EUCLEAN;
+			len = le16_to_cpu(rec->len);
+			for (k = 0; le16_to_cpu(rec->type) == TLFS_LOG_EXTENTS && k < len / sizeof(*x) && !err; k++) {
+				u64 start = le64_to_cpu(x[k].bytenr), count = le64_to_cpu(x[k].count);
+
+				if (reserve)
+					err = tlfs_reserve_range(fs, start, count);
+				else
+					tlfs_unreserve(fs, start, count);
+			}
+			pos += sizeof(*rec) + len;
+		}
+	}
+	return err;
+}
+
 int tlfs_log_replay(struct tlfs_fs *fs)
 {
 	unsigned int n = 0, records = 0, i;
@@ -442,13 +472,16 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 	err = read_chain(fs, seq, head, &blocks, &n);
 	if (err)
 		return err;
-	err = tlfs_op_begin(fs, &op);
+	err = visit_extents(fs, blocks, n, true);
+	if (!err)
+		err = tlfs_op_begin(fs, &op);
 	if (!err) {
 		op.changed = true;
 		for (i = n; i > 0 && !err; i--)
 			err = apply_block(&op, blocks[i - 1], &records);
 		err = tlfs_op_end(&op, err);
 	}
+	visit_extents(fs, blocks, n, false);
 	for (i = 0; i < n; i++)
 		kfree(blocks[i]);
 	kfree(blocks);

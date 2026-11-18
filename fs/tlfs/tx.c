@@ -163,7 +163,8 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 			err = -EUCLEAN;
 			break;
 		}
-		if (delta > 0 && !fs->rc[b] && !test_and_clear_bit(b, fs->pinned))
+		if (delta > 0 && !fs->rc[b] && !test_and_clear_bit(b, fs->pinned) &&
+		    !test_and_clear_bit(b, fs->reserved))
 			fs->free_blocks--;
 		fs->rc[b] += delta;
 		rc_touch(fs, b);
@@ -586,4 +587,20 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
 
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
+}
+
+int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	u64 b;
+
+	if (start < fs->data_start || start + count > fs->total_blocks || start + count < start)
+		return -EUCLEAN;
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count; b++) {
+		if (fs->rc[b] || test_bit(b, fs->pinned) || test_and_set_bit(b, fs->reserved))
+			continue;
+		fs->free_blocks--;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return 0;
 }

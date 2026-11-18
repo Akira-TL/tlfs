@@ -20,7 +20,7 @@ fi
 cp "$root/tests/init.sh" init && chmod +x init
 find . | cpio -o -H newc --quiet | gzip -1 >"$work/initramfs.cpio.gz"
 cd "$work"
-truncate -s 1G disk-a.img && truncate -s 64M disk-b.img
+truncate -s "${TLFS_DISK_A:-1G}" disk-a.img && truncate -s 64M disk-b.img
 start=$(date +%s)
 timeout "${TLFS_TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-2G}" \
   -nographic -no-reboot -kernel "$kernel" -initrd initramfs.cpio.gz \
