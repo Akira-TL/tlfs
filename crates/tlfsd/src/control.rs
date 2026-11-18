@@ -1,6 +1,6 @@
 use std::io::{BufReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
 use tlfs_engine::{EditError, Engine, Origin, Writer, text::Rejection};
-use tlfs_proto::{CONTROL_DIR, Edited, FileEdit, Request, Response, VersionEntry, WriterInfo};
+use tlfs_proto::{CONTROL_DIR, ConflictInfo, Edited, FileEdit, Request, Response, Take, VersionEntry, WriterInfo};
 
 use crate::nodes::{self, Nodes};
 
@@ -32,7 +32,7 @@ fn edit_failure(err: EditError) -> Response {
     let kind = match &err {
         EditError::NotManaged => "not_managed",
         EditError::UnknownVersion(_) => "unknown_version",
-        EditError::StaleBase { .. } => "stale_base",
+        EditError::UnknownConflict(_) => "unknown_conflict",
         EditError::Overlap { .. } | EditError::OutOfRange { .. } => "bad_edit",
         EditError::Rejected(Rejection::NotUtf8 | Rejection::HasNul) => "not_text",
         EditError::Rejected(_) => "too_large",
@@ -77,6 +77,29 @@ fn writer_of(caller: &Caller, requested_agent: Option<String>) -> Writer {
     Writer { uid: caller.uid, pid: caller.pid, program, agent }
 }
 
+fn writer_info(w: &Writer) -> WriterInfo {
+    WriterInfo { uid: w.uid, pid: w.pid, program: w.program.clone(), agent: w.agent.clone() }
+}
+
+fn lines(lines: &[Vec<u8>]) -> Vec<String> {
+    lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect()
+}
+
+fn conflict_info(path: &str, c: &tlfs_engine::Conflict) -> ConflictInfo {
+    ConflictInfo {
+        id: c.id,
+        path: path.to_owned(),
+        base: c.base,
+        against: c.against,
+        start: c.start,
+        delete: c.delete,
+        ours: lines(&c.ours),
+        theirs: lines(&c.theirs),
+        writer: c.writer.as_ref().map(writer_info),
+        resolved: c.resolved,
+    }
+}
+
 fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
     VersionEntry {
         number: info.number,
@@ -85,14 +108,10 @@ fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
             Origin::Activation => "activation",
             Origin::Edit => "edit",
             Origin::External => "external",
+            Origin::Resolution => "resolution",
         }
         .into(),
-        writer: info.writer.as_ref().map(|w| WriterInfo {
-            uid: w.uid,
-            pid: w.pid,
-            program: w.program.clone(),
-            agent: w.agent.clone(),
-        }),
+        writer: info.writer.as_ref().map(writer_info),
     }
 }
 
@@ -102,7 +121,7 @@ impl Control {
             std::fs::create_dir_all(dir)?;
         }
         let _ = std::fs::remove_file(socket);
-        let listener = UnixListener::bind(socket)?;
+        let listener = tlfs_proto::listen(socket)?;
         rustix::fs::chmod(socket, Mode::from_raw_mode(0o666))?;
         let control = Arc::new(Control { engine: Mutex::new(Engine::default()), nodes, notifier });
         std::thread::spawn(move || {
@@ -160,6 +179,8 @@ impl Control {
             Request::Log { path } => self.log(caller, &path),
             Request::Show { path, version } => self.show(caller, &path, version),
             Request::Edit { agent, files } => self.edit(caller, agent, files),
+            Request::Conflicts { path } => self.conflicts(caller, &path),
+            Request::Resolve { path, id, take } => self.resolve(caller, &path, id, take),
         };
         result.unwrap_or_else(|response| response)
     }
@@ -193,6 +214,7 @@ impl Control {
         })?;
         let path = checked_path(&file.path)?;
         let fd = self.open(path, caller, true)?;
+        let mut engine = self.engine();
         let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
         let replaces = file
             .replaces
@@ -204,10 +226,53 @@ impl Control {
             })
             .collect();
         let writer = writer_of(caller, agent);
-        let applied = self.engine().edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
-        write_all(&fd, &applied.content).map_err(|e| failure("io", e))?;
-        self.invalidate(&fd);
-        Ok(Response::Edited { files: vec![Edited { path: path.to_owned(), version: applied.version }] })
+        let applied = engine.edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
+        self.write_back(&fd, &applied)?;
+        drop(engine);
+        let conflicts = applied.conflicts.iter().map(|c| conflict_info(path, c)).collect();
+        let edited = Edited {
+            path: path.to_owned(),
+            version: applied.version,
+            created: applied.created,
+            conflicts,
+            same_gap_inserts: applied.same_gap_inserts,
+        };
+        Ok(Response::Edited { files: vec![edited] })
+    }
+
+    fn write_back(&self, fd: &OwnedFd, applied: &tlfs_engine::Applied) -> Result<(), Response> {
+        if applied.created {
+            write_all(fd, &applied.content).map_err(|e| failure("io", e))?;
+            self.invalidate(fd);
+        }
+        Ok(())
+    }
+
+    fn conflicts(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+        self.open(checked_path(path)?, caller, false)?;
+        let engine = self.engine();
+        let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
+        Ok(Response::Conflicts { conflicts: file.conflicts().map(|c| conflict_info(path, c)).collect() })
+    }
+
+    fn resolve(&self, caller: &Caller, path: &str, id: u64, take: Take) -> Result<Response, Response> {
+        let fd = self.open(checked_path(path)?, caller, true)?;
+        let mut engine = self.engine();
+        let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
+        let take = match take {
+            Take::Ours => tlfs_engine::Take::Ours,
+            Take::Theirs => tlfs_engine::Take::Theirs,
+        };
+        let applied = engine.resolve(path, &on_disk, id, take, Some(writer_of(caller, None))).map_err(edit_failure)?;
+        self.write_back(&fd, &applied)?;
+        let edited = Edited {
+            path: path.to_owned(),
+            version: applied.version,
+            created: applied.created,
+            conflicts: Vec::new(),
+            same_gap_inserts: 0,
+        };
+        Ok(Response::Edited { files: vec![edited] })
     }
 
     fn invalidate(&self, fd: &OwnedFd) {

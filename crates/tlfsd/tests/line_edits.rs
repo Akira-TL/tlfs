@@ -89,7 +89,7 @@ fn bad_requests_change_nothing() {
     assert_eq!(error_kind(mount.call(&edit(".tlfs/control.sock", None, vec![]))), "bad_path");
     assert_eq!(error_kind(mount.call(&edit("missing.txt", None, vec![]))), "not_found");
     mount.call(&edit("f.txt", None, vec![replace(1, 1, &["one"])]));
-    assert_eq!(error_kind(mount.call(&edit("f.txt", Some(0), vec![replace(2, 1, &["two"])]))), "stale_base");
+    assert_eq!(error_kind(mount.call(&edit("f.txt", Some(9), vec![replace(2, 1, &["two"])]))), "unknown_version");
     assert_eq!(fs::read_to_string(mount.point.join("f.txt")).unwrap(), "one\n2\n");
 }
 

@@ -2,10 +2,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::merge::{Hunk, Line, changes, merge};
 use crate::text::{self, Rejection, Shape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LineId(u32);
+
+impl LineId {
+    #[cfg(test)]
+    pub(crate) fn new(raw: u32) -> LineId {
+        LineId(raw)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Writer {
@@ -15,11 +23,22 @@ pub struct Writer {
     pub agent: Option<String>,
 }
 
+impl Writer {
+    pub fn same_as(&self, other: &Writer) -> bool {
+        match (&self.agent, &other.agent) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.uid == other.uid && self.program == other.program,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Activation,
     Edit,
     External,
+    Resolution,
 }
 
 #[derive(Clone, Debug)]
@@ -41,7 +60,7 @@ pub struct Replace {
 pub enum EditError {
     NotManaged,
     UnknownVersion(u64),
-    StaleBase { base: u64, current: u64 },
+    UnknownConflict(u64),
     Overlap { index: usize },
     OutOfRange { index: usize, lines: usize },
     Rejected(Rejection),
@@ -52,9 +71,7 @@ impl std::fmt::Display for EditError {
         match self {
             EditError::NotManaged => write!(f, "the file is not under line management"),
             EditError::UnknownVersion(v) => write!(f, "version {v} does not exist"),
-            EditError::StaleBase { base, current } => {
-                write!(f, "base version {base} is not the current version {current}")
-            }
+            EditError::UnknownConflict(id) => write!(f, "no unresolved conflict {id}"),
             EditError::Overlap { index } => write!(f, "replacement {index} overlaps or precedes the one before it"),
             EditError::OutOfRange { index, lines } => {
                 write!(f, "replacement {index} reaches past the end of the base version ({lines} lines)")
@@ -62,6 +79,31 @@ impl std::fmt::Display for EditError {
             EditError::Rejected(rejection) => write!(f, "{rejection}"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    Ours,
+    Theirs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub id: u64,
+    pub base: u64,
+    pub against: u64,
+    pub start: usize,
+    pub delete: usize,
+    pub ours: Vec<Vec<u8>>,
+    pub theirs: Vec<Vec<u8>>,
+    pub writer: Option<Writer>,
+    pub resolved: bool,
+}
+
+struct Outcome {
+    version: Option<u64>,
+    conflicts: Vec<Conflict>,
+    same_gap_inserts: usize,
 }
 
 struct Version {
@@ -73,12 +115,13 @@ struct Version {
 pub struct ManagedFile {
     texts: HashMap<LineId, Vec<u8>>,
     versions: Vec<Version>,
+    conflicts: Vec<Conflict>,
     next_id: u32,
 }
 
 impl ManagedFile {
     fn new(lines: Vec<Vec<u8>>, shape: Shape, writer: Option<Writer>) -> Self {
-        let mut file = ManagedFile { texts: HashMap::new(), versions: Vec::new(), next_id: 0 };
+        let mut file = ManagedFile { texts: HashMap::new(), versions: Vec::new(), conflicts: Vec::new(), next_id: 0 };
         let ids = lines.into_iter().map(|text| file.store(text)).collect();
         file.push(ids, shape, Origin::Activation, writer);
         file
@@ -126,47 +169,119 @@ impl ManagedFile {
         self.versions.iter().map(|version| &version.info)
     }
 
-    fn replace(&mut self, base: u64, edits: Vec<Replace>, writer: Option<Writer>) -> Result<u64, EditError> {
-        let current = self.current_number();
-        if base != current {
-            self.version(base)?;
-            return Err(EditError::StaleBase { base, current });
-        }
-        let old = Arc::clone(&self.current().lines);
-        let shape = self.current().shape;
+    fn hunks(&self, base: &[LineId], edits: Vec<Replace>) -> Result<Vec<Hunk>, EditError> {
         let mut cursor = 0;
-        for (index, edit) in edits.iter().enumerate() {
+        let mut hunks = Vec::with_capacity(edits.len());
+        for (index, edit) in edits.into_iter().enumerate() {
             let begin = edit.start.saturating_sub(1);
             if edit.start == 0 || begin < cursor {
                 return Err(EditError::Overlap { index });
             }
-            if begin + edit.delete > old.len() {
-                return Err(EditError::OutOfRange { index, lines: old.len() });
+            if begin + edit.delete > base.len() {
+                return Err(EditError::OutOfRange { index, lines: base.len() });
             }
             cursor = begin + edit.delete;
+            hunks.push(Hunk { start: begin, end: cursor, lines: edit.lines.into_iter().map(Line::New).collect() });
         }
-        let mut merged: Vec<Vec<u8>> = Vec::with_capacity(old.len());
-        let mut plan: Vec<Option<LineId>> = Vec::with_capacity(old.len());
-        let mut position = 0;
-        for edit in &edits {
-            let begin = edit.start - 1;
-            for id in &old[position..begin] {
-                merged.push(self.texts[id].clone());
-                plan.push(Some(*id));
+        Ok(hunks)
+    }
+
+    fn text_of(&self, line: &Line) -> Vec<u8> {
+        match line {
+            Line::Kept(id) => self.texts[id].clone(),
+            Line::New(bytes) => bytes.clone(),
+        }
+    }
+
+    fn commit(&mut self, lines: Vec<Line>, origin: Origin, writer: Option<Writer>) -> Result<u64, EditError> {
+        let texts: Vec<Vec<u8>> = lines.iter().map(|line| self.text_of(line)).collect();
+        text::check(&texts).map_err(EditError::Rejected)?;
+        let ids = lines
+            .into_iter()
+            .map(|line| match line {
+                Line::Kept(id) => id,
+                Line::New(bytes) => self.store(bytes),
+            })
+            .collect();
+        let shape = self.current().shape;
+        Ok(self.push(ids, shape, origin, writer))
+    }
+
+    fn replace(
+        &mut self,
+        base: u64,
+        edits: Vec<Replace>,
+        writer: Option<Writer>,
+        next_conflict: &mut u64,
+    ) -> Result<Outcome, EditError> {
+        let base_lines = Arc::clone(&self.version(base)?.lines);
+        let current = self.current_number();
+        let ours = self.hunks(&base_lines, edits)?;
+        let theirs = if base == current { Vec::new() } else { changes(&base_lines, &self.current().lines) };
+        let merged = merge(&base_lines, &theirs, &ours, |id| self.texts[&id].clone());
+        let version =
+            if merged.applied > 0 { Some(self.commit(merged.lines, Origin::Edit, writer.clone())?) } else { None };
+        if base == current
+            && let Some(writer) = &writer
+        {
+            for conflict in self
+                .conflicts
+                .iter_mut()
+                .filter(|c| !c.resolved && c.writer.as_ref().is_some_and(|w| w.same_as(writer)))
+            {
+                conflict.resolved = true;
             }
-            for line in &edit.lines {
-                merged.push(line.clone());
-                plan.push(None);
+        }
+        let mut conflicts = Vec::new();
+        for clash in merged.clashes {
+            let hunk = &ours[clash.ours];
+            *next_conflict += 1;
+            let conflict = Conflict {
+                id: *next_conflict,
+                base,
+                against: current,
+                start: hunk.start + 1,
+                delete: hunk.end - hunk.start,
+                ours: hunk.lines.iter().map(|line| self.text_of(line)).collect(),
+                theirs: clash
+                    .theirs
+                    .iter()
+                    .flat_map(|&t| theirs[t].lines.iter().map(|line| self.text_of(line)))
+                    .collect(),
+                writer: writer.clone(),
+                resolved: false,
+            };
+            self.conflicts.push(conflict.clone());
+            conflicts.push(conflict);
+        }
+        Ok(Outcome { version, conflicts, same_gap_inserts: merged.same_gap_inserts.len() })
+    }
+
+    pub fn conflicts(&self) -> impl Iterator<Item = &Conflict> {
+        self.conflicts.iter()
+    }
+
+    fn resolve(&mut self, id: u64, take: Take, writer: Option<Writer>) -> Result<Option<u64>, EditError> {
+        let index =
+            self.conflicts.iter().position(|c| c.id == id && !c.resolved).ok_or(EditError::UnknownConflict(id))?;
+        let conflict = self.conflicts[index].clone();
+        let version = match take {
+            Take::Theirs => None,
+            Take::Ours => {
+                let base_lines = Arc::clone(&self.version(conflict.base)?.lines);
+                let ours = Hunk {
+                    start: conflict.start - 1,
+                    end: conflict.start - 1 + conflict.delete,
+                    lines: conflict.ours.iter().cloned().map(Line::New).collect(),
+                };
+                let theirs: Vec<Hunk> =
+                    changes(&base_lines, &self.current().lines).into_iter().filter(|t| !ours.overlaps(t)).collect();
+                let merged = merge(&base_lines, &theirs, std::slice::from_ref(&ours), |id| self.texts[&id].clone());
+                Some(self.commit(merged.lines, Origin::Resolution, writer)?)
             }
-            position = begin + edit.delete;
-        }
-        for id in &old[position..] {
-            merged.push(self.texts[id].clone());
-            plan.push(Some(*id));
-        }
-        text::check(&merged).map_err(EditError::Rejected)?;
-        let ids = plan.into_iter().zip(merged).map(|(kept, text)| kept.unwrap_or_else(|| self.store(text))).collect();
-        Ok(self.push(ids, shape, Origin::Edit, writer))
+        };
+        self.conflicts[index].resolved = true;
+        Ok(version)
     }
 
     fn observe(&mut self, bytes: &[u8], writer: Option<Writer>) -> Result<Option<u64>, Rejection> {
@@ -182,11 +297,15 @@ impl ManagedFile {
 #[derive(Default)]
 pub struct Engine {
     files: HashMap<String, ManagedFile>,
+    last_conflict: u64,
 }
 
 pub struct Applied {
     pub version: u64,
+    pub created: bool,
     pub content: Vec<u8>,
+    pub conflicts: Vec<Conflict>,
+    pub same_gap_inserts: usize,
 }
 
 impl Engine {
@@ -203,26 +322,53 @@ impl Engine {
         writer: Option<Writer>,
     ) -> Result<Applied, EditError> {
         let activating = !self.files.contains_key(path);
-        let file = match self.files.get_mut(path) {
+        let Engine { files, last_conflict } = self;
+        let file = match files.get_mut(path) {
             Some(file) => {
                 file.observe(on_disk, None).map_err(EditError::Rejected)?;
                 file
             }
             None => {
                 let (lines, shape) = text::split(on_disk).map_err(EditError::Rejected)?;
-                self.files.entry(path.to_owned()).or_insert(ManagedFile::new(lines, shape, writer.clone()))
+                files.entry(path.to_owned()).or_insert(ManagedFile::new(lines, shape, writer.clone()))
             }
         };
         let base = base.unwrap_or_else(|| file.current_number());
-        match file.replace(base, edits, writer) {
-            Ok(version) => Ok(Applied { version, content: file.content(Some(version))? }),
+        match file.replace(base, edits, writer, last_conflict) {
+            Ok(outcome) => Ok(Applied {
+                version: outcome.version.unwrap_or_else(|| file.current_number()),
+                created: outcome.version.is_some(),
+                content: file.content(None)?,
+                conflicts: outcome.conflicts,
+                same_gap_inserts: outcome.same_gap_inserts,
+            }),
             Err(err) => {
                 if activating {
-                    self.files.remove(path);
+                    files.remove(path);
                 }
                 Err(err)
             }
         }
+    }
+
+    pub fn resolve(
+        &mut self,
+        path: &str,
+        on_disk: &[u8],
+        id: u64,
+        take: Take,
+        writer: Option<Writer>,
+    ) -> Result<Applied, EditError> {
+        let file = self.files.get_mut(path).ok_or(EditError::NotManaged)?;
+        file.observe(on_disk, None).map_err(EditError::Rejected)?;
+        let version = file.resolve(id, take, writer)?;
+        Ok(Applied {
+            version: version.unwrap_or_else(|| file.current_number()),
+            created: version.is_some(),
+            content: file.content(None)?,
+            conflicts: Vec::new(),
+            same_gap_inserts: 0,
+        })
     }
 }
 
@@ -270,14 +416,74 @@ mod tests {
     fn rejects_bad_requests() {
         let mut engine = Engine::default();
         engine.edit("f", b"1\n2\n", None, vec![replace(1, 1, &["x"])], None).unwrap();
-        let stale = engine.edit("f", b"x\n2\n", Some(0), vec![replace(1, 1, &["y"])], None);
-        assert_eq!(stale.err(), Some(EditError::StaleBase { base: 0, current: 1 }));
         let overlap = engine.edit("f", b"x\n2\n", None, vec![replace(1, 2, &[]), replace(2, 0, &["z"])], None);
         assert_eq!(overlap.err(), Some(EditError::Overlap { index: 1 }));
         let range = engine.edit("f", b"x\n2\n", None, vec![replace(2, 2, &[])], None);
         assert_eq!(range.err(), Some(EditError::OutOfRange { index: 0, lines: 2 }));
         let newline = engine.edit("f", b"x\n2\n", None, vec![replace(1, 0, &["a\nb"])], None);
         assert_eq!(newline.err(), Some(EditError::Rejected(Rejection::LineBreakInLine { line: 1 })));
+    }
+
+    fn writer(agent: &str) -> Option<Writer> {
+        Some(Writer { uid: 1000, pid: 1, program: "agent".into(), agent: Some(agent.into()) })
+    }
+
+    #[test]
+    fn edits_from_the_same_base_merge() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\nb\nc\n", None, vec![replace(1, 1, &["A"])], writer("one")).unwrap();
+        let second = engine.edit("f", b"A\nb\nc\n", Some(0), vec![replace(3, 1, &["C"])], writer("two")).unwrap();
+        assert_eq!(second.content, b"A\nb\nC\n");
+        assert!(second.created && second.conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_clash_is_held_back_and_recorded() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\nb\nc\n", None, vec![replace(2, 1, &["B1"])], writer("one")).unwrap();
+        let edits = vec![replace(2, 1, &["B2"]), replace(3, 1, &["C2"])];
+        let second = engine.edit("f", b"a\nB1\nc\n", Some(0), edits, writer("two")).unwrap();
+        assert_eq!(second.content, b"a\nB1\nC2\n");
+        let [conflict] = second.conflicts.as_slice() else { panic!("{:?}", second.conflicts) };
+        assert_eq!((conflict.base, conflict.against, conflict.start, conflict.delete), (0, 1, 2, 1));
+        assert_eq!(conflict.ours, vec![b"B2".to_vec()]);
+        assert_eq!(conflict.theirs, vec![b"B1".to_vec()]);
+        assert_eq!(engine.file("f").unwrap().conflicts().filter(|c| !c.resolved).count(), 1);
+    }
+
+    #[test]
+    fn a_fully_clashing_edit_makes_no_version() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\n", None, vec![replace(1, 1, &["one"])], writer("one")).unwrap();
+        let second = engine.edit("f", b"one\n", Some(0), vec![replace(1, 1, &["two"])], writer("two")).unwrap();
+        assert!(!second.created);
+        assert_eq!(second.version, 1);
+        assert_eq!(second.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn saving_again_from_the_newest_version_resolves_the_writers_conflicts() {
+        let mut engine = Engine::default();
+        engine.edit("f", b"a\n", None, vec![replace(1, 1, &["one"])], writer("one")).unwrap();
+        engine.edit("f", b"one\n", Some(0), vec![replace(1, 1, &["two"])], writer("two")).unwrap();
+        engine.edit("f", b"one\n", Some(1), vec![replace(2, 0, &["x"])], writer("three")).unwrap();
+        assert_eq!(engine.file("f").unwrap().conflicts().filter(|c| !c.resolved).count(), 1);
+        engine.edit("f", b"one\nx\n", Some(2), vec![replace(1, 1, &["one+two"])], writer("two")).unwrap();
+        assert_eq!(engine.file("f").unwrap().conflicts().filter(|c| !c.resolved).count(), 0);
+    }
+
+    #[test]
+    fn a_conflict_can_be_settled_either_way() {
+        for (take, expected) in [(Take::Theirs, b"one\nb\n".to_vec()), (Take::Ours, b"two\nb\n".to_vec())] {
+            let mut engine = Engine::default();
+            engine.edit("f", b"a\nb\n", None, vec![replace(1, 1, &["one"])], writer("one")).unwrap();
+            let clash = engine.edit("f", b"one\nb\n", Some(0), vec![replace(1, 1, &["two"])], writer("two")).unwrap();
+            let id = clash.conflicts[0].id;
+            let settled = engine.resolve("f", b"one\nb\n", id, take, writer("user")).unwrap();
+            assert_eq!(settled.content, expected);
+            assert_eq!(settled.created, take == Take::Ours);
+            assert!(engine.resolve("f", &settled.content, id, take, None).is_err());
+        }
     }
 
     #[test]

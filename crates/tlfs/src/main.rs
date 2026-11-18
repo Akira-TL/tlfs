@@ -1,14 +1,15 @@
 use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tlfs_proto::{FileEdit, Replace, Request, Response, VersionEntry};
+use tlfs_proto::{ConflictInfo, FileEdit, Replace, Request, Response, Take, VersionEntry};
 
 const USAGE: &str = "usage:
   tlfs status <file>
   tlfs log <file>
   tlfs show <file> [--version N]
+  tlfs conflicts <file>
+  tlfs resolve <file> <conflict-id> --take ours|theirs
   tlfs edit <file> --at LINE [--delete COUNT] [--base N] [--agent NAME] [--line TEXT]... [--stdin]";
 
 struct Target {
@@ -32,7 +33,7 @@ fn locate(file: &str) -> Result<Target, String> {
 }
 
 fn call(socket: &Path, request: &Request) -> Result<Response, String> {
-    let stream = UnixStream::connect(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let stream = tlfs_proto::connect(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
     tlfs_proto::send(&mut writer, request).map_err(|e| e.to_string())?;
     tlfs_proto::receive(&mut BufReader::new(stream))
@@ -111,6 +112,21 @@ fn print_log(versions: &[VersionEntry]) {
     }
 }
 
+fn print_conflict(c: &ConflictInfo) {
+    let state = if c.resolved { "resolved" } else { "unresolved" };
+    let who = c.writer.as_ref().map(|w| w.agent.clone().unwrap_or_else(|| w.program.clone())).unwrap_or_default();
+    println!(
+        "conflict {} ({state}): {} lines {}..+{} of version {} clash with version {} [{who}]",
+        c.id, c.path, c.start, c.delete, c.base, c.against
+    );
+    for line in &c.theirs {
+        println!("  kept     | {line}");
+    }
+    for line in &c.ours {
+        println!("  held back| {line}");
+    }
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let (command, file, rest) = match args {
         [command, file, rest @ ..] => (command.as_str(), file.as_str(), rest),
@@ -130,6 +146,21 @@ fn run(args: &[String]) -> Result<(), String> {
             let options = Options::parse(rest, &["--version"], &[])?;
             Request::Show { path: target.path, version: options.number("--version")? }
         }
+        "conflicts" => {
+            Options::parse(rest, &[], &[])?;
+            Request::Conflicts { path: target.path }
+        }
+        "resolve" => {
+            let (id, rest) = rest.split_first().ok_or("resolve needs a conflict id")?;
+            let id = id.parse().map_err(|_| format!("{id} is not a conflict id"))?;
+            let options = Options::parse(rest, &["--take"], &[])?;
+            let take = match options.one("--take") {
+                Some("ours") => Take::Ours,
+                Some("theirs") => Take::Theirs,
+                _ => return Err("resolve needs --take ours or --take theirs".to_owned()),
+            };
+            Request::Resolve { path: target.path, id, take }
+        }
         "edit" => {
             let options = Options::parse(rest, &["--at", "--delete", "--base", "--agent", "--line"], &["--stdin"])?;
             edit_request(target.path, &options)?
@@ -145,9 +176,18 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Response::Edited { files } => {
             for edited in files {
-                println!("{}: version {}", edited.path, edited.version);
+                let note = if edited.created { "" } else { " (unchanged)" };
+                println!("{}: version {}{note}", edited.path, edited.version);
+                if edited.same_gap_inserts > 0 {
+                    println!(
+                        "note: {} insertion(s) landed where another writer also inserted",
+                        edited.same_gap_inserts
+                    );
+                }
+                edited.conflicts.iter().for_each(print_conflict);
             }
         }
+        Response::Conflicts { conflicts } => conflicts.iter().for_each(print_conflict),
         Response::Error { kind, message } => return Err(format!("{kind}: {message}")),
     }
     Ok(())

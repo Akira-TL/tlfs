@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io::BufReader;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -39,7 +38,7 @@ impl Mount {
             .expect("start tlfsd");
         let mount = Mount { base, backing, point, daemon };
         let socket = tlfs_proto::socket_in(&fs::canonicalize(&mount.backing).unwrap());
-        for _ in 0..100 {
+        for _ in 0..400 {
             if mounted(&mount.point) && socket.exists() {
                 return mount;
             }
@@ -50,7 +49,7 @@ impl Mount {
 
     pub fn call(&self, request: &Request) -> Response {
         let socket = tlfs_proto::socket_in(&fs::canonicalize(&self.backing).unwrap());
-        let stream = UnixStream::connect(socket).unwrap();
+        let stream = tlfs_proto::connect(&socket).unwrap();
         let mut writer = stream.try_clone().unwrap();
         tlfs_proto::send(&mut writer, request).unwrap();
         tlfs_proto::receive(&mut BufReader::new(stream)).unwrap().unwrap()

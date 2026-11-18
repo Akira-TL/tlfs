@@ -1,4 +1,7 @@
+use std::fs::File;
 use std::io::{self, BufRead, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,29 @@ pub enum Request {
     Log { path: String },
     Show { path: String, version: Option<u64> },
     Edit { agent: Option<String>, files: Vec<FileEdit> },
+    Conflicts { path: String },
+    Resolve { path: String, id: u64, take: Take },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Take {
+    Ours,
+    Theirs,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ConflictInfo {
+    pub id: u64,
+    pub path: String,
+    pub base: u64,
+    pub against: u64,
+    pub start: usize,
+    pub delete: usize,
+    pub ours: Vec<String>,
+    pub theirs: Vec<String>,
+    pub writer: Option<WriterInfo>,
+    pub resolved: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -51,6 +77,9 @@ pub struct VersionEntry {
 pub struct Edited {
     pub path: String,
     pub version: u64,
+    pub created: bool,
+    pub conflicts: Vec<ConflictInfo>,
+    pub same_gap_inserts: usize,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -60,11 +89,31 @@ pub enum Response {
     Log { versions: Vec<VersionEntry> },
     Show { content: String },
     Edited { files: Vec<Edited> },
+    Conflicts { conflicts: Vec<ConflictInfo> },
     Error { kind: String, message: String },
 }
 
 pub fn socket_in(backing: &Path) -> PathBuf {
     backing.join(CONTROL_DIR).join(SOCKET_NAME)
+}
+
+const SUN_PATH_MAX: usize = 107;
+
+fn with_short_path<T>(socket: &Path, act: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    if socket.as_os_str().len() <= SUN_PATH_MAX {
+        return act(socket);
+    }
+    let dir = File::open(socket.parent().ok_or_else(|| io::Error::other("socket path has no directory"))?)?;
+    let name = socket.file_name().ok_or_else(|| io::Error::other("socket path has no file name"))?;
+    act(&Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name))
+}
+
+pub fn listen(socket: &Path) -> io::Result<UnixListener> {
+    with_short_path(socket, |path| UnixListener::bind(path))
+}
+
+pub fn connect(socket: &Path) -> io::Result<UnixStream> {
+    with_short_path(socket, |path| UnixStream::connect(path))
 }
 
 pub fn send<T: Serialize>(writer: &mut impl Write, message: &T) -> io::Result<()> {
