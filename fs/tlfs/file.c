@@ -310,11 +310,18 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	return tlfs_op_end(&op, err);
 }
 
+static bool gone(struct inode *inode)
+{
+	return READ_ONCE(TLFS_FS(inode->i_sb)->shutdown);
+}
+
 static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	ssize_t ret;
 
+	if (gone(inode))
+		return -EIO;
 	if (!(iocb->ki_flags & IOCB_DIRECT))
 		return generic_file_read_iter(iocb, to);
 	if (!iov_iter_count(to))
@@ -334,6 +341,8 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	loff_t pos;
 	ssize_t ret;
 
+	if (gone(inode))
+		return -EIO;
 	inode_lock(inode);
 	pos = iocb->ki_pos;
 	ret = generic_write_checks(iocb, from);
@@ -357,6 +366,14 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (ret > 0)
 		ret = generic_write_sync(iocb, ret);
 	return ret;
+}
+
+static ssize_t tlfs_splice_read(struct file *in, loff_t *ppos, struct pipe_inode_info *pipe, size_t len,
+				unsigned int flags)
+{
+	if (gone(file_inode(in)))
+		return -EIO;
+	return filemap_splice_read(in, ppos, pipe, len, flags);
 }
 
 static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
@@ -413,6 +430,6 @@ const struct file_operations tlfs_file_operations = {
 	.fsync = tlfs_fsync,
 	.unlocked_ioctl = tlfs_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
-	.splice_read = filemap_splice_read,
+	.splice_read = tlfs_splice_read,
 	.splice_write = iter_file_splice_write,
 };
