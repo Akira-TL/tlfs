@@ -5,7 +5,8 @@ LDFLAGS += -static
 CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c
 COMMON := disk.c crc32c.c $(CORE)
 
-all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck $(OUT)/tlfs-test
+all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck \
+	$(OUT)/tlfs-test $(OUT)/tlfs-debug
 
 $(OUT):
 	mkdir -p $@
@@ -26,6 +27,9 @@ $(OUT)/test-fsck: test-fsck.c image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $^
 
 $(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+$(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 .PHONY: all

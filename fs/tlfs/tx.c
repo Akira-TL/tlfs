@@ -235,8 +235,13 @@ static int load_page(struct tlfs_fs *fs, u64 p)
 		page = (const struct tlfs_rc_page *)slots[slot]->b_data;
 		gen = le64_to_cpu(page->generation);
 		if (le32_to_cpu(page->magic) != TLFS_RC_MAGIC || !tlfs_block_csum_ok(page) ||
-		    le64_to_cpu(page->index) != p || gen > fs->committed)
+		    le64_to_cpu(page->index) != p)
 			continue;
+		if (gen > fs->committed) {
+			set_bit(p, fs->rc_dirty);
+			fs->generation = max(fs->generation, gen + 1);
+			continue;
+		}
 		if (best < 0 || gen > best_gen) {
 			best = slot;
 			best_gen = gen;
