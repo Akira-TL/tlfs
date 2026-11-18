@@ -152,7 +152,63 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	return err ? err : write_block(fd, TLFS_SB_FIRST, zero);
 }
 
-static int parse_args(int argc, char **argv, const char **label, const char **path, u64 *size)
+struct signature {
+	const char *name;
+	u32 offset;
+	u8 len;
+	const char *bytes;
+};
+
+static const struct signature signatures[] = {
+	{ "ext2/3/4", 0x438, 2, "\x53\xef" },
+	{ "xfs", 0, 4, "XFSB" },
+	{ "btrfs", 0x10040, 8, "_BHRfS_M" },
+	{ "minix", 0x410, 2, "\x7f\x13" },
+	{ "minix", 0x410, 2, "\x8f\x13" },
+	{ "minix", 0x410, 2, "\x68\x24" },
+	{ "minix", 0x410, 2, "\x78\x24" },
+	{ "minix", 0x418, 2, "\x5a\x4d" },
+	{ "cramfs", 0, 4, "\x45\x3d\xcd\x28" },
+	{ "cramfs", 0x200, 4, "\x45\x3d\xcd\x28" },
+	{ "bfs", 0, 4, "\xce\xfa\xad\x1b" },
+	{ "vfat", 0x52, 5, "FAT32" },
+	{ "vfat", 0x36, 3, "FAT" },
+	{ "f2fs", 0x400, 4, "\x10\x20\xf5\xf2" },
+	{ "swap", 0xff6, 10, "SWAPSPACE2" },
+	{ "squashfs", 0, 4, "hsqs" },
+	{ "ntfs", 3, 8, "NTFS    " },
+	{ "jfs", 0x8000, 4, "JFS1" },
+	{ "gfs2", 0x10000, 4, "\x01\x16\x19\x70" },
+	{ "reiserfs", 0x10034, 6, "ReIsEr" },
+	{ "iso9660", 0x8001, 5, "CD001" },
+};
+
+static const char *existing_fs(int fd)
+{
+	u8 buf[16];
+
+	for (size_t i = 0; i < sizeof(signatures) / sizeof(signatures[0]); i++) {
+		const struct signature *s = &signatures[i];
+
+		if (pread(fd, buf, s->len, s->offset) == s->len && !memcmp(buf, s->bytes, s->len))
+			return s->name;
+	}
+	return NULL;
+}
+
+static int wipe_signatures(int fd)
+{
+	static const u8 zero[TLFS_BLOCK_SIZE];
+
+	if (pwrite(fd, zero, sizeof(zero), 0) != sizeof(zero))
+		return -errno;
+	for (size_t i = 0; i < sizeof(signatures) / sizeof(signatures[0]); i++)
+		if (pwrite(fd, zero, signatures[i].len, signatures[i].offset) != signatures[i].len)
+			return -errno;
+	return 0;
+}
+
+static int parse_args(int argc, char **argv, const char **label, const char **path, u64 *size, bool *force)
 {
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
@@ -163,6 +219,8 @@ static int parse_args(int argc, char **argv, const char **label, const char **pa
 			*size = strtoull(argv[++i], NULL, 0);
 		else if (!strcmp(a, "-b") && i + 1 < argc && strtoul(argv[++i], NULL, 0) != TLFS_BLOCK_SIZE)
 			return -1;
+		else if (!strcmp(a, "-f") || !strcmp(a, "-F"))
+			*force = true;
 		else if (a[0] == '-')
 			continue;
 		else if (!*path)
@@ -177,16 +235,23 @@ int main(int argc, char **argv)
 {
 	const char *label = NULL, *path = NULL;
 	u64 bytes, size = 0;
+	bool force = false;
+	const char *other;
 	struct layout l;
 	int fd, err;
 
-	if (parse_args(argc, argv, &label, &path, &size)) {
+	if (parse_args(argc, argv, &label, &path, &size, &force)) {
 		fprintf(stderr, "usage: mkfs.tlfs [-f] [-q] [-b 4096] [-s bytes] [-L label] <device>\n");
 		return 2;
 	}
 	fd = open(path, O_RDWR);
 	if (fd < 0) {
 		perror(path);
+		return 1;
+	}
+	other = force ? NULL : existing_fs(fd);
+	if (other) {
+		fprintf(stderr, "mkfs.tlfs: %s holds an existing %s filesystem; use -f to overwrite it\n", path, other);
 		return 1;
 	}
 	err = device_size(fd, &bytes);
@@ -205,7 +270,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "mkfs.tlfs: %s is too small\n", path);
 		return 1;
 	}
-	err = write_refcounts(fd, &l);
+	err = wipe_signatures(fd);
+	if (!err)
+		err = write_refcounts(fd, &l);
 	if (!err)
 		err = write_trees(fd, &l);
 	if (!err && fsync(fd))
