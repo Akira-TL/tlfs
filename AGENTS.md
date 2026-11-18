@@ -19,3 +19,4 @@
 | 构建、挂载与卸载、跑测试；改守护进程的节点表、句柄表或内核直通 | [docs/development.md](docs/development.md) |
 | 改版本引擎、控制套接字协议、控制命令行，或排查按行编辑 | [docs/development.md](docs/development.md)「行管理」「控制命令行」 |
 | 改版本存储格式、写盘时机或崩溃恢复 | [docs/development.md](docs/development.md)「版本存储」 |
+| 量占用、比较存储布局改动前后的磁盘占用 | [docs/footprint.md](docs/footprint.md) |
