@@ -39,7 +39,7 @@ run() {
   echo "$args" >"$run/payload/opt/tlfs/args"
   echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
   tar -C "$run/payload" -cf "$run/payload.tar" .
-  truncate -s 4G "$run/test.img" "$run/scratch.img"
+  truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
   local start; start=$(date +%s)
   timeout "${TLFS_TIMEOUT:-14400}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-4G}" \
@@ -50,6 +50,7 @@ run() {
     -drive file="$run/scratch.img",if=virtio,format=raw,cache=unsafe \
     -drive file="$run/payload.tar",if=virtio,format=raw,readonly=on \
     -drive file="$run/results.tar",if=virtio,format=raw \
+    -drive file="$run/logwrites.img",if=virtio,format=raw,cache=unsafe \
     </dev/null >"$run/console.log" 2>&1 || true
   mkdir -p "$run/results" && tar -C "$run/results" -xf "$run/results.tar" 2>/dev/null || true
   grep -a "^tlfsxfs:" "$run/console.log" | sed 's/\r$//' || true

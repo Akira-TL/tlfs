@@ -24,7 +24,7 @@ scripts/xfstests.sh generic/001 generic/002
 
 参数原样传给 xfstests 的 `check`。每次运行把本次构建的 `tlfs.ko`、`mkfs.tlfs`、`fsck.tlfs` 和参数打成一个 tar 文件，作为一块只读虚拟盘交给测试机；测试机把结果目录写成 tar 到另一块盘。根镜像以快照方式挂载，运行中的写入不落回镜像，所以每次运行不需要 root 权限，也不用重做镜像。
 
-测试机的盘：`vda` 根镜像，`vdb` 测试设备（4G，`TEST_DEV`），`vdc` 临时设备（4G，`SCRATCH_DEV`），`vdd` 本次运行的文件，`vde` 结果。
+测试机的盘：`vda` 根镜像，`vdb` 测试设备（4G，`TEST_DEV`），`vdc` 临时设备（4G，`SCRATCH_DEV`），`vdd` 本次运行的文件，`vde` 结果，`vdf` 记录写入用的设备（4G，`LOGWRITES_DEV`）。
 
 结果：控制台中以 `tlfsxfs:` 开头的行就是 `check` 的输出；详细结果（每个用例的 `.full`、`.out.bad`、`.dmesg`）在 `logs/xfstests/run/results/`。xfstests 在每个用例后对测试与临时设备跑 `fsck.tlfs`，并检查内核日志里的警告。
 

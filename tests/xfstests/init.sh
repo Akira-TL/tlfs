@@ -33,6 +33,7 @@ export TEST_DEV=/dev/vdb
 export TEST_DIR=/mnt/test
 export SCRATCH_DEV=/dev/vdc
 export SCRATCH_MNT=/mnt/scratch
+export LOGWRITES_DEV=/dev/vdf
 EOF
 watch=$(cat /opt/tlfs/watch 2>/dev/null || echo 0)
 [ "$watch" -gt 0 ] && (while sleep "$watch"; do
