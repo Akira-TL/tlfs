@@ -17,3 +17,4 @@
 | 什么时候读 | 文件 |
 | --- | --- |
 | 第一次接手；理解行管理、合并与冲突、接口 | [docs/design.md](docs/design.md) |
+| 内核版的目标、总体结构、系统工作树、权限与测试计划（草稿） | [docs/kernel-design.md](docs/kernel-design.md) |
