@@ -52,3 +52,17 @@ scripts/xfstests.sh generic/001 generic/002
 | 交换文件、区段报告（fiemap）、`O_TMPFILE`、NFS 导出、文件属性标志（chattr）、改标签、碎片整理 | 约 40 | 未实现 |
 | DAX、透明大页、overlay、`scsi_debug`、`dm-snapshot`、原子写、`fio` 的 libaio 引擎等 | 少量 | 测试环境或内核配置 |
 | 临时设备小于 16M 的按大小格式化 | 2 | `mkfs.tlfs` 的最小卷大小 |
+
+## 测试内核配置
+
+测试内核（`logs/kbuild-tlfs`，ackernel 7.3.5，x86_64_defconfig 加 kvm_guest、KASAN、lockdep）在此基础上打开 xfstests 用来模拟掉电、记录写入和制造错误的设施，2026-11-19 起：
+
+```bash
+cd ../logs/kbuild-tlfs
+../../.worktrees/ackernel-tlfs/scripts/config --file .config -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
+  -e DM_DELAY -e DM_THIN_PROVISIONING -e DM_DUST -m SCSI_DEBUG -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS \
+  -e FAIL_MAKE_REQUEST
+make olddefconfig && make -j8 bzImage modules
+```
+
+`scsi_debug` 编成模块（xfstests 带参数加载它），其余直接编进内核。运行脚本每次把内核模块装进带入测试机的文件，`modprobe` 能找到。改了内核配置后要重跑 `scripts/build.sh`，让 tlfs 模块按新内核重新编译。
