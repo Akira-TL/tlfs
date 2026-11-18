@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 tlfs-proto = { path = "../tlfs-proto" }
+serde_json.workspace = true
+serde.workspace = true

@@ -41,6 +41,7 @@ pub enum Request {
     Snapshot { name: String },
     Snapshots,
     DropSnapshot { name: String },
+    UndoGroup { group: u64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -121,6 +122,7 @@ pub struct VersionEntry {
     pub unix_time: u64,
     pub origin: String,
     pub writer: Option<WriterInfo>,
+    pub group: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -128,6 +130,7 @@ pub struct Edited {
     pub path: String,
     pub version: u64,
     pub created: bool,
+    pub group: Option<u64>,
     pub conflicts: Vec<ConflictInfo>,
     pub same_gap_inserts: usize,
 }

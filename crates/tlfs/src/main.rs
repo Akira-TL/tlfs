@@ -19,7 +19,15 @@ const USAGE: &str = "usage:
   tlfs restore <file or directory> --version N | --time UNIX-SECONDS | --snapshot NAME
   tlfs snapshot <path inside the mount> <name>
   tlfs snapshots <path inside the mount>
-  tlfs drop-snapshot <path inside the mount> <name>";
+  tlfs drop-snapshot <path inside the mount> <name>
+  tlfs apply <path inside the mount>   (reads a JSON edit request with agent and files from stdin)
+  tlfs undo-group <path inside the mount> <group>";
+
+#[derive(serde::Deserialize)]
+struct ApplyInput {
+    agent: Option<String>,
+    files: Vec<FileEdit>,
+}
 
 struct Target {
     socket: PathBuf,
@@ -122,7 +130,8 @@ fn print_log(versions: &[VersionEntry]) {
             }
             None => "unknown writer".to_owned(),
         };
-        println!("{:>5}  {}  {:<10}  {writer}", v.number, v.unix_time, v.origin);
+        let group = v.group.map(|g| format!("  group {g}")).unwrap_or_default();
+        println!("{:>5}  {}  {:<10}  {writer}{group}", v.number, v.unix_time, v.origin);
     }
 }
 
@@ -241,6 +250,18 @@ fn run(args: &[String]) -> Result<(), String> {
                 Request::DropSnapshot { name: name.clone() }
             }
         }
+        "apply" => {
+            Options::parse(rest, &[], &[])?;
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input: ApplyInput =
+                serde_json::from_str(&input).map_err(|e| format!("cannot read the request: {e}"))?;
+            Request::Edit { agent: input.agent, files: input.files }
+        }
+        "undo-group" => {
+            let [group] = rest else { return Err("undo-group needs a group number".to_owned()) };
+            Request::UndoGroup { group: group.parse().map_err(|_| format!("{group} is not a group number"))? }
+        }
         "snapshots" => {
             Options::parse(rest, &[], &[])?;
             Request::Snapshots
@@ -261,7 +282,8 @@ fn run(args: &[String]) -> Result<(), String> {
         Response::Edited { files } => {
             for edited in files {
                 let note = if edited.created { "" } else { " (unchanged)" };
-                println!("{}: version {}{note}", edited.path, edited.version);
+                let group = edited.group.map(|g| format!(" [group {g}]")).unwrap_or_default();
+                println!("{}: version {}{note}{group}", edited.path, edited.version);
                 if edited.same_gap_inserts > 0 {
                     println!(
                         "note: {} insertion(s) landed where another writer also inserted",

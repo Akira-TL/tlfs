@@ -362,6 +362,8 @@ dependencies = [
 name = "tlfs"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tlfs-proto",
 ]
 

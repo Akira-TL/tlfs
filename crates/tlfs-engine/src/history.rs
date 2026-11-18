@@ -50,6 +50,7 @@ pub struct VersionInfo {
     pub time: SystemTime,
     pub origin: Origin,
     pub writer: Option<Writer>,
+    pub group: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +65,8 @@ pub enum EditError {
     NotManaged,
     UnknownVersion(u64),
     UnknownConflict(u64),
+    UnknownGroup(u64),
+    DuplicateFile(String),
     UnknownSnapshot(String),
     SnapshotExists(String),
     BadSnapshotName,
@@ -79,6 +82,8 @@ impl std::fmt::Display for EditError {
             EditError::NotManaged => write!(f, "the file is not under line management"),
             EditError::UnknownVersion(v) => write!(f, "version {v} does not exist"),
             EditError::UnknownConflict(id) => write!(f, "no unresolved conflict {id}"),
+            EditError::UnknownGroup(id) => write!(f, "no change group {id}"),
+            EditError::DuplicateFile(path) => write!(f, "{path} appears twice in one request"),
             EditError::UnknownSnapshot(name) => write!(f, "no snapshot named {name}"),
             EditError::SnapshotExists(name) => write!(f, "a snapshot named {name} already exists"),
             EditError::BadSnapshotName => {
@@ -120,12 +125,14 @@ struct Outcome {
     same_gap_inserts: usize,
 }
 
+#[derive(Clone)]
 pub(crate) struct Version {
     pub(crate) info: VersionInfo,
     pub(crate) lines: Arc<Vec<LineId>>,
     pub(crate) shape: Shape,
 }
 
+#[derive(Clone)]
 pub struct ManagedFile {
     pub(crate) texts: HashMap<LineId, Vec<u8>>,
     pub(crate) versions: Vec<Version>,
@@ -157,7 +164,7 @@ impl ManagedFile {
 
     pub(crate) fn push(&mut self, lines: Vec<LineId>, shape: Shape, origin: Origin, writer: Option<Writer>) -> u64 {
         let number = self.versions.len() as u64;
-        let info = VersionInfo { number, time: SystemTime::now(), origin, writer };
+        let info = VersionInfo { number, time: SystemTime::now(), origin, writer, group: None };
         self.versions.push(Version { info, lines: Arc::new(lines), shape });
         number
     }
@@ -332,6 +339,7 @@ impl ManagedFile {
 pub struct Engine {
     pub(crate) files: HashMap<String, ManagedFile>,
     pub(crate) last_conflict: u64,
+    pub(crate) last_group: u64,
     pub(crate) keys: Vec<(u64, String)>,
     pub(crate) keys_done: usize,
     pub(crate) released: Vec<u64>,

@@ -91,7 +91,7 @@ impl Block {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sink {
     open: Option<Block>,
     lines_done: u32,
@@ -274,6 +274,13 @@ impl ManagedFile {
             p.u8(matches!(version.shape.eol, Eol::CrLf) as u8);
             p.u8(version.shape.final_newline as u8);
             p.writer(&version.info.writer);
+            match version.info.group {
+                None => p.u8(0),
+                Some(group) => {
+                    p.u8(1);
+                    p.u64(group);
+                }
+            }
             let full = version.lines.len() * 4;
             let hunks =
                 if number == 0 { None } else { Some(changes(&self.versions[number - 1].lines, &version.lines)) };
@@ -363,6 +370,7 @@ impl ManagedFile {
                 let eol = if p.u8()? == 1 { Eol::CrLf } else { Eol::Lf };
                 let final_newline = p.u8()? == 1;
                 let writer = p.writer()?;
+                let group = if p.u8()? == 1 { Some(p.u64()?) } else { None };
                 let lines = match p.u8()? {
                     BODY_CHECKPOINT => p.ids()?,
                     BODY_DELTA => {
@@ -386,7 +394,7 @@ impl ManagedFile {
                 if number != self.versions.len() as u64 || lines.iter().any(|id| !self.texts.contains_key(id)) {
                     return Err(corrupt(&format!("version {number}")));
                 }
-                let info = VersionInfo { number, time, origin, writer };
+                let info = VersionInfo { number, time, origin, writer, group };
                 self.versions.push(Version { info, lines: Arc::new(lines), shape: Shape { eol, final_newline } });
             }
             ENTRY_CONFLICT => {
@@ -470,6 +478,8 @@ impl Engine {
             let (blocks, log) = read(key)?;
             let file = ManagedFile::load(&blocks, &log)?;
             engine.last_conflict = engine.last_conflict.max(file.conflicts.iter().map(|c| c.id).max().unwrap_or(0));
+            engine.last_group =
+                engine.last_group.max(file.versions.iter().filter_map(|v| v.info.group).max().unwrap_or(0));
             engine.files.insert(path.to_owned(), file);
             engine.keys.push((key, path.to_owned()));
         }
@@ -604,6 +614,25 @@ mod tests {
         assert!(loaded.file("f").is_none() && loaded.file("g").is_some());
         loaded.edit("f", b"a\n", None, vec![replace(2, 0, &["c"])], None).unwrap();
         assert_eq!(loaded.pending().index, b"3\tf\n");
+    }
+
+    #[test]
+    fn change_groups_survive_a_reload() {
+        let mut engine = Engine::default();
+        let mut disk = Disk::default();
+        let edit = |path: &str| crate::FileEdit {
+            path: path.into(),
+            on_disk: b"a\n".to_vec(),
+            base: None,
+            replaces: vec![replace(1, 1, &["b"])],
+        };
+        let group = engine.edit_many(vec![edit("x"), edit("y")], None).unwrap().group;
+        disk.write(engine.pending());
+        let mut loaded = disk.load();
+        assert_eq!(loaded.file("x").unwrap().history().last().unwrap().group, group);
+        assert_eq!(loaded.group_members(group.unwrap()), ["x", "y"]);
+        let next = loaded.edit_many(vec![edit("z"), edit("w")], None).unwrap().group;
+        assert_eq!(next, group.map(|g| g + 1));
     }
 
     #[test]

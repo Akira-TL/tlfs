@@ -1,13 +1,14 @@
+use std::collections::HashMap;
 use std::io::{BufReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
-use tlfs_engine::{EditError, Engine, Observed, Origin, Target, Writer, text::Rejection};
+use tlfs_engine::{EditError, Engine, GroupApplied, Observed, Origin, Target, Writer, text::Rejection};
 use tlfs_proto::{
     BlameLine, CONTROL_DIR, Change, ConflictInfo, DiffHunk, Edited, FileEdit, Pin, Request, Response, RestoreTarget,
     SnapshotInfo, Take, VersionEntry, WriterInfo,
@@ -59,6 +60,8 @@ fn edit_failure(err: EditError) -> Failure {
         EditError::NotManaged => "not_managed",
         EditError::UnknownVersion(_) => "unknown_version",
         EditError::UnknownConflict(_) => "unknown_conflict",
+        EditError::UnknownGroup(_) => "unknown_group",
+        EditError::DuplicateFile(_) => "bad_edit",
         EditError::UnknownSnapshot(_) => "unknown_snapshot",
         EditError::SnapshotExists(_) => "snapshot_exists",
         EditError::BadSnapshotName => "bad_name",
@@ -68,6 +71,11 @@ fn edit_failure(err: EditError) -> Failure {
         EditError::Rejected(_) => "too_large",
     };
     failure(kind, err)
+}
+
+fn in_file(path: &str, err: EditError) -> Failure {
+    let failure = edit_failure(err);
+    if path.is_empty() { failure } else { Failure { message: format!("{path}: {}", failure.message), ..failure } }
 }
 
 fn checked_path(path: &str) -> Result<&str, Failure> {
@@ -132,6 +140,7 @@ fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
         }
         .into(),
         writer: info.writer.as_ref().map(writer_info),
+        group: info.group,
     }
 }
 
@@ -264,6 +273,7 @@ impl Control {
             Request::Snapshot { name } => self.snapshot(&name),
             Request::Snapshots => Ok(self.list_snapshots(caller)),
             Request::DropSnapshot { name } => self.drop_snapshot(&name),
+            Request::UndoGroup { group } => self.undo_group(caller, group),
         };
         result.unwrap_or_else(|f| Response::Error { kind: f.kind.into(), message: f.message })
     }
@@ -291,41 +301,86 @@ impl Control {
         Ok(Response::Show { content: String::from_utf8_lossy(&content).into_owned() })
     }
 
-    fn edit(&self, caller: &Caller, agent: Option<String>, files: Vec<FileEdit>) -> Result<Response, Failure> {
-        let [file]: [FileEdit; 1] = files.try_into().map_err(|_| {
-            failure("unsupported", "an edit request names exactly one file until multi-file edits land")
-        })?;
-        let path = checked_path(&file.path)?;
-        let fd = self.open(path, caller, true)?;
-        let mut engine = self.engine();
-        let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
-        let replaces = file
-            .replaces
-            .into_iter()
-            .map(|r| tlfs_engine::Replace {
-                start: r.start,
-                delete: r.delete,
-                lines: r.lines.into_iter().map(String::into_bytes).collect(),
-            })
-            .collect();
-        let writer = writer_of(caller, agent);
-        let applied = engine.edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
-        self.write_back(&fd, &applied)?;
+    fn open_all(&self, paths: &[&str], caller: &Caller) -> Result<HashMap<String, OwnedFd>, Failure> {
+        let mut fds = HashMap::new();
+        for path in paths {
+            fds.insert((*path).to_owned(), self.open(checked_path(path)?, caller, true)?);
+        }
+        Ok(fds)
+    }
+
+    fn finish(
+        &self,
+        mut engine: MutexGuard<'_, Engine>,
+        fds: &HashMap<String, OwnedFd>,
+        result: GroupApplied,
+    ) -> Result<Response, Failure> {
+        for (path, applied) in &result.files {
+            self.write_back(&fds[path], applied)?;
+        }
         self.flush_if_over_limit(&mut engine);
         drop(engine);
-        if applied.created {
-            self.invalidate(&fd);
+        let mut files = Vec::with_capacity(result.files.len());
+        for (path, applied) in &result.files {
+            if applied.created {
+                self.invalidate(&fds[path]);
+            }
+            self.announce(path, applied);
+            files.push(Edited {
+                path: path.clone(),
+                version: applied.version,
+                created: applied.created,
+                group: result.group,
+                conflicts: applied.conflicts.iter().map(|c| conflict_info(path, c)).collect(),
+                same_gap_inserts: applied.same_gap_inserts,
+            });
         }
-        self.announce(path, &applied);
-        let conflicts = applied.conflicts.iter().map(|c| conflict_info(path, c)).collect();
-        let edited = Edited {
-            path: path.to_owned(),
-            version: applied.version,
-            created: applied.created,
-            conflicts,
-            same_gap_inserts: applied.same_gap_inserts,
-        };
-        Ok(Response::Edited { files: vec![edited] })
+        Ok(Response::Edited { files })
+    }
+
+    fn edit(&self, caller: &Caller, agent: Option<String>, files: Vec<FileEdit>) -> Result<Response, Failure> {
+        if files.is_empty() {
+            return Err(failure("bad_edit", "an edit request names at least one file"));
+        }
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let fds = self.open_all(&paths, caller)?;
+        let mut engine = self.engine();
+        let mut edits = Vec::with_capacity(files.len());
+        for file in files {
+            let on_disk = read_all(&fds[&file.path]).map_err(|e| failure("io", e))?;
+            let replaces = file
+                .replaces
+                .into_iter()
+                .map(|r| tlfs_engine::Replace {
+                    start: r.start,
+                    delete: r.delete,
+                    lines: r.lines.into_iter().map(String::into_bytes).collect(),
+                })
+                .collect();
+            edits.push(tlfs_engine::FileEdit { path: file.path, on_disk, base: file.base, replaces });
+        }
+        let writer = writer_of(caller, agent);
+        let result = engine.edit_many(edits, Some(writer)).map_err(|(path, err)| in_file(&path, err))?;
+        self.finish(engine, &fds, result)
+    }
+
+    fn undo_group(&self, caller: &Caller, group: u64) -> Result<Response, Failure> {
+        let members = self.engine().group_members(group);
+        if members.is_empty() {
+            return Err(edit_failure(EditError::UnknownGroup(group)));
+        }
+        let paths: Vec<&str> = members.iter().map(String::as_str).collect();
+        let fds = self.open_all(&paths, caller)?;
+        let mut engine = self.engine();
+        let mut on_disk = HashMap::new();
+        for (path, fd) in &fds {
+            on_disk.insert(path.clone(), read_all(fd).map_err(|e| failure("io", e))?);
+        }
+        let writer = writer_of(caller, None);
+        let result = engine
+            .undo_group(group, |path| on_disk.remove(path).unwrap_or_default(), Some(writer))
+            .map_err(|(path, err)| in_file(&path, err))?;
+        self.finish(engine, &fds, result)
     }
 
     fn announce(&self, path: &str, applied: &tlfs_engine::Applied) {
@@ -382,6 +437,7 @@ impl Control {
             path: path.to_owned(),
             version: applied.version,
             created: applied.created,
+            group: None,
             conflicts: Vec::new(),
             same_gap_inserts: 0,
         };
@@ -494,6 +550,7 @@ impl Control {
                 path: path.clone(),
                 version: applied.version,
                 created: applied.created,
+                group: None,
                 conflicts: Vec::new(),
                 same_gap_inserts: 0,
             });
