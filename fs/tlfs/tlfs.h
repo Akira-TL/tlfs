@@ -108,6 +108,8 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
+int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
+		 unsigned int query_flags);
 struct inode *tlfs_alloc_inode(struct super_block *sb);
 void tlfs_free_inode(struct inode *inode);
 int tlfs_inode_cache_init(void);

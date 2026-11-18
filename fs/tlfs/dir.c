@@ -397,7 +397,7 @@ const struct inode_operations tlfs_dir_inode_operations = {
 	.rmdir = tlfs_rmdir,
 	.rename = tlfs_rename,
 	.setattr = tlfs_setattr,
-	.getattr = simple_getattr,
+	.getattr = tlfs_getattr,
 };
 
 const struct file_operations tlfs_dir_operations = {

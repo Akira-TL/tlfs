@@ -42,7 +42,7 @@ void tlfs_inode_cache_exit(void)
 
 static const struct inode_operations tlfs_file_inode_operations = {
 	.setattr = tlfs_setattr,
-	.getattr = simple_getattr,
+	.getattr = tlfs_getattr,
 };
 
 static const struct file_operations tlfs_file_operations = {
@@ -53,12 +53,12 @@ static const struct file_operations tlfs_file_operations = {
 static const struct inode_operations tlfs_symlink_inode_operations = {
 	.get_link = simple_get_link,
 	.setattr = tlfs_setattr,
-	.getattr = simple_getattr,
+	.getattr = tlfs_getattr,
 };
 
 static const struct inode_operations tlfs_special_inode_operations = {
 	.setattr = tlfs_setattr,
-	.getattr = simple_getattr,
+	.getattr = tlfs_getattr,
 };
 
 static void set_ops(struct inode *inode)
@@ -320,4 +320,15 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		return err;
 	setattr_copy(idmap, inode, attr);
 	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
+}
+
+int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
+		 unsigned int query_flags)
+{
+	struct inode *inode = d_inode(path->dentry);
+
+	generic_fillattr(idmap, request_mask, inode, stat);
+	stat->result_mask |= STATX_BTIME;
+	stat->btime = TLFS_I(inode)->btime;
+	return 0;
 }
