@@ -65,6 +65,8 @@ struct tlfs_fs {
 	unsigned int log_nblocks;
 	unsigned int log_cap;
 	unsigned long *logged;
+	struct xarray name_changed;
+	bool names_lost;
 
 	struct workqueue_struct *endio_wq;
 	spinlock_t endio_lock;
@@ -74,7 +76,6 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
-	u64 name_gen;
 	struct timespec64 btime;
 	u64 parent;
 	u64 dir_seq;

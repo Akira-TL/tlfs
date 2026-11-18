@@ -252,6 +252,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
+	xa_init(&fs->name_changed);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);

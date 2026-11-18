@@ -220,7 +220,7 @@ int tlfs_log_inode(struct inode *inode)
 	if (err)
 		return err;
 	mutex_lock(&fs->log_lock);
-	if (TLFS_I(inode)->name_gen >= fs->generation) {
+	if (fs->names_lost || xa_load(&fs->name_changed, inode->i_ino)) {
 		mutex_unlock(&fs->log_lock);
 		tlfs_tx_end(fs);
 		return tlfs_commit(fs);
@@ -258,10 +258,13 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_seq = 0;
 	fs->log_head = 0;
 	bitmap_zero(fs->logged, fs->total_blocks);
+	xa_destroy(&fs->name_changed);
+	fs->names_lost = false;
 }
 
 void tlfs_log_free(struct tlfs_fs *fs)
 {
+	xa_destroy(&fs->name_changed);
 	kfree(fs->log_blocks);
 	fs->log_blocks = NULL;
 	fs->log_cap = 0;
