@@ -34,6 +34,14 @@ pub enum Request {
     Edit { agent: Option<String>, files: Vec<FileEdit> },
     Conflicts { path: String },
     Resolve { path: String, id: u64, take: Take },
+    Watch,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Added,
+    Resolved,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +98,8 @@ pub enum Response {
     Show { content: String },
     Edited { files: Vec<Edited> },
     Conflicts { conflicts: Vec<ConflictInfo> },
+    Watching,
+    Event { change: Change, conflict: ConflictInfo },
     Error { kind: String, message: String },
 }
 

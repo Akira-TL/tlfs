@@ -8,20 +8,29 @@ use std::time::UNIX_EPOCH;
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
 use tlfs_engine::{EditError, Engine, Origin, Writer, text::Rejection};
-use tlfs_proto::{CONTROL_DIR, ConflictInfo, Edited, FileEdit, Request, Response, Take, VersionEntry, WriterInfo};
+use tlfs_proto::{
+    CONTROL_DIR, Change, ConflictInfo, Edited, FileEdit, Request, Response, Take, VersionEntry, WriterInfo,
+};
 
 use crate::nodes::{self, Nodes};
 
+#[derive(Clone, Copy)]
 struct Caller {
     uid: u32,
     gid: u32,
     pid: u32,
 }
 
+struct Subscriber {
+    caller: Caller,
+    stream: UnixStream,
+}
+
 pub struct Control {
     engine: Mutex<Engine>,
     nodes: Arc<Mutex<Nodes>>,
     notifier: Notifier,
+    subscribers: Mutex<Vec<Subscriber>>,
 }
 
 fn failure(kind: &str, message: impl std::fmt::Display) -> Response {
@@ -123,7 +132,12 @@ impl Control {
         let _ = std::fs::remove_file(socket);
         let listener = tlfs_proto::listen(socket)?;
         rustix::fs::chmod(socket, Mode::from_raw_mode(0o666))?;
-        let control = Arc::new(Control { engine: Mutex::new(Engine::default()), nodes, notifier });
+        let control = Arc::new(Control {
+            engine: Mutex::new(Engine::default()),
+            nodes,
+            notifier,
+            subscribers: Mutex::new(Vec::new()),
+        });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let control = Arc::clone(&control);
@@ -140,7 +154,16 @@ impl Control {
         let Ok(mut writer) = stream.try_clone() else { return };
         let mut reader = BufReader::new(stream);
         while let Ok(Some(request)) = tlfs_proto::receive::<Request>(&mut reader) {
-            let response = self.handle(&caller, request);
+            let response = match request {
+                Request::Watch => match writer.try_clone() {
+                    Ok(stream) => {
+                        self.subscribers.lock().unwrap_or_else(|p| p.into_inner()).push(Subscriber { caller, stream });
+                        Response::Watching
+                    }
+                    Err(err) => failure("io", err),
+                },
+                request => self.handle(&caller, request),
+            };
             if tlfs_proto::send(&mut writer, &response).is_err() {
                 return;
             }
@@ -181,6 +204,7 @@ impl Control {
             Request::Edit { agent, files } => self.edit(caller, agent, files),
             Request::Conflicts { path } => self.conflicts(caller, &path),
             Request::Resolve { path, id, take } => self.resolve(caller, &path, id, take),
+            Request::Watch => Ok(Response::Watching),
         };
         result.unwrap_or_else(|response| response)
     }
@@ -229,6 +253,7 @@ impl Control {
         let applied = engine.edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
         self.write_back(&fd, &applied)?;
         drop(engine);
+        self.announce(path, &applied);
         let conflicts = applied.conflicts.iter().map(|c| conflict_info(path, c)).collect();
         let edited = Edited {
             path: path.to_owned(),
@@ -238,6 +263,26 @@ impl Control {
             same_gap_inserts: applied.same_gap_inserts,
         };
         Ok(Response::Edited { files: vec![edited] })
+    }
+
+    fn announce(&self, path: &str, applied: &tlfs_engine::Applied) {
+        let events: Vec<Response> = applied
+            .conflicts
+            .iter()
+            .map(|c| (Change::Added, c))
+            .chain(applied.resolved.iter().map(|c| (Change::Resolved, c)))
+            .map(|(change, c)| Response::Event { change, conflict: conflict_info(path, c) })
+            .collect();
+        if events.is_empty() {
+            return;
+        }
+        let mut subscribers = self.subscribers.lock().unwrap_or_else(|p| p.into_inner());
+        subscribers.retain_mut(|subscriber| {
+            if self.open(path, &subscriber.caller, false).is_err() {
+                return true;
+            }
+            events.iter().all(|event| tlfs_proto::send(&mut subscriber.stream, event).is_ok())
+        });
     }
 
     fn write_back(&self, fd: &OwnedFd, applied: &tlfs_engine::Applied) -> Result<(), Response> {
@@ -265,6 +310,8 @@ impl Control {
         };
         let applied = engine.resolve(path, &on_disk, id, take, Some(writer_of(caller, None))).map_err(edit_failure)?;
         self.write_back(&fd, &applied)?;
+        drop(engine);
+        self.announce(path, &applied);
         let edited = Edited {
             path: path.to_owned(),
             version: applied.version,

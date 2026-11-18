@@ -2,13 +2,14 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tlfs_proto::{ConflictInfo, FileEdit, Replace, Request, Response, Take, VersionEntry};
+use tlfs_proto::{Change, ConflictInfo, FileEdit, Replace, Request, Response, Take, VersionEntry};
 
 const USAGE: &str = "usage:
   tlfs status <file>
   tlfs log <file>
   tlfs show <file> [--version N]
   tlfs conflicts <file>
+  tlfs watch <path inside the mount>
   tlfs resolve <file> <conflict-id> --take ours|theirs
   tlfs edit <file> --at LINE [--delete COUNT] [--base N] [--agent NAME] [--line TEXT]... [--stdin]";
 
@@ -19,12 +20,17 @@ struct Target {
 
 fn locate(file: &str) -> Result<Target, String> {
     let file = Path::new(file);
-    let name = file.file_name().ok_or_else(|| format!("{} names no file", file.display()))?;
-    let parent = match file.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
+    let absolute = match std::fs::canonicalize(file) {
+        Ok(absolute) => absolute,
+        Err(_) => {
+            let name = file.file_name().ok_or_else(|| format!("{} names no file", file.display()))?;
+            let parent = match file.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name)
+        }
     };
-    let absolute = std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name);
     let mounts = std::fs::read_to_string("/proc/self/mounts").map_err(|e| format!("/proc/self/mounts: {e}"))?;
     let mount = tlfs_proto::find_mount(&absolute, &mounts)
         .ok_or_else(|| format!("{} is not inside a tlfs mount", absolute.display()))?;
@@ -127,12 +133,42 @@ fn print_conflict(c: &ConflictInfo) {
     }
 }
 
+fn print_event(change: Change, conflict: &ConflictInfo) {
+    let word = match change {
+        Change::Added => "new",
+        Change::Resolved => "settled",
+    };
+    print!("{word} ");
+    print_conflict(conflict);
+    let _ = std::io::stdout().flush();
+}
+
+fn watch(socket: &Path) -> Result<(), String> {
+    let stream = tlfs_proto::connect(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
+    tlfs_proto::send(&mut writer, &Request::Watch).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    while let Some(response) = tlfs_proto::receive::<Response>(&mut reader).map_err(|e| e.to_string())? {
+        match response {
+            Response::Watching => eprintln!("watching {}", socket.display()),
+            Response::Event { change, conflict } => print_event(change, &conflict),
+            Response::Error { kind, message } => return Err(format!("{kind}: {message}")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let (command, file, rest) = match args {
         [command, file, rest @ ..] => (command.as_str(), file.as_str(), rest),
         _ => return Err(USAGE.to_owned()),
     };
     let target = locate(file)?;
+    if command == "watch" {
+        Options::parse(rest, &[], &[])?;
+        return watch(&target.socket);
+    }
     let request = match command {
         "status" => {
             Options::parse(rest, &[], &[])?;
@@ -188,6 +224,8 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         Response::Conflicts { conflicts } => conflicts.iter().for_each(print_conflict),
+        Response::Watching => {}
+        Response::Event { change, conflict } => print_event(change, &conflict),
         Response::Error { kind, message } => return Err(format!("{kind}: {message}")),
     }
     Ok(())

@@ -47,8 +47,12 @@ impl Mount {
         panic!("tlfs did not come up on {}", mount.point.display());
     }
 
+    pub fn socket(&self) -> PathBuf {
+        tlfs_proto::socket_in(&fs::canonicalize(&self.backing).unwrap())
+    }
+
     pub fn call(&self, request: &Request) -> Response {
-        let socket = tlfs_proto::socket_in(&fs::canonicalize(&self.backing).unwrap());
+        let socket = self.socket();
         let stream = tlfs_proto::connect(&socket).unwrap();
         let mut writer = stream.try_clone().unwrap();
         tlfs_proto::send(&mut writer, request).unwrap();

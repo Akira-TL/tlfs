@@ -103,6 +103,7 @@ pub struct Conflict {
 struct Outcome {
     version: Option<u64>,
     conflicts: Vec<Conflict>,
+    resolved: Vec<Conflict>,
     same_gap_inserts: usize,
 }
 
@@ -221,6 +222,7 @@ impl ManagedFile {
         let merged = merge(&base_lines, &theirs, &ours, |id| self.texts[&id].clone());
         let version =
             if merged.applied > 0 { Some(self.commit(merged.lines, Origin::Edit, writer.clone())?) } else { None };
+        let mut resolved = Vec::new();
         if base == current
             && let Some(writer) = &writer
         {
@@ -230,6 +232,7 @@ impl ManagedFile {
                 .filter(|c| !c.resolved && c.writer.as_ref().is_some_and(|w| w.same_as(writer)))
             {
                 conflict.resolved = true;
+                resolved.push(conflict.clone());
             }
         }
         let mut conflicts = Vec::new();
@@ -254,14 +257,14 @@ impl ManagedFile {
             self.conflicts.push(conflict.clone());
             conflicts.push(conflict);
         }
-        Ok(Outcome { version, conflicts, same_gap_inserts: merged.same_gap_inserts.len() })
+        Ok(Outcome { version, conflicts, resolved, same_gap_inserts: merged.same_gap_inserts.len() })
     }
 
     pub fn conflicts(&self) -> impl Iterator<Item = &Conflict> {
         self.conflicts.iter()
     }
 
-    fn resolve(&mut self, id: u64, take: Take, writer: Option<Writer>) -> Result<Option<u64>, EditError> {
+    fn resolve(&mut self, id: u64, take: Take, writer: Option<Writer>) -> Result<(Option<u64>, Conflict), EditError> {
         let index =
             self.conflicts.iter().position(|c| c.id == id && !c.resolved).ok_or(EditError::UnknownConflict(id))?;
         let conflict = self.conflicts[index].clone();
@@ -281,7 +284,7 @@ impl ManagedFile {
             }
         };
         self.conflicts[index].resolved = true;
-        Ok(version)
+        Ok((version, self.conflicts[index].clone()))
     }
 
     fn observe(&mut self, bytes: &[u8], writer: Option<Writer>) -> Result<Option<u64>, Rejection> {
@@ -305,6 +308,7 @@ pub struct Applied {
     pub created: bool,
     pub content: Vec<u8>,
     pub conflicts: Vec<Conflict>,
+    pub resolved: Vec<Conflict>,
     pub same_gap_inserts: usize,
 }
 
@@ -340,6 +344,7 @@ impl Engine {
                 created: outcome.version.is_some(),
                 content: file.content(None)?,
                 conflicts: outcome.conflicts,
+                resolved: outcome.resolved,
                 same_gap_inserts: outcome.same_gap_inserts,
             }),
             Err(err) => {
@@ -361,12 +366,13 @@ impl Engine {
     ) -> Result<Applied, EditError> {
         let file = self.files.get_mut(path).ok_or(EditError::NotManaged)?;
         file.observe(on_disk, None).map_err(EditError::Rejected)?;
-        let version = file.resolve(id, take, writer)?;
+        let (version, settled) = file.resolve(id, take, writer)?;
         Ok(Applied {
             version: version.unwrap_or_else(|| file.current_number()),
             created: version.is_some(),
             content: file.content(None)?,
             conflicts: Vec::new(),
+            resolved: vec![settled],
             same_gap_inserts: 0,
         })
     }
