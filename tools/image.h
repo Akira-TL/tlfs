@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef TLFS_TOOLS_IMAGE_H
+#define TLFS_TOOLS_IMAGE_H
+
+#include "disk.h"
+
+struct image {
+	int fd;
+	struct tlfs_super sb;
+	u64 total;
+	u64 data_start;
+	u64 generation;
+	u32 *rc;
+	u8 *rc_slot;
+	bool *fresh;
+	bool *pinned;
+	u8 **dirty;
+	struct tlfs_root roots;
+	struct tlfs_root main;
+};
+
+extern const struct tlfs_tx_ops image_tx_ops;
+extern const struct tlfs_block_ops image_block_ops;
+
+int image_open(struct image *img, const char *path);
+int image_commit(struct image *img);
+void image_close(struct image *img);
+
+#endif

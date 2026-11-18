@@ -69,6 +69,8 @@ static int file_get(void *ctx, u64 bnr, const void **data, void **handle)
 	if (!buf)
 		return -ENOMEM;
 	err = read_block(*(int *)ctx, bnr, buf);
+	if (!err && !tlfs_block_csum_ok(buf))
+		err = -EUCLEAN;
 	if (err) {
 		free(buf);
 		return err;

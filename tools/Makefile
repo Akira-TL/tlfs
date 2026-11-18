@@ -2,10 +2,10 @@ CC ?= gcc
 OUT ?= ../logs/build/tools
 CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include
 LDFLAGS += -static
-CORE := ../fs/tlfs/core/node.c
+CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c
 COMMON := disk.c crc32c.c $(CORE)
 
-all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core
+all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck
 
 $(OUT):
 	mkdir -p $@
@@ -18,5 +18,11 @@ $(OUT)/fsck.tlfs: fsck.c $(COMMON) | $(OUT)
 
 $(OUT)/test-core: test-core.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^
+
+$(OUT)/test-tree: test-tree.c $(COMMON) | $(OUT)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $^
+
+$(OUT)/test-fsck: test-fsck.c image.c $(COMMON) | $(OUT)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $^
 
 .PHONY: all

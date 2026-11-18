@@ -8,7 +8,11 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/slab.h>
 #include <asm/byteorder.h>
+
+#define tlfs_malloc(n) kmalloc(n, GFP_NOFS)
+#define tlfs_free(p) kfree(p)
 #else
 #include <endian.h>
 #include <errno.h>
@@ -32,6 +36,11 @@ typedef uint64_t u64;
 #ifndef EUCLEAN
 #define EUCLEAN 117
 #endif
+
+#include <stdlib.h>
+
+#define tlfs_malloc(n) malloc(n)
+#define tlfs_free(p) free(p)
 
 u32 crc32c(u32 crc, const void *data, size_t len);
 #endif

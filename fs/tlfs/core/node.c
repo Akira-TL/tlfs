@@ -86,8 +86,6 @@ const char *tlfs_node_problem(const void *block, u64 bnr, int level)
 
 	if (le32_to_cpu(h->magic) != TLFS_NODE_MAGIC)
 		return "bad magic";
-	if (!tlfs_block_csum_ok(block))
-		return "bad checksum";
 	if (le64_to_cpu(h->bytenr) != bnr)
 		return "written for another block";
 	if (h->level >= TLFS_MAX_LEVEL || (level >= 0 && h->level != level))

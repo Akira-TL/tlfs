@@ -18,6 +18,8 @@ static int mem_get(void *ctx, u64 bnr, const void **data, void **handle)
 
 	if (bnr > LEAVES)
 		return -EIO;
+	if (!tlfs_block_csum_ok(d->blocks[bnr]))
+		return -EUCLEAN;
 	*data = d->blocks[bnr];
 	*handle = NULL;
 	return 0;
@@ -99,7 +101,7 @@ static void rejects_damage(struct memdisk *d)
 
 	assert(tlfs_node_problem(d->blocks[2], 2, 0) == NULL);
 	d->blocks[2][TLFS_BLOCK_SIZE - 1] ^= 1;
-	assert(tlfs_node_problem(d->blocks[2], 2, 0) != NULL);
+	assert(!tlfs_block_csum_ok(d->blocks[2]));
 	assert(tlfs_tree_lookup(&mem_ops, d, 0, 1, &k, &value, sizeof(value), &size) == -EUCLEAN);
 	assert(tlfs_node_problem(d->blocks[3], 4, 0) != NULL);
 	assert(tlfs_node_problem(d->blocks[3], 3, 1) != NULL);

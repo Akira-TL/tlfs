@@ -35,5 +35,35 @@ int tlfs_node_search(const void *block, const struct tlfs_key *key, unsigned int
 
 int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		     const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size);
+
+struct tlfs_root {
+	u64 bnr;
+	u8 level;
+	u64 owner;
+};
+
+struct tlfs_tx_ops {
+	int (*get)(void *ctx, u64 bnr, void **data, void **handle);
+	int (*alloc)(void *ctx, u64 *bnr, void **data, void **handle);
+	void (*put)(void *ctx, void *handle);
+	void (*dirty)(void *ctx, void *handle);
+	bool (*fresh)(void *ctx, u64 bnr);
+	int (*refcount)(void *ctx, u64 bnr, u32 *count);
+	int (*ref)(void *ctx, u64 bnr, int delta);
+	int (*item_refs)(void *ctx, const struct tlfs_key *key, const void *data, u16 size,
+			 int delta);
+};
+
+#define TLFS_MAX_ITEM	(TLFS_LEAF_SPACE / 4 - sizeof(struct tlfs_item))
+
+int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
+		     struct tlfs_root *root);
+int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		  const struct tlfs_key *key, const void *data, u16 size, bool replace);
+int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
+		     struct tlfs_root *root, const struct tlfs_key *key);
+int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root);
 
 #endif

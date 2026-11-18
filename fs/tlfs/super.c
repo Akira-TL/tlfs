@@ -17,6 +17,10 @@ static int bh_get(void *ctx, u64 bnr, const void **data, void **handle)
 	bh = sb_bread(sb, bnr);
 	if (!bh)
 		return -EIO;
+	if (!tlfs_block_csum_ok(bh->b_data)) {
+		brelse(bh);
+		return -EUCLEAN;
+	}
 	*data = bh->b_data;
 	*handle = bh;
 	return 0;

@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <assert.h>
+#include <stdio.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "disk.h"
+
+#define BLOCKS 32768
+#define TREES 3
+#define EXTENTS 64
+#define MAX_ITEMS 20000
+
+struct store {
+	u8 (*mem)[TLFS_BLOCK_SIZE];
+	u8 (*disk)[TLFS_BLOCK_SIZE];
+	u32 ref[BLOCKS], disk_ref[BLOCKS];
+	u32 ext[EXTENTS], disk_ext[EXTENTS];
+	bool fresh[BLOCKS], pinned[BLOCKS], dirty[BLOCKS];
+	u64 generation;
+	unsigned int alloc_hint;
+};
+
+struct item {
+	struct tlfs_key key;
+	u16 size;
+	u8 data[TLFS_MAX_ITEM];
+};
+
+struct model {
+	unsigned int n;
+	struct item *items;
+};
+
+static struct store s;
+static struct tlfs_root roots[TREES], disk_roots[TREES];
+static struct model models[TREES], disk_models[TREES];
+static u64 seed = 88172645463325252ULL;
+static unsigned long step;
+static const char *last_op = "";
+static int last_tree;
+
+static void on_abort(int sig)
+{
+	(void)sig;
+	fprintf(stderr, "failed at step %lu, last op %s on tree %d (level %u, items %u)\n", step, last_op, last_tree,
+		roots[last_tree].level, models[last_tree].n);
+	_exit(1);
+}
+
+static u64 rnd(void)
+{
+	seed ^= seed << 13;
+	seed ^= seed >> 7;
+	seed ^= seed << 17;
+	return seed;
+}
+
+static int st_get(void *ctx, u64 bnr, void **data, void **handle)
+{
+	(void)ctx;
+	if (bnr >= BLOCKS)
+		return -EIO;
+	*data = s.mem[bnr];
+	*handle = NULL;
+	return 0;
+}
+
+static int st_alloc(void *ctx, u64 *bnr, void **data, void **handle)
+{
+	(void)ctx;
+	for (unsigned int i = 0; i < BLOCKS; i++) {
+		unsigned int b = (s.alloc_hint + i) % BLOCKS;
+
+		if (b >= 8 && s.ref[b] == 0 && !s.pinned[b]) {
+			s.ref[b] = 1;
+			s.fresh[b] = true;
+			s.alloc_hint = b + 1;
+			memset(s.mem[b], 0, TLFS_BLOCK_SIZE);
+			*bnr = b;
+			*data = s.mem[b];
+			*handle = NULL;
+			return 0;
+		}
+	}
+	return -ENOSPC;
+}
+
+static void st_put(void *ctx, void *handle)
+{
+	(void)ctx;
+	(void)handle;
+}
+
+static void st_dirty(void *ctx, void *handle)
+{
+	(void)ctx;
+	(void)handle;
+}
+
+static bool st_fresh(void *ctx, u64 bnr)
+{
+	(void)ctx;
+	return s.fresh[bnr];
+}
+
+static int st_refcount(void *ctx, u64 bnr, u32 *count)
+{
+	(void)ctx;
+	*count = s.ref[bnr];
+	return 0;
+}
+
+static int st_ref(void *ctx, u64 bnr, int delta)
+{
+	(void)ctx;
+	assert((int)s.ref[bnr] + delta >= 0);
+	s.ref[bnr] += delta;
+	if (s.ref[bnr] == 0) {
+		if (s.fresh[bnr])
+			s.fresh[bnr] = false;
+		else
+			s.pinned[bnr] = true;
+	}
+	return 0;
+}
+
+static u32 extent_of(const void *data, u16 size)
+{
+	u32 e = 0;
+
+	if (size >= 4)
+		memcpy(&e, data, 4);
+	return e;
+}
+
+static int st_item_refs(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
+{
+	u32 e = extent_of(data, size);
+
+	(void)ctx;
+	(void)key;
+	if (e) {
+		assert((int)s.ext[e] + delta >= 0);
+		s.ext[e] += delta;
+	}
+	return 0;
+}
+
+static const struct tlfs_tx_ops tx_ops = {
+	.get = st_get, .alloc = st_alloc, .put = st_put, .dirty = st_dirty, .fresh = st_fresh,
+	.refcount = st_refcount, .ref = st_ref, .item_refs = st_item_refs,
+};
+
+static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
+{
+	(void)ctx;
+	if (bnr >= BLOCKS)
+		return -EIO;
+	*data = s.mem[bnr];
+	*handle = NULL;
+	return 0;
+}
+
+static const struct tlfs_block_ops ro_ops = { .get = ro_get, .put = st_put };
+
+static void commit(void)
+{
+	for (unsigned int b = 0; b < BLOCKS; b++) {
+		if (s.fresh[b] && s.ref[b]) {
+			tlfs_block_seal(s.mem[b]);
+			memcpy(s.disk[b], s.mem[b], TLFS_BLOCK_SIZE);
+		}
+		s.fresh[b] = false;
+		s.pinned[b] = false;
+	}
+	memcpy(s.disk_ref, s.ref, sizeof(s.ref));
+	memcpy(s.disk_ext, s.ext, sizeof(s.ext));
+	memcpy(disk_roots, roots, sizeof(roots));
+	for (int t = 0; t < TREES; t++) {
+		disk_models[t].n = models[t].n;
+		memcpy(disk_models[t].items, models[t].items, models[t].n * sizeof(struct item));
+	}
+	s.generation++;
+}
+
+static void crash(void)
+{
+	memcpy(s.mem, s.disk, (size_t)BLOCKS * TLFS_BLOCK_SIZE);
+	memcpy(s.ref, s.disk_ref, sizeof(s.ref));
+	memcpy(s.ext, s.disk_ext, sizeof(s.ext));
+	memset(s.fresh, 0, sizeof(s.fresh));
+	memset(s.pinned, 0, sizeof(s.pinned));
+	memcpy(roots, disk_roots, sizeof(roots));
+	for (int t = 0; t < TREES; t++) {
+		models[t].n = disk_models[t].n;
+		memcpy(models[t].items, disk_models[t].items, disk_models[t].n * sizeof(struct item));
+	}
+}
+
+static int model_find(const struct model *m, const struct tlfs_key *k, unsigned int *pos)
+{
+	unsigned int lo = 0, hi = m->n;
+
+	while (lo < hi) {
+		unsigned int mid = (lo + hi) / 2;
+		int c = tlfs_key_cmp(&m->items[mid].key, k);
+
+		if (c == 0) {
+			*pos = mid;
+			return 1;
+		}
+		if (c < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	*pos = lo;
+	return 0;
+}
+
+static void check_contents(int t)
+{
+	struct tlfs_key at = { 0, 0, 0 }, key;
+	static u8 buf[TLFS_BLOCK_SIZE];
+	unsigned int i = 0;
+	u16 size;
+
+	if (models[t].n && tlfs_tree_lookup(&ro_ops, NULL, roots[t].bnr, roots[t].level, &at, buf,
+					    sizeof(buf), &size) == 0) {
+		assert(tlfs_key_cmp(&models[t].items[0].key, &at) == 0);
+		i = 1;
+	}
+	while (tlfs_tree_next(&ro_ops, NULL, roots[t].bnr, roots[t].level, &at, &key, buf, sizeof(buf),
+			      &size) == 0) {
+		if (i >= models[t].n || tlfs_key_cmp(&key, &models[t].items[i].key)) {
+			fprintf(stderr, "tree %d item %u: got (%llu,%u,%llu)", t, i, (unsigned long long)key.objectid,
+				key.type, (unsigned long long)key.offset);
+			for (unsigned int j = 0; j < models[t].n; j++)
+				fprintf(stderr, "%s(%llu,%u,%llu)", j ? " " : " model ",
+					(unsigned long long)models[t].items[j].key.objectid, models[t].items[j].key.type,
+					(unsigned long long)models[t].items[j].key.offset);
+			fprintf(stderr, "\n");
+			abort();
+		}
+		assert(size == models[t].items[i].size && !memcmp(buf, models[t].items[i].data, size));
+		at = key;
+		i++;
+	}
+	assert(i == models[t].n);
+}
+
+static u32 expect_ref[BLOCKS], expect_ext[EXTENTS];
+static bool seen[BLOCKS];
+
+static void visit(u64 bnr, int level, const struct tlfs_key *lo, const struct tlfs_key *hi)
+{
+	const u8 *block = s.mem[bnr];
+	unsigned int n = tlfs_node_nritems(block);
+	struct tlfs_key k;
+
+	expect_ref[bnr]++;
+	if (seen[bnr])
+		return;
+	seen[bnr] = true;
+	assert(tlfs_node_problem(block, bnr, level) == NULL);
+	for (unsigned int i = 0; i < n; i++) {
+		tlfs_node_key(block, i, &k);
+		assert(!lo || tlfs_key_cmp(lo, &k) <= 0);
+		assert(!hi || tlfs_key_cmp(&k, hi) < 0);
+	}
+	if (level == 0) {
+		for (unsigned int i = 0; i < n; i++) {
+			u16 size;
+			const void *data = tlfs_item_data(block, i, &size);
+			u32 e = extent_of(data, size);
+
+			if (e)
+				expect_ext[e]++;
+		}
+		return;
+	}
+	assert(n >= 1);
+	for (unsigned int i = 0; i < n; i++) {
+		struct tlfs_key next;
+
+		tlfs_node_key(block, i, &k);
+		if (i + 1 < n)
+			tlfs_node_key(block, i + 1, &next);
+		visit(tlfs_node_child(block, i), level - 1, i ? &k : lo, i + 1 < n ? &next : hi);
+	}
+}
+
+static void check_structure(void)
+{
+	memset(expect_ref, 0, sizeof(expect_ref));
+	memset(expect_ext, 0, sizeof(expect_ext));
+	memset(seen, 0, sizeof(seen));
+	for (unsigned int b = 0; b < 8; b++)
+		expect_ref[b] = 1;
+	for (int t = 0; t < TREES; t++)
+		visit(roots[t].bnr, roots[t].level, NULL, NULL);
+	for (unsigned int b = 0; b < BLOCKS; b++) {
+		if (s.ref[b] != expect_ref[b]) {
+			fprintf(stderr, "block %u: refcount %u, referenced %u, level %u, items %u\n", b, s.ref[b],
+				expect_ref[b], tlfs_node_level(s.mem[b]), tlfs_node_nritems(s.mem[b]));
+			abort();
+		}
+	}
+	for (unsigned int e = 1; e < EXTENTS; e++)
+		assert(s.ext[e] == expect_ext[e]);
+}
+
+static void random_item(struct item *it)
+{
+	u32 e = rnd() % 4 ? 0 : 1 + rnd() % (EXTENTS - 1);
+	unsigned int big = rnd() % 10 == 0;
+
+	it->key.objectid = 256 + rnd() % 3000;
+	it->key.type = 1 + rnd() % 4;
+	it->key.offset = rnd() % 16;
+	it->size = (u16)(big ? 4 + rnd() % (TLFS_MAX_ITEM - 4) : 4 + rnd() % 120);
+	for (u16 i = 0; i < it->size; i++)
+		it->data[i] = (u8)rnd();
+	memcpy(it->data, &e, 4);
+}
+
+static void do_put(int t, bool replace)
+{
+	struct item it;
+	unsigned int pos;
+	int had, err;
+	u32 e;
+
+	random_item(&it);
+	had = model_find(&models[t], &it.key, &pos);
+	e = extent_of(it.data, it.size);
+	if (e)
+		s.ext[e]++;
+	err = tlfs_tree_put(&tx_ops, NULL, s.generation, &roots[t], &it.key, it.data, it.size, replace);
+	if (had && !replace) {
+		assert(err == -EEXIST);
+		if (e)
+			s.ext[e]--;
+		return;
+	}
+	assert(err == 0);
+	if (!had) {
+		assert(models[t].n < MAX_ITEMS);
+		memmove(&models[t].items[pos + 1], &models[t].items[pos],
+			(models[t].n - pos) * sizeof(struct item));
+		models[t].n++;
+	}
+	models[t].items[pos] = it;
+}
+
+static void do_delete(int t)
+{
+	unsigned int pos;
+	struct tlfs_key k;
+	int err;
+
+	if (models[t].n && rnd() % 4) {
+		pos = rnd() % models[t].n;
+		k = models[t].items[pos].key;
+	} else {
+		k = (struct tlfs_key){ 256 + rnd() % 400, 1 + rnd() % 4, rnd() % 16 };
+	}
+	err = tlfs_tree_delete(&tx_ops, NULL, s.generation, &roots[t], &k);
+	if (model_find(&models[t], &k, &pos)) {
+		assert(err == 0);
+		memmove(&models[t].items[pos], &models[t].items[pos + 1],
+			(models[t].n - pos - 1) * sizeof(struct item));
+		models[t].n--;
+	} else {
+		assert(err == -ENOENT);
+	}
+}
+
+static void do_clone(int from, int to)
+{
+	if (from == to)
+		return;
+	assert(tlfs_tree_drop(&tx_ops, NULL, &roots[to]) == 0);
+	roots[to] = roots[from];
+	s.ref[roots[to].bnr]++;
+	models[to].n = models[from].n;
+	memcpy(models[to].items, models[from].items, models[from].n * sizeof(struct item));
+}
+
+int main(int argc, char **argv)
+{
+	unsigned long ops = argc > 1 ? strtoul(argv[1], NULL, 10) : 100000;
+	unsigned long splits = 0, crashes = 0;
+
+	s.mem = calloc(BLOCKS, TLFS_BLOCK_SIZE);
+	s.disk = calloc(BLOCKS, TLFS_BLOCK_SIZE);
+	assert(s.mem && s.disk);
+	for (unsigned int b = 0; b < 8; b++)
+		s.ref[b] = 1;
+	s.generation = 1;
+	for (int t = 0; t < TREES; t++) {
+		models[t].items = calloc(MAX_ITEMS, sizeof(struct item));
+		disk_models[t].items = calloc(MAX_ITEMS, sizeof(struct item));
+		assert(tlfs_tree_create(&tx_ops, NULL, s.generation, (u64)t + 1, &roots[t]) == 0);
+	}
+	commit();
+	bool every = getenv("TLFS_TEST_EVERY") != NULL;
+
+	signal(SIGABRT, on_abort);
+	for (unsigned long i = 1; i <= ops; i++) {
+		int t = (int)(rnd() % TREES);
+		unsigned int r = rnd() % 100;
+		unsigned int before = roots[t].level;
+
+		step = i;
+		last_tree = t;
+		last_op = r < 55 ? "insert" : r < 65 ? "put" : r < 97 ? "delete" : "clone";
+		if (models[t].n >= MAX_ITEMS - 1)
+			do_delete(t);
+		else if (r < 55)
+			do_put(t, false);
+		else if (r < 65)
+			do_put(t, true);
+		else if (r < 97)
+			do_delete(t);
+		else
+			do_clone(t, (int)(rnd() % TREES));
+		if (every)
+			check_contents(t);
+		splits += roots[t].level > before;
+		if (rnd() % 8 == 0)
+			commit();
+		else if (rnd() % 400 == 0) {
+			crash();
+			crashes++;
+		}
+		if (i % 97 == 0)
+			check_contents(t);
+		if (i % 1000 == 0) {
+			commit();
+			check_structure();
+			for (int k = 0; k < TREES; k++)
+				check_contents(k);
+		}
+	}
+	commit();
+	check_structure();
+	for (int t = 0; t < TREES; t++)
+		check_contents(t);
+	printf("test-tree: %lu operations, %lu root splits, %lu crashes, levels %u/%u/%u, items %u/%u/%u\n",
+	       ops, splits, crashes, roots[0].level, roots[1].level, roots[2].level, models[0].n,
+	       models[1].n, models[2].n);
+	return 0;
+}

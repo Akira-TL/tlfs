@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "image.h"
+
+static const char *mkfs, *fsck, *dir;
+static char base[512];
+static unsigned int failures;
+
+#define CHECK(cond, ...)                                  \
+	do {                                              \
+		if (!(cond)) {                            \
+			printf("test-fsck: FAIL ");       \
+			printf(__VA_ARGS__);              \
+			printf("\n");                     \
+			failures++;                       \
+		}                                         \
+	} while (0)
+
+static void die(const char *what)
+{
+	printf("test-fsck: FAIL %s\n", what);
+	exit(1);
+}
+
+static int run_fsck(const char *path, char *out, size_t len)
+{
+	char cmd[1200];
+	size_t used = 0, n;
+	FILE *p;
+	int status;
+
+	snprintf(cmd, sizeof(cmd), "%s %s", fsck, path);
+	p = popen(cmd, "r");
+	if (!p)
+		die("popen");
+	while (used + 1 < len && (n = fread(out + used, 1, len - 1 - used, p)) > 0)
+		used += n;
+	out[used] = 0;
+	status = pclose(p);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void copy_base(const char *path)
+{
+	static u8 buf[1 << 20];
+	int in = open(base, O_RDONLY), out = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	ssize_t n;
+
+	if (in < 0 || out < 0)
+		die("copy open");
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(out, buf, n) != n)
+			die("copy write");
+	close(in);
+	close(out);
+}
+
+static void make_base(void)
+{
+	char cmd[1200];
+	struct image img;
+	u8 data[120];
+	int fd;
+
+	snprintf(base, sizeof(base), "%s/base.img", dir);
+	fd = open(base, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || ftruncate(fd, 64 << 20))
+		die("create base image");
+	close(fd);
+	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null", mkfs, base);
+	if (system(cmd))
+		die("mkfs");
+	if (image_open(&img, base))
+		die("open base image");
+	memset(data, 0x5a, sizeof(data));
+	for (u64 i = 0; i < 400; i++) {
+		struct tlfs_key key = { TLFS_FIRST_INO + i, TLFS_INODE_KEY, 0 };
+
+		if (tlfs_tree_put(&image_tx_ops, &img, img.generation, &img.main, &key, data, sizeof(data), false))
+			die("fill main tree");
+	}
+	if (image_commit(&img))
+		die("commit base image");
+	if (img.main.level < 1)
+		die("main tree did not grow past one leaf");
+	image_close(&img);
+}
+
+static void rewrite_block(const char *path, u64 bnr, void (*change)(u8 *block))
+{
+	u8 block[TLFS_BLOCK_SIZE];
+	int fd = open(path, O_RDWR);
+
+	if (fd < 0 || read_block(fd, bnr, block))
+		die("read block to damage");
+	change(block);
+	tlfs_block_seal(block);
+	if (write_block(fd, bnr, block))
+		die("write damaged block");
+	close(fd);
+}
+
+static void main_root(const char *path, u64 *root, u64 *first_leaf)
+{
+	struct image img;
+	const void *block;
+	void *handle;
+
+	if (image_open(&img, path))
+		die("open image");
+	*root = img.main.bnr;
+	if (image_block_ops.get(&img, *root, &block, &handle))
+		die("read main root");
+	*first_leaf = tlfs_node_child(block, 0);
+	image_block_ops.put(&img, handle);
+	image_close(&img);
+}
+
+static void swap_first_keys(u8 *block)
+{
+	struct tlfs_item *items = (struct tlfs_item *)(block + TLFS_NODE_HEADER);
+	struct tlfs_disk_key tmp = items[0].key;
+
+	items[0].key = items[1].key;
+	items[1].key = tmp;
+}
+
+static void dangle_second_pointer(u8 *block)
+{
+	struct tlfs_key_ptr *ptrs = (struct tlfs_key_ptr *)(block + TLFS_NODE_HEADER);
+
+	ptrs[1].blockptr = cpu_to_le64(1ULL << 40);
+}
+
+static void test_clean(void)
+{
+	char out[4096];
+
+	CHECK(run_fsck(base, out, sizeof(out)) == 0, "fresh multi-level tree not clean:\n%s", out);
+}
+
+static void test_refcount(bool leak)
+{
+	char path[600], out[4096], want[96];
+	struct image img;
+	u64 root, leaf, bnr;
+
+	snprintf(path, sizeof(path), "%s/%s.img", dir, leak ? "leak" : "refcount");
+	copy_base(path);
+	main_root(path, &root, &leaf);
+	if (image_open(&img, path))
+		die("open image");
+	bnr = leak ? img.total - 1 : leaf;
+	img.rc[bnr]++;
+	if (image_commit(&img))
+		die("commit damaged refcount");
+	image_close(&img);
+	snprintf(want, sizeof(want), "block %llu: refcount %u but %u reference(s)%s", (unsigned long long)bnr,
+		 leak ? 1 : 2, leak ? 0 : 1, leak ? " (leaked)" : "");
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+}
+
+static void test_key_order(void)
+{
+	char path[600], out[4096], want[64];
+	u64 root, leaf;
+
+	snprintf(path, sizeof(path), "%s/order.img", dir);
+	copy_base(path);
+	main_root(path, &root, &leaf);
+	rewrite_block(path, leaf, swap_first_keys);
+	snprintf(want, sizeof(want), "block %llu: ", (unsigned long long)leaf);
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "swapped keys in %s not found:\n%s", want,
+	      out);
+}
+
+static void test_dangling(void)
+{
+	char path[600], out[4096];
+	u64 root, leaf;
+
+	snprintf(path, sizeof(path), "%s/dangling.img", dir);
+	copy_base(path);
+	main_root(path, &root, &leaf);
+	rewrite_block(path, root, dangle_second_pointer);
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, "pointer outside the data area"),
+	      "dangling pointer not found:\n%s", out);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc != 4) {
+		fprintf(stderr, "usage: test-fsck <mkfs.tlfs> <fsck.tlfs> <work dir>\n");
+		return 2;
+	}
+	mkfs = argv[1];
+	fsck = argv[2];
+	dir = argv[3];
+	make_base();
+	test_clean();
+	test_refcount(false);
+	test_refcount(true);
+	test_key_order();
+	test_dangling();
+	if (failures)
+		return 1;
+	printf("test-fsck: all passed\n");
+	return 0;
+}

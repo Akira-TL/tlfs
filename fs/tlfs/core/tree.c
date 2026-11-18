@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "core.h"
+
+#define LEAF_MAX_ITEMS	(TLFS_LEAF_SPACE / sizeof(struct tlfs_item))
+#define MERGE_BELOW	(TLFS_LEAF_SPACE / 4)
+
+struct entry {
+	struct tlfs_key key;
+	u16 size;
+	const u8 *data;
+};
+
+struct leaf {
+	unsigned int n;
+	struct entry e[2 * LEAF_MAX_ITEMS + 1];
+	u8 copy[2 * TLFS_BLOCK_SIZE];
+	unsigned int used;
+};
+
+struct ptr {
+	struct tlfs_key key;
+	u64 bnr;
+};
+
+struct inner {
+	unsigned int n;
+	struct ptr p[2 * TLFS_PTRS_PER_NODE + 1];
+};
+
+struct change {
+	u64 bnr;
+	struct tlfs_key first;
+	bool empty;
+	bool split;
+	u64 right;
+	struct tlfs_key right_first;
+};
+
+struct tx {
+	const struct tlfs_tx_ops *ops;
+	void *ctx;
+	u64 generation;
+	u64 owner;
+};
+
+static struct tlfs_node_header *hdr(void *block)
+{
+	return block;
+}
+
+static unsigned int leaf_bytes(const struct leaf *l)
+{
+	unsigned int i, bytes = 0;
+
+	for (i = 0; i < l->n; i++)
+		bytes += sizeof(struct tlfs_item) + l->e[i].size;
+	return bytes;
+}
+
+static void leaf_append(struct leaf *l, const void *block)
+{
+	unsigned int i, n = tlfs_node_nritems(block);
+
+	for (i = 0; i < n; i++) {
+		struct entry *e = &l->e[l->n++];
+		const void *data = tlfs_item_data(block, i, &e->size);
+
+		tlfs_node_key(block, i, &e->key);
+		memcpy(l->copy + l->used, data, e->size);
+		e->data = l->copy + l->used;
+		l->used += e->size;
+	}
+}
+
+static void leaf_pack(void *block, const struct entry *e, unsigned int n)
+{
+	struct tlfs_item *items = (struct tlfs_item *)((u8 *)block + TLFS_NODE_HEADER);
+	unsigned int i, end = TLFS_BLOCK_SIZE;
+
+	for (i = 0; i < n; i++) {
+		end -= e[i].size;
+		memmove((u8 *)block + end, e[i].data, e[i].size);
+		tlfs_key_to_disk(&items[i].key, &e[i].key);
+		items[i].offset = cpu_to_le16(end);
+		items[i].size = cpu_to_le16(e[i].size);
+	}
+	hdr(block)->nritems = cpu_to_le16(n);
+	hdr(block)->level = 0;
+}
+
+static void inner_load(struct inner *in, const void *block)
+{
+	unsigned int i, n = tlfs_node_nritems(block);
+
+	in->n = n;
+	for (i = 0; i < n; i++) {
+		tlfs_node_key(block, i, &in->p[i].key);
+		in->p[i].bnr = tlfs_node_child(block, i);
+	}
+}
+
+static void inner_pack(void *block, const struct ptr *p, unsigned int n, unsigned int level, u64 generation)
+{
+	struct tlfs_key_ptr *ptrs = (struct tlfs_key_ptr *)((u8 *)block + TLFS_NODE_HEADER);
+	unsigned int i;
+
+	for (i = 0; i < n; i++) {
+		tlfs_key_to_disk(&ptrs[i].key, &p[i].key);
+		ptrs[i].blockptr = cpu_to_le64(p[i].bnr);
+		ptrs[i].generation = cpu_to_le64(generation);
+	}
+	hdr(block)->nritems = cpu_to_le16(n);
+	hdr(block)->level = level;
+}
+
+static void init_header(void *block, u64 bnr, const struct tx *tx, unsigned int level)
+{
+	memset(block, 0, TLFS_BLOCK_SIZE);
+	hdr(block)->magic = cpu_to_le32(TLFS_NODE_MAGIC);
+	hdr(block)->bytenr = cpu_to_le64(bnr);
+	hdr(block)->generation = cpu_to_le64(tx->generation);
+	hdr(block)->owner = cpu_to_le64(tx->owner);
+	hdr(block)->level = level;
+}
+
+static int new_node(const struct tx *tx, unsigned int level, u64 *bnr, void **data, void **handle)
+{
+	int err = tx->ops->alloc(tx->ctx, bnr, data, handle);
+
+	if (err)
+		return err;
+	init_header(*data, *bnr, tx, level);
+	tx->ops->dirty(tx->ctx, *handle);
+	return 0;
+}
+
+static int child_refs(const struct tx *tx, const void *block, int delta)
+{
+	unsigned int i, n = tlfs_node_nritems(block);
+	int err = 0;
+
+	for (i = 0; i < n && !err; i++) {
+		if (tlfs_node_level(block)) {
+			err = tx->ops->ref(tx->ctx, tlfs_node_child(block, i), delta);
+		} else if (tx->ops->item_refs) {
+			struct tlfs_key key;
+			const void *data;
+			u16 size;
+
+			tlfs_node_key(block, i, &key);
+			data = tlfs_item_data(block, i, &size);
+			err = tx->ops->item_refs(tx->ctx, &key, data, size, delta);
+		}
+	}
+	return err;
+}
+
+static int read_node(const struct tx *tx, u64 bnr, int level, void **data, void **handle)
+{
+	const char *problem;
+	int err = tx->ops->get(tx->ctx, bnr, data, handle);
+
+	if (err)
+		return err;
+	problem = tlfs_node_problem(*data, bnr, level);
+	if (problem) {
+		tx->ops->put(tx->ctx, *handle);
+		return -EUCLEAN;
+	}
+	return 0;
+}
+
+static int cow(const struct tx *tx, u64 bnr, int level, u64 *out, void **data, void **handle)
+{
+	void *old, *old_handle;
+	u32 count;
+	int err;
+
+	err = read_node(tx, bnr, level, &old, &old_handle);
+	if (err)
+		return err;
+	err = tx->ops->refcount(tx->ctx, bnr, &count);
+	if (err) {
+		tx->ops->put(tx->ctx, old_handle);
+		return err;
+	}
+	if (count == 1 && tx->ops->fresh(tx->ctx, bnr)) {
+		tx->ops->dirty(tx->ctx, old_handle);
+		*out = bnr;
+		*data = old;
+		*handle = old_handle;
+		return 0;
+	}
+	if (count > 1)
+		err = child_refs(tx, old, 1);
+	if (!err)
+		err = tx->ops->alloc(tx->ctx, out, data, handle);
+	if (err) {
+		tx->ops->put(tx->ctx, old_handle);
+		return err;
+	}
+	memcpy(*data, old, TLFS_BLOCK_SIZE);
+	hdr(*data)->bytenr = cpu_to_le64(*out);
+	hdr(*data)->generation = cpu_to_le64(tx->generation);
+	hdr(*data)->owner = cpu_to_le64(tx->owner);
+	tx->ops->dirty(tx->ctx, *handle);
+	tx->ops->put(tx->ctx, old_handle);
+	return tx->ops->ref(tx->ctx, bnr, -1);
+}
+
+static void first_key(const void *block, struct tlfs_key *key)
+{
+	if (tlfs_node_nritems(block))
+		tlfs_node_key(block, 0, key);
+	else
+		memset(key, 0, sizeof(*key));
+}
+
+static unsigned int split_point(const struct leaf *l)
+{
+	unsigned int i, half = leaf_bytes(l) / 2, bytes = 0;
+
+	for (i = 0; i + 1 < l->n; i++) {
+		bytes += sizeof(struct tlfs_item) + l->e[i].size;
+		if (bytes >= half)
+			return i + 1;
+	}
+	return l->n - 1;
+}
+
+static int store_leaf(const struct tx *tx, void *block, struct leaf *l, struct change *out)
+{
+	void *right, *right_handle;
+	unsigned int cut;
+	int err;
+
+	out->empty = l->n == 0;
+	out->split = false;
+	if (leaf_bytes(l) <= TLFS_LEAF_SPACE) {
+		leaf_pack(block, l->e, l->n);
+		first_key(block, &out->first);
+		return 0;
+	}
+	cut = split_point(l);
+	err = new_node(tx, 0, &out->right, &right, &right_handle);
+	if (err)
+		return err;
+	leaf_pack(block, l->e, cut);
+	leaf_pack(right, l->e + cut, l->n - cut);
+	first_key(block, &out->first);
+	first_key(right, &out->right_first);
+	out->split = true;
+	tx->ops->put(tx->ctx, right_handle);
+	return 0;
+}
+
+static int store_inner(const struct tx *tx, void *block, struct inner *in, unsigned int level,
+		       struct change *out)
+{
+	void *right, *right_handle;
+	unsigned int cut;
+	int err;
+
+	out->empty = in->n == 0;
+	out->split = false;
+	if (in->n <= TLFS_PTRS_PER_NODE) {
+		inner_pack(block, in->p, in->n, level, tx->generation);
+		out->first = in->n ? in->p[0].key : out->first;
+		return 0;
+	}
+	cut = in->n / 2;
+	err = new_node(tx, level, &out->right, &right, &right_handle);
+	if (err)
+		return err;
+	inner_pack(block, in->p, cut, level, tx->generation);
+	inner_pack(right, in->p + cut, in->n - cut, level, tx->generation);
+	out->first = in->p[0].key;
+	out->right_first = in->p[cut].key;
+	out->split = true;
+	tx->ops->put(tx->ctx, right_handle);
+	return 0;
+}
+
+static unsigned int child_slot(const struct inner *in, const struct tlfs_key *key)
+{
+	unsigned int i = 0;
+
+	while (i + 1 < in->n && tlfs_key_cmp(&in->p[i + 1].key, key) <= 0)
+		i++;
+	return i;
+}
+
+static unsigned int node_fill(void *block)
+{
+	unsigned int n = tlfs_node_nritems(block);
+
+	if (n == 0)
+		return 0;
+
+	if (tlfs_node_level(block))
+		return n * sizeof(struct tlfs_key_ptr);
+	return TLFS_LEAF_SPACE - (le16_to_cpu(((struct tlfs_item *)((u8 *)block + TLFS_NODE_HEADER))[n - 1].offset)
+				  - TLFS_NODE_HEADER - n * sizeof(struct tlfs_item));
+}
+
+static int try_merge(const struct tx *tx, struct inner *in, unsigned int slot, unsigned int level)
+{
+	unsigned int left = slot > 0 ? slot - 1 : slot, right = left + 1;
+	void *a, *ah, *b, *bh;
+	u64 abnr, bbnr;
+	bool fits;
+	int err;
+
+	if (right >= in->n)
+		return 0;
+	err = cow(tx, in->p[left].bnr, (int)level - 1, &abnr, &a, &ah);
+	if (err)
+		return err;
+	err = cow(tx, in->p[right].bnr, (int)level - 1, &bbnr, &b, &bh);
+	if (err) {
+		tx->ops->put(tx->ctx, ah);
+		return err;
+	}
+	in->p[left].bnr = abnr;
+	in->p[right].bnr = bbnr;
+	if (level - 1 == 0) {
+		struct leaf *l = tlfs_malloc(sizeof(*l));
+
+		if (!l) {
+			err = -ENOMEM;
+			goto out;
+		}
+		l->n = 0;
+		l->used = 0;
+		leaf_append(l, a);
+		leaf_append(l, b);
+		fits = leaf_bytes(l) <= TLFS_LEAF_SPACE;
+		if (fits)
+			leaf_pack(a, l->e, l->n);
+		tlfs_free(l);
+	} else {
+		struct inner *x = tlfs_malloc(sizeof(*x)), *y = tlfs_malloc(sizeof(*y));
+
+		if (!x || !y) {
+			tlfs_free(x);
+			tlfs_free(y);
+			err = -ENOMEM;
+			goto out;
+		}
+		inner_load(x, a);
+		inner_load(y, b);
+		fits = x->n + y->n <= TLFS_PTRS_PER_NODE;
+		if (fits) {
+			memcpy(x->p + x->n, y->p, y->n * sizeof(y->p[0]));
+			inner_pack(a, x->p, x->n + y->n, level - 1, tx->generation);
+		}
+		tlfs_free(x);
+		tlfs_free(y);
+	}
+	if (fits) {
+		memset(b, 0, TLFS_BLOCK_SIZE);
+		err = tx->ops->ref(tx->ctx, bbnr, -1);
+		memmove(in->p + right, in->p + right + 1, (in->n - right - 1) * sizeof(in->p[0]));
+		in->n--;
+	}
+out:
+	tx->ops->put(tx->ctx, ah);
+	tx->ops->put(tx->ctx, bh);
+	return err;
+}
+
+enum op { OP_INSERT, OP_REPLACE, OP_PUT, OP_DELETE };
+
+struct request {
+	enum op op;
+	const struct tlfs_key *key;
+	const void *data;
+	u16 size;
+};
+
+static int leaf_apply(const struct tx *tx, void *block, const struct request *rq, struct change *out)
+{
+	struct leaf *l = tlfs_malloc(sizeof(*l));
+	unsigned int slot, i;
+	int miss, err = 0;
+
+	if (!l)
+		return -ENOMEM;
+	l->n = 0;
+	l->used = 0;
+	leaf_append(l, block);
+	miss = tlfs_node_search(block, rq->key, &slot);
+	if (rq->op == OP_DELETE) {
+		if (miss) {
+			err = -ENOENT;
+			goto out;
+		}
+		if (tx->ops->item_refs)
+			err = tx->ops->item_refs(tx->ctx, &l->e[slot].key, l->e[slot].data, l->e[slot].size, -1);
+		if (err)
+			goto out;
+		memmove(l->e + slot, l->e + slot + 1, (l->n - slot - 1) * sizeof(l->e[0]));
+		l->n--;
+	} else if (!miss) {
+		if (rq->op == OP_INSERT) {
+			err = -EEXIST;
+			goto out;
+		}
+		if (tx->ops->item_refs)
+			err = tx->ops->item_refs(tx->ctx, &l->e[slot].key, l->e[slot].data, l->e[slot].size, -1);
+		if (err)
+			goto out;
+		l->e[slot].data = rq->data;
+		l->e[slot].size = rq->size;
+	} else {
+		if (rq->op == OP_REPLACE) {
+			err = -ENOENT;
+			goto out;
+		}
+		for (i = l->n; i > slot; i--)
+			l->e[i] = l->e[i - 1];
+		l->e[slot] = (struct entry){ *rq->key, rq->size, rq->data };
+		l->n++;
+	}
+	err = store_leaf(tx, block, l, out);
+out:
+	tlfs_free(l);
+	return err;
+}
+
+static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct request *rq, struct change *out)
+{
+	struct inner *in;
+	struct change child;
+	void *block, *handle;
+	unsigned int slot;
+	int err;
+
+	err = cow(tx, bnr, (int)level, &out->bnr, &block, &handle);
+	if (err)
+		return err;
+	if (level == 0) {
+		err = leaf_apply(tx, block, rq, out);
+		tx->ops->put(tx->ctx, handle);
+		return err;
+	}
+	in = tlfs_malloc(sizeof(*in));
+	if (!in) {
+		tx->ops->put(tx->ctx, handle);
+		return -ENOMEM;
+	}
+	inner_load(in, block);
+	slot = child_slot(in, rq->key);
+	err = apply(tx, in->p[slot].bnr, level - 1, rq, &child);
+	if (err)
+		goto out;
+	in->p[slot].bnr = child.bnr;
+	if (child.empty) {
+		err = tx->ops->ref(tx->ctx, child.bnr, -1);
+		memmove(in->p + slot, in->p + slot + 1, (in->n - slot - 1) * sizeof(in->p[0]));
+		in->n--;
+	} else {
+		in->p[slot].key = child.first;
+		if (child.split) {
+			memmove(in->p + slot + 2, in->p + slot + 1, (in->n - slot - 1) * sizeof(in->p[0]));
+			in->p[slot + 1] = (struct ptr){ child.right_first, child.right };
+			in->n++;
+		}
+	}
+	if (!err && rq->op == OP_DELETE && in->n > 1) {
+		void *c, *ch;
+		unsigned int s = slot < in->n ? slot : in->n - 1;
+
+		err = tx->ops->get(tx->ctx, in->p[s].bnr, &c, &ch);
+		if (!err) {
+			bool small = node_fill(c) < MERGE_BELOW;
+
+			tx->ops->put(tx->ctx, ch);
+			if (small)
+				err = try_merge(tx, in, s, level);
+		}
+	}
+	if (!err)
+		err = store_inner(tx, block, in, level, out);
+out:
+	tlfs_free(in);
+	tx->ops->put(tx->ctx, handle);
+	return err;
+}
+
+static int present(const struct tx *tx, const struct tlfs_root *root, const struct tlfs_key *key)
+{
+	u64 bnr = root->bnr;
+	int level = root->level;
+
+	for (;;) {
+		void *block, *handle;
+		unsigned int slot;
+		int miss, err = read_node(tx, bnr, level, &block, &handle);
+
+		if (err)
+			return err;
+		miss = tlfs_node_search(block, key, &slot);
+		if (tlfs_node_level(block) == 0) {
+			tx->ops->put(tx->ctx, handle);
+			return !miss;
+		}
+		if (miss && slot > 0)
+			slot--;
+		bnr = tlfs_node_child(block, slot);
+		level = (int)tlfs_node_level(block) - 1;
+		tx->ops->put(tx->ctx, handle);
+	}
+}
+
+static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+	       const struct request *rq)
+{
+	struct tx tx = { ops, ctx, generation, root->owner };
+	struct change top;
+	void *block, *handle;
+	int err;
+
+	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
+		return -E2BIG;
+	err = present(&tx, root, rq->key);
+	if (err < 0)
+		return err;
+	if (err == 0 && (rq->op == OP_DELETE || rq->op == OP_REPLACE))
+		return -ENOENT;
+	if (err == 1 && rq->op == OP_INSERT)
+		return -EEXIST;
+	err = apply(&tx, root->bnr, root->level, rq, &top);
+	if (err)
+		return err;
+	root->bnr = top.bnr;
+	if (top.split) {
+		struct ptr p[2] = { { top.first, top.bnr }, { top.right_first, top.right } };
+		u64 bnr;
+
+		err = new_node(&tx, root->level + 1, &bnr, &block, &handle);
+		if (err)
+			return err;
+		inner_pack(block, p, 2, root->level + 1, generation);
+		ops->put(ctx, handle);
+		root->bnr = bnr;
+		root->level++;
+		return 0;
+	}
+	while (root->level > 0) {
+		u64 only;
+
+		err = ops->get(ctx, root->bnr, &block, &handle);
+		if (err)
+			return err;
+		if (tlfs_node_nritems(block) != 1) {
+			ops->put(ctx, handle);
+			break;
+		}
+		only = tlfs_node_child(block, 0);
+		ops->put(ctx, handle);
+		err = ops->ref(ctx, root->bnr, -1);
+		if (err)
+			return err;
+		root->bnr = only;
+		root->level--;
+	}
+	if (root->level == 0 && top.empty) {
+		err = ops->get(ctx, root->bnr, &block, &handle);
+		if (err)
+			return err;
+		init_header(block, root->bnr, &tx, 0);
+		ops->dirty(ctx, handle);
+		ops->put(ctx, handle);
+	}
+	return 0;
+}
+
+int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
+		     struct tlfs_root *root)
+{
+	struct tx tx = { ops, ctx, generation, owner };
+	void *block, *handle;
+	int err = new_node(&tx, 0, &root->bnr, &block, &handle);
+
+	if (err)
+		return err;
+	ops->put(ctx, handle);
+	root->level = 0;
+	root->owner = owner;
+	return 0;
+}
+
+int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		  const struct tlfs_key *key, const void *data, u16 size, bool replace)
+{
+	struct request rq = { replace ? OP_PUT : OP_INSERT, key, data, size };
+
+	return run(ops, ctx, generation, root, &rq);
+}
+
+int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
+		     struct tlfs_root *root, const struct tlfs_key *key)
+{
+	struct request rq = { OP_DELETE, key, NULL, 0 };
+
+	return run(ops, ctx, generation, root, &rq);
+}
+
+static int drop(const struct tx *tx, u64 bnr, int level)
+{
+	void *block, *handle;
+	u32 count;
+	unsigned int i;
+	int err = tx->ops->refcount(tx->ctx, bnr, &count);
+
+	if (err)
+		return err;
+	if (count > 1)
+		return tx->ops->ref(tx->ctx, bnr, -1);
+	err = read_node(tx, bnr, level, &block, &handle);
+	if (err)
+		return err;
+	if (tlfs_node_level(block)) {
+		for (i = 0; i < tlfs_node_nritems(block) && !err; i++)
+			err = drop(tx, tlfs_node_child(block, i), (int)tlfs_node_level(block) - 1);
+	} else {
+		err = child_refs(tx, block, -1);
+	}
+	tx->ops->put(tx->ctx, handle);
+	return err ? err : tx->ops->ref(tx->ctx, bnr, -1);
+}
+
+int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root)
+{
+	struct tx tx = { ops, ctx, 0, root->owner };
+
+	return drop(&tx, root->bnr, root->level);
+}
+
+static void successor(struct tlfs_key *k)
+{
+	if (k->offset != ~0ULL) {
+		k->offset++;
+	} else if (k->type != 0xff) {
+		k->type++;
+		k->offset = 0;
+	} else {
+		k->objectid++;
+		k->type = 0;
+		k->offset = 0;
+	}
+}
+
+static int copy_item(const void *block, unsigned int slot, struct tlfs_key *key, void *out, u16 room,
+		     u16 *size)
+{
+	const void *data = tlfs_item_data(block, slot, size);
+
+	tlfs_node_key(block, slot, key);
+	if (*size > room)
+		return -EOVERFLOW;
+	memcpy(out, data, *size);
+	return 0;
+}
+
+int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	u64 path_bnr[TLFS_MAX_LEVEL];
+	unsigned int path_slot[TLFS_MAX_LEVEL], depth = 0;
+	struct tlfs_key want = *after;
+	bool leftmost = false;
+	u64 bnr = root;
+	int expected = level;
+
+	successor(&want);
+	for (;;) {
+		const void *block;
+		void *handle;
+		unsigned int slot, n;
+		int miss, err = ops->get(ctx, bnr, &block, &handle);
+
+		if (err)
+			return err;
+		if (tlfs_node_problem(block, bnr, expected)) {
+			ops->put(ctx, handle);
+			return -EUCLEAN;
+		}
+		n = tlfs_node_nritems(block);
+		miss = leftmost ? 1 : tlfs_node_search(block, &want, &slot);
+		if (leftmost)
+			slot = 0;
+		if (tlfs_node_level(block) == 0) {
+			if (slot < n) {
+				err = copy_item(block, slot, key, out, room, size);
+				ops->put(ctx, handle);
+				return err;
+			}
+			ops->put(ctx, handle);
+			while (depth > 0) {
+				depth--;
+				err = ops->get(ctx, path_bnr[depth], &block, &handle);
+				if (err)
+					return err;
+				n = tlfs_node_nritems(block);
+				if (path_slot[depth] + 1 < n) {
+					bnr = tlfs_node_child(block, path_slot[depth] + 1);
+					expected = tlfs_node_level(block) - 1;
+					ops->put(ctx, handle);
+					leftmost = true;
+					break;
+				}
+				ops->put(ctx, handle);
+			}
+			if (!leftmost)
+				return -ENOENT;
+			continue;
+		}
+		if (!leftmost && miss && slot > 0)
+			slot--;
+		path_bnr[depth] = bnr;
+		path_slot[depth] = slot;
+		depth++;
+		bnr = tlfs_node_child(block, slot);
+		expected = tlfs_node_level(block) - 1;
+		ops->put(ctx, handle);
+	}
+}
