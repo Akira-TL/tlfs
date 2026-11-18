@@ -190,6 +190,7 @@ struct ns_inode {
 	u64 blocks;
 	u64 extent_blocks;
 	u64 extent_end;
+	bool orphan;
 };
 
 struct ns_entry {
@@ -206,6 +207,8 @@ struct ns {
 	struct ns_inode *inodes;
 	size_t ninodes, cap_inodes;
 	struct ns_entry *by_hash, *by_index;
+	u64 *orphans;
+	size_t norphans, cap_orphans;
 	size_t nhash, cap_hash, nindex, cap_index;
 };
 
@@ -345,6 +348,11 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 	while (!(err = tlfs_tree_next(&file_block_ops, &ns->c->fd, root, level, &after, &key, data,
 				      sizeof(data), &size))) {
 		after = key;
+		if (key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
+			ns->orphans = grow(ns->orphans, &ns->cap_orphans, ns->norphans, sizeof(u64));
+			ns->orphans[ns->norphans++] = key.offset;
+			continue;
+		}
 		if (key.type == TLFS_INODE_KEY) {
 			add_inode(ns, key.objectid, data, size);
 			last_ino = key.objectid;
@@ -429,6 +437,20 @@ static void count_references(struct ns *ns)
 	}
 }
 
+static void mark_orphans(struct ns *ns)
+{
+	for (size_t i = 0; i < ns->norphans; i++) {
+		struct ns_inode *n = find_inode(ns, ns->orphans[i]);
+
+		if (!n)
+			report_ino(ns->c, ns->orphans[i], "orphan record for a missing inode");
+		else if (n->nlink)
+			report_ino(ns->c, n->ino, "orphan record for a linked inode");
+		else
+			n->orphan = true;
+	}
+}
+
 static void check_inodes(struct ns *ns)
 {
 	char what[96];
@@ -443,6 +465,13 @@ static void check_inodes(struct ns *ns)
 			report_ino(ns->c, n->ino, "extents on something that is not a regular file");
 		if (n->extent_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
 			report_ino(ns->c, n->ino, "extent beyond the end of the file");
+		if (!n->nlink) {
+			if (!n->orphan)
+				report_ino(ns->c, n->ino, "unlinked inode without an orphan record");
+			if (n->refs)
+				report_ino(ns->c, n->ino, "unlinked inode still has directory entries");
+			continue;
+		}
 		if ((n->mode & S_IFMT) == S_IFDIR) {
 			if (n->nlink != 2 + n->subdirs) {
 				snprintf(what, sizeof(what), "link count %u, expected %u", n->nlink, 2 + n->subdirs);
@@ -469,19 +498,28 @@ static void check_inodes(struct ns *ns)
 	}
 }
 
-static void check_namespace(struct checker *c, u64 root, unsigned int level)
+static void check_namespace(struct checker *c, u64 root, unsigned int level, bool main_branch)
 {
 	struct ns ns = { .c = c };
 
 	collect(&ns, root, level);
+	if (main_branch && ns.ninodes != le64_to_cpu(c->sb.inode_count)) {
+		char what[96];
+
+		snprintf(what, sizeof(what), "superblock counts %llu inode(s), found %zu",
+			 (unsigned long long)le64_to_cpu(c->sb.inode_count), ns.ninodes);
+		report(c, TLFS_SB_FIRST, what);
+	}
 	if (!find_inode(&ns, TLFS_ROOT_INO))
 		report_ino(c, TLFS_ROOT_INO, "root directory missing");
 	match_entries(&ns);
 	count_references(&ns);
+	mark_orphans(&ns);
 	check_inodes(&ns);
 	free(ns.inodes);
 	free(ns.by_hash);
 	free(ns.by_index);
+	free(ns.orphans);
 }
 
 static void branch_leaf(struct checker *c, u64 bnr, const void *block)
@@ -500,7 +538,7 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 			continue;
 		}
 		walk(c, le64_to_cpu(branch->root), branch->level, NULL, NULL, NULL);
-		check_namespace(c, le64_to_cpu(branch->root), branch->level);
+		check_namespace(c, le64_to_cpu(branch->root), branch->level, key.objectid == TLFS_MAIN_BRANCH);
 	}
 }
 

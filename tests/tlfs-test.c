@@ -383,8 +383,31 @@ static int fsx(int argc, char **argv)
 	return err;
 }
 
+static int copy_direct(int argc, char **argv)
+{
+	int in, out;
+	void *buf;
+	ssize_t n;
+
+	if (argc != 4 || posix_memalign(&buf, 4096, 1 << 20))
+		return 2;
+	in = open(argv[2], O_RDONLY | O_DIRECT);
+	out = open(argv[3], O_WRONLY | O_DIRECT);
+	if (in < 0 || out < 0)
+		return fail("open %s", in < 0 ? argv[2] : argv[3]);
+	while ((n = read(in, buf, 1 << 20)) > 0)
+		if (write(out, buf, n) != n)
+			return fail("write %s", argv[3]);
+	if (n < 0)
+		return fail("read %s", argv[2]);
+	fsync(out);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 2 && !strcmp(argv[1], "copy-direct"))
+		return copy_direct(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "fsx"))
 		return fsx(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "rename2"))
@@ -396,6 +419,7 @@ int main(int argc, char **argv)
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"
 			"       tlfs-test many DIR N\n"
 			"       tlfs-test race DIR N SECONDS\n"
-			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n");
+			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
+			"       tlfs-test copy-direct SRC DST\n");
 	return 2;
 }

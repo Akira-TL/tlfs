@@ -257,6 +257,31 @@ void tlfs_discard_inode(struct inode *inode)
 	discard_new_inode(inode);
 }
 
+static struct tlfs_key orphan_key(u64 ino)
+{
+	return (struct tlfs_key){ TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, ino };
+}
+
+int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode)
+{
+	struct tlfs_key key = orphan_key(inode->i_ino);
+	__le64 ino = cpu_to_le64(inode->i_ino);
+
+	return tlfs_op_put(op, &key, &ino, sizeof(ino), false);
+}
+
+static int drop_orphan(struct tlfs_op *op, u64 ino)
+{
+	struct tlfs_key key = orphan_key(ino);
+	__le64 value;
+	u16 size;
+	int err = tlfs_op_lookup(op, &key, &value, sizeof(value), &size);
+
+	if (err == -ENOENT)
+		return 0;
+	return err ? err : tlfs_op_delete(op, &key);
+}
+
 static int delete_items(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
@@ -282,7 +307,11 @@ static int delete_items(struct inode *inode)
 			err = tlfs_op_delete(&op, &key);
 		if (err)
 			break;
+		if (key.type == TLFS_INODE_KEY)
+			fs->inode_count--;
 	}
+	if (!err)
+		err = drop_orphan(&op, inode->i_ino);
 	tlfs_op_end(&op, err);
 out:
 	kfree(buf);

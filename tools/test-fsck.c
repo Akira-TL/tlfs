@@ -237,6 +237,16 @@ static int add_extent_to_dir(struct image *img)
 	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &ext, sizeof(ext), false);
 }
 
+static int add_unlinked_inode(struct image *img)
+{
+	struct tlfs_key key = { 999, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+
+	memset(&item, 0, sizeof(item));
+	item.mode = cpu_to_le32(0100644);
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &item, sizeof(item), false);
+}
+
 static void test_namespace(const char *name, int (*change)(struct image *img), const char *want)
 {
 	char path[600], out[4096];
@@ -265,6 +275,8 @@ int main(int argc, char **argv)
 	test_namespace("nlink", bump_root_nlink, "inode 256: link count 3, expected 2");
 	test_namespace("entry", add_dangling_entry, "inode 256: directory entry points to a missing inode");
 	test_namespace("extent", add_extent_to_dir, "inode 256: extents on something that is not a regular file");
+	test_namespace("orphan", add_unlinked_inode, "inode 999: unlinked inode without an orphan record");
+	test_namespace("count", add_unlinked_inode, "superblock counts 1 inode(s), found 2");
 	if (failures)
 		return 1;
 	printf("test-fsck: all passed\n");

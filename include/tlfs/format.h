@@ -21,6 +21,7 @@
 #define TLFS_FIRST_INO		257
 #define TLFS_MAIN_BRANCH	1
 #define TLFS_ROOT_TREE		0
+#define TLFS_ORPHAN_OBJECTID	2
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
 #define TLFS_BRANCH_NAME_LEN	63
@@ -64,7 +65,8 @@ struct tlfs_super {
 	__le64 features;
 	__u8 uuid[16];
 	char label[64];
-	__le64 reserved[32];
+	__le64 inode_count;
+	__le64 reserved[31];
 };
 
 struct tlfs_rc_page {

@@ -42,6 +42,7 @@ struct tlfs_fs {
 	u64 rc_pages;
 	u64 data_start;
 	u64 next_ino;
+	u64 inode_count;
 	u64 alloc_hint;
 	u32 *rc;
 	u8 *rc_slot;
@@ -116,6 +117,7 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev);
 void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
+int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);

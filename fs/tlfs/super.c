@@ -41,6 +41,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->rc_pages = le64_to_cpu(best.rc_pages);
 	fs->data_start = TLFS_RC_START + 2 * fs->rc_pages;
 	fs->next_ino = le64_to_cpu(best.next_ino);
+	fs->inode_count = le64_to_cpu(best.inode_count);
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
 	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
 		tlfs_err(sb, "superblock: inconsistent layout");
@@ -120,6 +121,31 @@ static const struct super_operations tlfs_super_ops = {
 	.put_super = tlfs_put_super,
 };
 
+static void cleanup_orphans(struct super_block *sb)
+{
+	struct tlfs_key after = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY - 1, ~0ULL }, key;
+	unsigned int n = 0;
+	__le64 value;
+	u16 size;
+
+	while (!tlfs_main_next(TLFS_FS(sb), &after, &key, &value, sizeof(value), &size) &&
+	       key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
+		struct inode *inode = tlfs_iget(sb, key.offset);
+
+		after = key;
+		if (IS_ERR(inode)) {
+			tlfs_err(sb, "orphan %llu: cannot load (%ld)", key.offset, PTR_ERR(inode));
+			continue;
+		}
+		if (inode->i_nlink)
+			tlfs_err(sb, "orphan %llu is still linked", key.offset);
+		iput(inode);
+		n++;
+	}
+	if (n)
+		pr_info("tlfs (%s): reclaimed %u orphan inode(s)\n", sb->s_id, n);
+}
+
 static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct tlfs_fs *fs;
@@ -167,8 +193,10 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto fail;
 	}
-	if (!sb_rdonly(sb))
+	if (!sb_rdonly(sb)) {
+		cleanup_orphans(sb);
 		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+	}
 	return 0;
 fail:
 	free_fs(fs);

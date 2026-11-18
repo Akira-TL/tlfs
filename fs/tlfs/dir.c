@@ -193,6 +193,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		touch(dir);
 		err = tlfs_op_write_inode(&op, dir, false);
 	}
+	if (!err)
+		op.fs->inode_count++;
 	err = tlfs_op_end(&op, err);
 	if (err)
 		goto fail;
@@ -281,6 +283,8 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 			touch(dir);
 			err = tlfs_op_write_inode(&op, inode, false);
 		}
+		if (!err && !inode->i_nlink)
+			err = tlfs_op_add_orphan(&op, inode);
 		if (!err)
 			err = tlfs_op_write_inode(&op, dir, false);
 		err = tlfs_op_end(&op, err);
@@ -361,6 +365,11 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *o
 		inode_set_ctime_current(new);
 	touch(old_dir);
 	touch(new_dir);
+	if (new && !new->i_nlink) {
+		err = tlfs_op_add_orphan(op, new);
+		if (err)
+			return err;
+	}
 	return write_all(op, (struct inode *[]){ old, new, old_dir, new_dir }, 4);
 }
 

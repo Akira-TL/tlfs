@@ -415,6 +415,7 @@ static int write_super(struct tlfs_fs *fs)
 	sb->root_tree = cpu_to_le64(fs->roots.root.bnr);
 	sb->root_level = fs->roots.root.level;
 	sb->next_ino = cpu_to_le64(fs->next_ino);
+	sb->inode_count = cpu_to_le64(fs->inode_count);
 	sb->free_blocks = cpu_to_le64(fs->free_blocks);
 	tlfs_block_seal(sb);
 	set_buffer_uptodate(bh);
