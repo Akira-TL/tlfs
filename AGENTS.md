@@ -1,0 +1,18 @@
+# tlfs
+
+按行记录版本的文件系统：底层按块存储，为正在被 Agent 修改的纯文本文件维护行级版本，按行三方合并多个 Agent 对同一文件的并发修改。现阶段用 FUSE 在用户态实现 demo，未来进入内核态。
+
+## 规则
+
+- 设计以 [docs/design.md](docs/design.md) 为准；改设计先和用户确认，再同步改文档。
+- 代码不写注释，说明写进 `docs/`。
+- Rust：工具链见 `rust-toolchain.toml`，行宽 120（`rustfmt.toml`）；提交前只格式化自己改的文件。
+- 产物目录用总仓 `logs/cargo-target/tlfs`（经 `CARGO_TARGET_DIR`）。
+- 仓库在内网 Gitea（`origin` = `ssh://git@gitea.dopamine:2333/AC/tlfs.git`），远端只有 `main`，不推别的分支，不强制推送。
+- 提交走总仓 Guard（`uv run ../.agents/skills/akira/scripts/guard.py commit -m '<message>'`），提交信息按 Guard 格式 `<TYPE>: (<SCOPE>) <英文说明>`，只暂存自己改的路径。
+
+## 文件路由
+
+| 什么时候读 | 文件 |
+| --- | --- |
+| 第一次接手；理解行管理、存储布局、合并与冲突、接口和测试接缝 | [docs/design.md](docs/design.md) |
