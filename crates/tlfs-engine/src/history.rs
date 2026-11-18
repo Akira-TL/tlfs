@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::merge::{Hunk, Line, changes, merge};
+use crate::snapshot::Snapshot;
 use crate::store::Sink;
 use crate::text::{self, Rejection, Shape};
 
@@ -40,6 +41,7 @@ pub enum Origin {
     Edit,
     External,
     Resolution,
+    Restore,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +64,10 @@ pub enum EditError {
     NotManaged,
     UnknownVersion(u64),
     UnknownConflict(u64),
+    UnknownSnapshot(String),
+    SnapshotExists(String),
+    BadSnapshotName,
+    NoVersionAt,
     Overlap { index: usize },
     OutOfRange { index: usize, lines: usize },
     Rejected(Rejection),
@@ -73,6 +79,12 @@ impl std::fmt::Display for EditError {
             EditError::NotManaged => write!(f, "the file is not under line management"),
             EditError::UnknownVersion(v) => write!(f, "version {v} does not exist"),
             EditError::UnknownConflict(id) => write!(f, "no unresolved conflict {id}"),
+            EditError::UnknownSnapshot(name) => write!(f, "no snapshot named {name}"),
+            EditError::SnapshotExists(name) => write!(f, "a snapshot named {name} already exists"),
+            EditError::BadSnapshotName => {
+                write!(f, "snapshot names are 1 to 64 characters without tabs or line breaks")
+            }
+            EditError::NoVersionAt => write!(f, "the file has no version at that time"),
             EditError::Overlap { index } => write!(f, "replacement {index} overlaps or precedes the one before it"),
             EditError::OutOfRange { index, lines } => {
                 write!(f, "replacement {index} reaches past the end of the base version ({lines} lines)")
@@ -143,18 +155,18 @@ impl ManagedFile {
         id
     }
 
-    fn push(&mut self, lines: Vec<LineId>, shape: Shape, origin: Origin, writer: Option<Writer>) -> u64 {
+    pub(crate) fn push(&mut self, lines: Vec<LineId>, shape: Shape, origin: Origin, writer: Option<Writer>) -> u64 {
         let number = self.versions.len() as u64;
         let info = VersionInfo { number, time: SystemTime::now(), origin, writer };
         self.versions.push(Version { info, lines: Arc::new(lines), shape });
         number
     }
 
-    fn current(&self) -> &Version {
+    pub(crate) fn current(&self) -> &Version {
         self.versions.last().expect("a managed file always has version 0")
     }
 
-    fn version(&self, number: u64) -> Result<&Version, EditError> {
+    pub(crate) fn version(&self, number: u64) -> Result<&Version, EditError> {
         self.versions.get(number as usize).ok_or(EditError::UnknownVersion(number))
     }
 
@@ -295,7 +307,7 @@ impl ManagedFile {
         Ok((version, self.conflicts[index].clone()))
     }
 
-    fn observe(&mut self, bytes: &[u8], writer: Option<Writer>) -> Result<Option<u64>, Rejection> {
+    pub(crate) fn observe(&mut self, bytes: &[u8], writer: Option<Writer>) -> Result<Option<u64>, Rejection> {
         if self.render(self.current()) == bytes {
             return Ok(None);
         }
@@ -324,6 +336,8 @@ pub struct Engine {
     pub(crate) keys_done: usize,
     pub(crate) released: Vec<u64>,
     pub(crate) highest_key: u64,
+    pub(crate) snapshots: BTreeMap<String, Snapshot>,
+    pub(crate) snapshot_log: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

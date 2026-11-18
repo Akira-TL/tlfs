@@ -39,7 +39,9 @@ impl Store {
     pub fn load(&self) -> io::Result<Engine> {
         let index = read_or_empty(&self.index_path())?;
         let index = String::from_utf8(index).map_err(|_| io::Error::other("store index is not UTF-8"))?;
-        Engine::load(&index, |key| {
+        let snapshots = read_or_empty(&self.dir.join("snapshots"))?;
+        let snapshots = String::from_utf8(snapshots).map_err(|_| io::Error::other("snapshot log is not UTF-8"))?;
+        Engine::load(&index, &snapshots, |key| {
             let blocks = read_or_empty(&self.blocks_path(key)).map_err(|e| StoreError(e.to_string()))?;
             let log = read_or_empty(&self.log_path(key)).map_err(|e| StoreError(e.to_string()))?;
             Ok((blocks, log))
@@ -80,7 +82,10 @@ impl Store {
                 }
             }
         }
-        if !flush.files.is_empty() || !flush.index.is_empty() {
+        if !flush.snapshots.is_empty() {
+            Store::append(&self.dir.join("snapshots"), &flush.snapshots)?;
+        }
+        if !flush.files.is_empty() || !flush.index.is_empty() || !flush.snapshots.is_empty() {
             File::open(&self.dir)?.sync_all()?;
         }
         Ok(())

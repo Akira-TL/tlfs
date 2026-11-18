@@ -7,9 +7,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
-use tlfs_engine::{EditError, Engine, Observed, Origin, Writer, text::Rejection};
+use tlfs_engine::{EditError, Engine, Observed, Origin, Target, Writer, text::Rejection};
 use tlfs_proto::{
-    CONTROL_DIR, Change, ConflictInfo, Edited, FileEdit, Request, Response, Take, VersionEntry, WriterInfo,
+    BlameLine, CONTROL_DIR, Change, ConflictInfo, DiffHunk, Edited, FileEdit, Pin, Request, Response, RestoreTarget,
+    SnapshotInfo, Take, VersionEntry, WriterInfo,
 };
 
 use crate::fs::SaveHook;
@@ -58,6 +59,10 @@ fn edit_failure(err: EditError) -> Failure {
         EditError::NotManaged => "not_managed",
         EditError::UnknownVersion(_) => "unknown_version",
         EditError::UnknownConflict(_) => "unknown_conflict",
+        EditError::UnknownSnapshot(_) => "unknown_snapshot",
+        EditError::SnapshotExists(_) => "snapshot_exists",
+        EditError::BadSnapshotName => "bad_name",
+        EditError::NoVersionAt => "no_version",
         EditError::Overlap { .. } | EditError::OutOfRange { .. } => "bad_edit",
         EditError::Rejected(Rejection::NotUtf8 | Rejection::HasNul) => "not_text",
         EditError::Rejected(_) => "too_large",
@@ -123,6 +128,7 @@ fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
             Origin::Edit => "edit",
             Origin::External => "external",
             Origin::Resolution => "resolution",
+            Origin::Restore => "restore",
         }
         .into(),
         writer: info.writer.as_ref().map(writer_info),
@@ -252,6 +258,12 @@ impl Control {
             Request::Conflicts { path } => self.conflicts(caller, &path),
             Request::Resolve { path, id, take } => self.resolve(caller, &path, id, take),
             Request::Watch => Ok(Response::Watching),
+            Request::Diff { path, from, to } => self.diff(caller, &path, from, to),
+            Request::Blame { path, version } => self.blame(caller, &path, version),
+            Request::Restore { path, to } => self.restore(caller, &path, to),
+            Request::Snapshot { name } => self.snapshot(&name),
+            Request::Snapshots => Ok(self.list_snapshots(caller)),
+            Request::DropSnapshot { name } => self.drop_snapshot(&name),
         };
         result.unwrap_or_else(|f| Response::Error { kind: f.kind.into(), message: f.message })
     }
@@ -400,6 +412,132 @@ fn write_all(fd: &OwnedFd, content: &[u8]) -> std::io::Result<()> {
     }
     rustix::fs::ftruncate(fd, content.len() as u64)?;
     Ok(())
+}
+
+fn texts(lines: &[Vec<u8>]) -> Vec<String> {
+    lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect()
+}
+
+fn engine_target(to: RestoreTarget) -> Target {
+    match to {
+        RestoreTarget::Version(number) => Target::Version(number),
+        RestoreTarget::Time(secs) => Target::Time(UNIX_EPOCH + Duration::from_secs(secs)),
+        RestoreTarget::Snapshot(name) => Target::Snapshot(name),
+    }
+}
+
+impl Control {
+    fn diff(&self, caller: &Caller, path: &str, from: u64, to: Option<u64>) -> Result<Response, Failure> {
+        self.open(checked_path(path)?, caller, false)?;
+        let engine = self.engine();
+        let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
+        let hunks = file.diff(from, to).map_err(edit_failure)?;
+        let hunks = hunks
+            .into_iter()
+            .map(|h| DiffHunk {
+                old_start: h.old_start,
+                old: texts(&h.old),
+                new_start: h.new_start,
+                new: texts(&h.new),
+            })
+            .collect();
+        Ok(Response::Diff { hunks })
+    }
+
+    fn blame(&self, caller: &Caller, path: &str, version: Option<u64>) -> Result<Response, Failure> {
+        self.open(checked_path(path)?, caller, false)?;
+        let engine = self.engine();
+        let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
+        let lines = file
+            .blame(version)
+            .map_err(edit_failure)?
+            .into_iter()
+            .map(|l| BlameLine {
+                version: l.version,
+                writer: l.writer.as_ref().map(writer_info),
+                text: String::from_utf8_lossy(&l.text).into_owned(),
+            })
+            .collect();
+        Ok(Response::Blame { lines })
+    }
+
+    fn restore(&self, caller: &Caller, path: &str, to: RestoreTarget) -> Result<Response, Failure> {
+        let target = engine_target(to);
+        if !path.is_empty() {
+            checked_path(path)?;
+        }
+        let mut engine = self.engine();
+        let is_dir = path.is_empty() || engine.file(path).is_none();
+        if is_dir && matches!(target, Target::Version(_)) {
+            return Err(failure("bad_target", "a directory is restored to a snapshot or a time, not a version"));
+        }
+        let mut paths: Vec<String> =
+            if is_dir { engine.managed_under(path).map(str::to_owned).collect() } else { vec![path.to_owned()] };
+        paths.sort();
+        let writer = writer_of(caller, None);
+        let mut written = Vec::new();
+        let mut files = Vec::new();
+        for path in paths {
+            let fd = match self.open(&path, caller, true) {
+                Ok(fd) => fd,
+                Err(_) if is_dir => continue,
+                Err(err) => return Err(err),
+            };
+            let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
+            let applied = match engine.restore(&path, &on_disk, &target, Some(writer.clone())) {
+                Ok(applied) => applied,
+                Err(EditError::NoVersionAt) if is_dir => continue,
+                Err(err) => return Err(edit_failure(err)),
+            };
+            self.write_back(&fd, &applied)?;
+            files.push(Edited {
+                path: path.clone(),
+                version: applied.version,
+                created: applied.created,
+                conflicts: Vec::new(),
+                same_gap_inserts: 0,
+            });
+            if applied.created {
+                written.push(fd);
+            }
+        }
+        self.flush_if_over_limit(&mut engine);
+        drop(engine);
+        for fd in &written {
+            self.invalidate(fd);
+        }
+        Ok(Response::Restored { files })
+    }
+
+    fn snapshot(&self, name: &str) -> Result<Response, Failure> {
+        self.engine().take_snapshot(name).map_err(edit_failure)?;
+        self.flush().map_err(|e| failure("io", e))?;
+        Ok(Response::Done)
+    }
+
+    fn drop_snapshot(&self, name: &str) -> Result<Response, Failure> {
+        self.engine().drop_snapshot(name).map_err(edit_failure)?;
+        self.flush().map_err(|e| failure("io", e))?;
+        Ok(Response::Done)
+    }
+
+    fn list_snapshots(&self, caller: &Caller) -> Response {
+        let engine = self.engine();
+        let snapshots = engine
+            .snapshots()
+            .map(|(name, snapshot)| SnapshotInfo {
+                name: name.to_owned(),
+                unix_time: snapshot.time.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                pins: snapshot
+                    .pins
+                    .iter()
+                    .filter(|(path, _)| self.open(path, caller, false).is_ok())
+                    .map(|(path, version)| Pin { path: path.clone(), version: *version })
+                    .collect(),
+            })
+            .collect();
+        Response::Snapshots { snapshots }
+    }
 }
 
 impl SaveHook for Control {

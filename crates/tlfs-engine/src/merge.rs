@@ -15,6 +15,15 @@ pub struct Hunk {
     pub lines: Vec<Line>,
 }
 
+impl Line {
+    pub(crate) fn kept_id(&self) -> LineId {
+        match self {
+            Line::Kept(id) => *id,
+            Line::New(_) => panic!("a line from a stored version is always kept"),
+        }
+    }
+}
+
 impl Hunk {
     fn is_insert(&self) -> bool {
         self.start == self.end

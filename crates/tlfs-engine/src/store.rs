@@ -204,6 +204,7 @@ fn origin_code(origin: Origin) -> u8 {
         Origin::Edit => 1,
         Origin::External => 2,
         Origin::Resolution => 3,
+        Origin::Restore => 4,
     }
 }
 
@@ -213,6 +214,7 @@ fn origin_of(code: u8) -> Result<Origin, StoreError> {
         1 => Origin::Edit,
         2 => Origin::External,
         3 => Origin::Resolution,
+        4 => Origin::Restore,
         _ => return Err(corrupt("unknown version origin")),
     })
 }
@@ -417,6 +419,7 @@ pub struct EngineFlush {
     pub index: Vec<u8>,
     pub files: Vec<(u64, Flush)>,
     pub released: Vec<u64>,
+    pub snapshots: Vec<u8>,
 }
 
 impl Engine {
@@ -440,11 +443,13 @@ impl Engine {
                 files.push((*key, flush));
             }
         }
-        EngineFlush { index, files, released }
+        let snapshots = std::mem::take(&mut self.snapshot_log);
+        EngineFlush { index, files, released, snapshots }
     }
 
     pub fn load(
         index: &str,
+        snapshots: &str,
         mut read: impl FnMut(u64) -> Result<(Vec<u8>, Vec<u8>), StoreError>,
     ) -> Result<Engine, StoreError> {
         let mut engine = Engine::default();
@@ -469,6 +474,7 @@ impl Engine {
             engine.keys.push((key, path.to_owned()));
         }
         engine.keys_done = engine.keys.len();
+        engine.load_snapshots(snapshots)?;
         Ok(engine)
     }
 }
@@ -504,7 +510,7 @@ mod tests {
         }
 
         fn load(&self) -> Engine {
-            Engine::load(std::str::from_utf8(&self.index).unwrap(), |key| {
+            Engine::load(std::str::from_utf8(&self.index).unwrap(), "", |key| {
                 Ok((self.blocks[&key].clone(), self.logs[&key].clone()))
             })
             .unwrap()

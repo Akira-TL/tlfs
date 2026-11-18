@@ -35,6 +35,48 @@ pub enum Request {
     Conflicts { path: String },
     Resolve { path: String, id: u64, take: Take },
     Watch,
+    Diff { path: String, from: u64, to: Option<u64> },
+    Blame { path: String, version: Option<u64> },
+    Restore { path: String, to: RestoreTarget },
+    Snapshot { name: String },
+    Snapshots,
+    DropSnapshot { name: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreTarget {
+    Version(u64),
+    Time(u64),
+    Snapshot(String),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct DiffHunk {
+    pub old_start: usize,
+    pub old: Vec<String>,
+    pub new_start: usize,
+    pub new: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    pub version: u64,
+    pub writer: Option<WriterInfo>,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub path: String,
+    pub version: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub name: String,
+    pub unix_time: u64,
+    pub pins: Vec<Pin>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +142,11 @@ pub enum Response {
     Conflicts { conflicts: Vec<ConflictInfo> },
     Watching,
     Event { change: Change, conflict: ConflictInfo },
+    Diff { hunks: Vec<DiffHunk> },
+    Blame { lines: Vec<BlameLine> },
+    Restored { files: Vec<Edited> },
+    Snapshots { snapshots: Vec<SnapshotInfo> },
+    Done,
     Error { kind: String, message: String },
 }
 

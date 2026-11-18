@@ -2,7 +2,9 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tlfs_proto::{Change, ConflictInfo, FileEdit, Replace, Request, Response, Take, VersionEntry};
+use tlfs_proto::{
+    Change, ConflictInfo, DiffHunk, FileEdit, Replace, Request, Response, RestoreTarget, Take, VersionEntry,
+};
 
 const USAGE: &str = "usage:
   tlfs status <file>
@@ -11,7 +13,13 @@ const USAGE: &str = "usage:
   tlfs conflicts <file>
   tlfs watch <path inside the mount>
   tlfs resolve <file> <conflict-id> --take ours|theirs
-  tlfs edit <file> --at LINE [--delete COUNT] [--base N] [--agent NAME] [--line TEXT]... [--stdin]";
+  tlfs edit <file> --at LINE [--delete COUNT] [--base N] [--agent NAME] [--line TEXT]... [--stdin]
+  tlfs diff <file> <from-version> [<to-version>]
+  tlfs blame <file> [--version N]
+  tlfs restore <file or directory> --version N | --time UNIX-SECONDS | --snapshot NAME
+  tlfs snapshot <path inside the mount> <name>
+  tlfs snapshots <path inside the mount>
+  tlfs drop-snapshot <path inside the mount> <name>";
 
 struct Target {
     socket: PathBuf,
@@ -133,6 +141,12 @@ fn print_conflict(c: &ConflictInfo) {
     }
 }
 
+fn print_hunk(hunk: &DiffHunk) {
+    println!("@@ -{},{} +{},{} @@", hunk.old_start, hunk.old.len(), hunk.new_start, hunk.new.len());
+    hunk.old.iter().for_each(|line| println!("-{line}"));
+    hunk.new.iter().for_each(|line| println!("+{line}"));
+}
+
 fn print_event(change: Change, conflict: &ConflictInfo) {
     let word = match change {
         Change::Added => "new",
@@ -197,6 +211,40 @@ fn run(args: &[String]) -> Result<(), String> {
             };
             Request::Resolve { path: target.path, id, take }
         }
+        "diff" => {
+            let number = |v: &String| v.parse::<u64>().map_err(|_| format!("{v} is not a version"));
+            match rest {
+                [from] => Request::Diff { path: target.path, from: number(from)?, to: None },
+                [from, to] => Request::Diff { path: target.path, from: number(from)?, to: Some(number(to)?) },
+                _ => return Err("diff needs a from-version and optionally a to-version".to_owned()),
+            }
+        }
+        "blame" => {
+            let options = Options::parse(rest, &["--version"], &[])?;
+            Request::Blame { path: target.path, version: options.number("--version")? }
+        }
+        "restore" => {
+            let options = Options::parse(rest, &["--version", "--time", "--snapshot"], &[])?;
+            let to = match (options.number("--version")?, options.number("--time")?, options.one("--snapshot")) {
+                (Some(v), None, None) => RestoreTarget::Version(v),
+                (None, Some(t), None) => RestoreTarget::Time(t),
+                (None, None, Some(name)) => RestoreTarget::Snapshot(name.to_owned()),
+                _ => return Err("restore needs exactly one of --version, --time, --snapshot".to_owned()),
+            };
+            Request::Restore { path: target.path, to }
+        }
+        "snapshot" | "drop-snapshot" => {
+            let [name] = rest else { return Err(format!("{command} needs a name")) };
+            if command == "snapshot" {
+                Request::Snapshot { name: name.clone() }
+            } else {
+                Request::DropSnapshot { name: name.clone() }
+            }
+        }
+        "snapshots" => {
+            Options::parse(rest, &[], &[])?;
+            Request::Snapshots
+        }
         "edit" => {
             let options = Options::parse(rest, &["--at", "--delete", "--base", "--agent", "--line"], &["--stdin"])?;
             edit_request(target.path, &options)?
@@ -226,6 +274,28 @@ fn run(args: &[String]) -> Result<(), String> {
         Response::Conflicts { conflicts } => conflicts.iter().for_each(print_conflict),
         Response::Watching => {}
         Response::Event { change, conflict } => print_event(change, &conflict),
+        Response::Diff { hunks } => hunks.iter().for_each(print_hunk),
+        Response::Blame { lines } => {
+            for line in lines {
+                let who = line.writer.map(|w| w.agent.unwrap_or(w.program)).unwrap_or_default();
+                println!("{:>5} {:<16} | {}", line.version, who, line.text);
+            }
+        }
+        Response::Restored { files } => {
+            for file in files {
+                let note = if file.created { "" } else { " (already there)" };
+                println!("{}: version {}{note}", file.path, file.version);
+            }
+        }
+        Response::Snapshots { snapshots } => {
+            for snapshot in snapshots {
+                println!("{}  {}  {} file(s)", snapshot.name, snapshot.unix_time, snapshot.pins.len());
+                for pin in snapshot.pins {
+                    println!("    {} @ {}", pin.path, pin.version);
+                }
+            }
+        }
+        Response::Done => println!("done"),
         Response::Error { kind, message } => return Err(format!("{kind}: {message}")),
     }
     Ok(())
