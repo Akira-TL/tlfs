@@ -31,3 +31,24 @@ scripts/xfstests.sh generic/001 generic/002
 ## 补丁
 
 `tests/xfstests/tlfs.patch` 只给 `common/rc` 的 `_try_scratch_mkfs_sized` 加 tlfs 分支（用 `mkfs.tlfs -s 字节数` 按指定大小格式化）。其余调用走 xfstests 对未知文件系统的通用路径：格式化 `mkfs -t tlfs -- 选项 设备`，检查 `fsck -t tlfs 选项 设备`，所以 `mkfs.tlfs` 与 `fsck.tlfs` 接受并忽略常见选项。
+
+排查卡死时设置 `TLFS_WATCH=秒数`：测试机按这个间隔把阻塞任务、各处理器调用栈和进程列表打到控制台（`tlfsxfs-watch:` 开头）。默认关闭，因为它会往内核日志写调用栈。
+
+测试机环境的两点约定：启动脚本补上 `/dev/fd` 等链接（xfstests 用 bash 的进程替换）；运行 udevd 供 `udevadm wait` 判断设备就绪，同时在 `PATH` 最前放一个给 `dmsetup` 加 `--noudevsync` 的包装，因为这个环境里 udev 规则调用 `dmsetup udevcomplete` 会失败，不加的话 `dmsetup create` 会一直等。
+
+## quick 组现状（2026-11-19）
+
+650 个用例：适用的 138 个全部通过，512 个跳过，用时约 27 分钟。每个用例后 `fsck.tlfs` 干净，内核日志无警告。
+
+跳过的原因与归属：
+
+| 原因 | 用例数 | 归属 |
+| --- | --- | --- |
+| 不支持共享区段复制（reflink）、去重 | 158 | 写时复制共享，随系统工作树一类能力实现 |
+| 需要 dm-flakey 模拟掉电 | 57 | 测试内核未开该目标；这些用例主要验证 `fsync` 的崩溃一致性，归里程碑 2 |
+| 预分配、打洞、置零、折叠、插入（`fallocate` 一族） | 72 | 未实现 |
+| 加密、配额、扩展属性、ACL、fsverity | 90 | 里程碑 5 |
+| 强制下线（shutdown）、冻结 | 20 | 未实现 |
+| 交换文件、区段报告（fiemap）、`O_TMPFILE`、NFS 导出、文件属性标志（chattr）、改标签、碎片整理 | 约 40 | 未实现 |
+| DAX、透明大页、overlay、`scsi_debug`、`dm-snapshot`、原子写、`fio` 的 libaio 引擎等 | 少量 | 测试环境或内核配置 |
+| 临时设备小于 16M 的按大小格式化 | 2 | `mkfs.tlfs` 的最小卷大小 |
