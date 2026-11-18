@@ -152,23 +152,36 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	return err ? err : write_block(fd, TLFS_SB_FIRST, zero);
 }
 
+static int parse_args(int argc, char **argv, const char **label, const char **path, u64 *size)
+{
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+
+		if (!strcmp(a, "-L") && i + 1 < argc)
+			*label = argv[++i];
+		else if (!strcmp(a, "-s") && i + 1 < argc)
+			*size = strtoull(argv[++i], NULL, 0);
+		else if (!strcmp(a, "-b") && i + 1 < argc && strtoul(argv[++i], NULL, 0) != TLFS_BLOCK_SIZE)
+			return -1;
+		else if (a[0] == '-')
+			continue;
+		else if (!*path)
+			*path = a;
+		else
+			return -1;
+	}
+	return *path ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
 	const char *label = NULL, *path = NULL;
+	u64 bytes, size = 0;
 	struct layout l;
-	u64 bytes;
 	int fd, err;
 
-	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "-L") && i + 1 < argc)
-			label = argv[++i];
-		else if (!path)
-			path = argv[i];
-		else
-			path = NULL, i = argc;
-	}
-	if (!path) {
-		fprintf(stderr, "usage: mkfs.tlfs [-L label] <device>\n");
+	if (parse_args(argc, argv, &label, &path, &size)) {
+		fprintf(stderr, "usage: mkfs.tlfs [-f] [-q] [-b 4096] [-s bytes] [-L label] <device>\n");
 		return 2;
 	}
 	fd = open(path, O_RDWR);
@@ -181,6 +194,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "mkfs.tlfs: %s: %s\n", path, strerror(-err));
 		return 1;
 	}
+	if (size && size > bytes) {
+		fprintf(stderr, "mkfs.tlfs: %s is smaller than %llu bytes\n", path, (unsigned long long)size);
+		return 1;
+	}
+	if (size)
+		bytes = size;
 	plan(&l, bytes);
 	if (l.total < MIN_BLOCKS || l.data_start + 2 > l.total) {
 		fprintf(stderr, "mkfs.tlfs: %s is too small\n", path);

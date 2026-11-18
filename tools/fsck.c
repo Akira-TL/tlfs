@@ -560,14 +560,22 @@ static void compare_refcounts(struct checker *c)
 int main(int argc, char **argv)
 {
 	struct checker c = { 0 };
+	const char *path = NULL;
+	int devices = 0;
 
-	if (argc != 2) {
-		fprintf(stderr, "usage: fsck.tlfs <device>\n");
+	for (int i = 1; i < argc; i++) {
+		if (argv[i][0] != '-') {
+			path = argv[i];
+			devices++;
+		}
+	}
+	if (devices != 1) {
+		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] <device>\n");
 		return 2;
 	}
-	c.fd = open(argv[1], O_RDONLY);
+	c.fd = open(path, O_RDONLY);
 	if (c.fd < 0) {
-		perror(argv[1]);
+		perror(path);
 		return 2;
 	}
 	if (pick_super(&c)) {
@@ -587,6 +595,6 @@ int main(int argc, char **argv)
 	load_refcounts(&c);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
 	compare_refcounts(&c);
-	printf("%s: %u problem(s), generation %llu\n", argv[1], c.problems, (unsigned long long)c.generation);
+	printf("%s: %u problem(s), generation %llu\n", path, c.problems, (unsigned long long)c.generation);
 	return c.problems ? 1 : 0;
 }
