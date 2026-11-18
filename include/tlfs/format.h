@@ -1,0 +1,152 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _TLFS_FORMAT_H
+#define _TLFS_FORMAT_H
+
+#include <linux/types.h>
+
+#define TLFS_SUPER_MAGIC	0x53464c54
+#define TLFS_NODE_MAGIC		0x444e4c54
+#define TLFS_RC_MAGIC		0x43524c54
+#define TLFS_VERSION		1
+
+#define TLFS_BLOCK_SHIFT	12
+#define TLFS_BLOCK_SIZE		(1U << TLFS_BLOCK_SHIFT)
+#define TLFS_SB_FIRST		1
+#define TLFS_SB_SLOTS		2
+#define TLFS_RC_START		(TLFS_SB_FIRST + TLFS_SB_SLOTS)
+#define TLFS_RC_HEADER		32
+#define TLFS_RC_PER_PAGE	((TLFS_BLOCK_SIZE - TLFS_RC_HEADER) / 4)
+
+#define TLFS_ROOT_INO		256
+#define TLFS_FIRST_INO		257
+#define TLFS_MAIN_BRANCH	1
+#define TLFS_ROOT_TREE		0
+#define TLFS_MAX_LEVEL		8
+#define TLFS_NAME_LEN		255
+#define TLFS_BRANCH_NAME_LEN	63
+
+#define TLFS_INODE_KEY		1
+#define TLFS_DIRENT_KEY		2
+#define TLFS_DIRINDEX_KEY	3
+#define TLFS_EXTENT_KEY		4
+#define TLFS_INLINE_KEY		5
+#define TLFS_XATTR_KEY		6
+#define TLFS_ORPHAN_KEY		7
+#define TLFS_BRANCH_KEY		32
+
+struct tlfs_disk_key {
+	__le64 objectid;
+	__u8 type;
+	__le64 offset;
+} __attribute__((__packed__));
+
+struct tlfs_timespec {
+	__le64 sec;
+	__le32 nsec;
+	__le32 reserved;
+};
+
+struct tlfs_super {
+	__le32 csum;
+	__le32 magic;
+	__le32 version;
+	__le32 block_size;
+	__le64 generation;
+	__le64 total_blocks;
+	__le64 rc_pages;
+	__le64 root_tree;
+	__u8 root_level;
+	__u8 reserved0[7];
+	__le64 next_ino;
+	__le64 next_branch;
+	__le64 free_blocks;
+	__le64 features;
+	__u8 uuid[16];
+	char label[64];
+	__le64 reserved[32];
+};
+
+struct tlfs_rc_page {
+	__le32 csum;
+	__le32 magic;
+	__le64 generation;
+	__le64 index;
+	__le64 reserved;
+	__le32 count[TLFS_RC_PER_PAGE];
+};
+
+struct tlfs_node_header {
+	__le32 csum;
+	__le32 magic;
+	__le64 bytenr;
+	__le64 generation;
+	__le64 owner;
+	__le16 nritems;
+	__u8 level;
+	__u8 reserved[5];
+};
+
+struct tlfs_item {
+	struct tlfs_disk_key key;
+	__le16 offset;
+	__le16 size;
+} __attribute__((__packed__));
+
+struct tlfs_key_ptr {
+	struct tlfs_disk_key key;
+	__le64 blockptr;
+	__le64 generation;
+} __attribute__((__packed__));
+
+struct tlfs_inode_item {
+	__le64 size;
+	__le64 blocks;
+	__le64 generation;
+	__le64 flags;
+	__le64 parent;
+	__le64 dir_seq;
+	__le32 mode;
+	__le32 uid;
+	__le32 gid;
+	__le32 nlink;
+	__le32 rdev;
+	__le32 reserved0;
+	struct tlfs_timespec atime;
+	struct tlfs_timespec mtime;
+	struct tlfs_timespec ctime;
+	struct tlfs_timespec btime;
+	__le64 reserved[8];
+};
+
+struct tlfs_dirent {
+	__le64 ino;
+	__le64 index;
+	__le16 name_len;
+	__u8 type;
+	__u8 reserved[5];
+};
+
+struct tlfs_extent {
+	__le64 bytenr;
+	__le64 blocks;
+	__le64 flags;
+};
+
+struct tlfs_branch_item {
+	__le64 root;
+	__u8 level;
+	__u8 reserved0[7];
+	__le64 parent;
+	__le64 flags;
+	__le64 generation;
+	struct tlfs_timespec ctime;
+	__le64 reserved[4];
+	__u8 name_len;
+	char name[TLFS_BRANCH_NAME_LEN];
+};
+
+#define TLFS_NODE_HEADER	sizeof(struct tlfs_node_header)
+#define TLFS_LEAF_SPACE		(TLFS_BLOCK_SIZE - TLFS_NODE_HEADER)
+#define TLFS_PTRS_PER_NODE	(TLFS_LEAF_SPACE / sizeof(struct tlfs_key_ptr))
+
+#endif

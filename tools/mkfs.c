@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "disk.h"
+
+#define MIN_BLOCKS 64
+
+struct layout {
+	u64 total;
+	u64 rc_pages;
+	u64 data_start;
+	u64 root_tree;
+	u64 main_tree;
+};
+
+static int device_size(int fd, u64 *bytes)
+{
+	struct stat st;
+
+	if (fstat(fd, &st))
+		return -errno;
+	if (S_ISBLK(st.st_mode))
+		return ioctl(fd, BLKGETSIZE64, bytes) ? -errno : 0;
+	*bytes = (u64)st.st_size;
+	return 0;
+}
+
+static void plan(struct layout *l, u64 bytes)
+{
+	l->total = bytes / TLFS_BLOCK_SIZE;
+	l->rc_pages = (l->total + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE;
+	l->data_start = TLFS_RC_START + 2 * l->rc_pages;
+	l->root_tree = l->data_start;
+	l->main_tree = l->data_start + 1;
+}
+
+static void now(struct tlfs_timespec *ts)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_REALTIME, &t);
+	ts->sec = cpu_to_le64((u64)t.tv_sec);
+	ts->nsec = cpu_to_le32((u32)t.tv_nsec);
+}
+
+static int write_refcounts(int fd, const struct layout *l)
+{
+	static u8 zero[TLFS_BLOCK_SIZE];
+
+	for (u64 p = 0; p < l->rc_pages; p++) {
+		struct tlfs_rc_page page;
+		int err;
+
+		memset(&page, 0, sizeof(page));
+		page.magic = cpu_to_le32(TLFS_RC_MAGIC);
+		page.generation = cpu_to_le64(1);
+		page.index = cpu_to_le64(p);
+		for (u32 i = 0; i < TLFS_RC_PER_PAGE; i++) {
+			u64 bnr = p * TLFS_RC_PER_PAGE + i;
+
+			if (bnr < l->data_start || bnr == l->root_tree || bnr == l->main_tree)
+				page.count[i] = cpu_to_le32(1);
+		}
+		tlfs_block_seal(&page);
+		err = write_block(fd, TLFS_RC_START + 2 * p + 1, &page);
+		if (!err)
+			err = write_block(fd, TLFS_RC_START + 2 * p, zero);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+static int write_trees(int fd, const struct layout *l)
+{
+	struct leaf_builder b;
+	struct tlfs_branch_item branch;
+	struct tlfs_inode_item root;
+	struct tlfs_key key;
+	int err;
+
+	memset(&branch, 0, sizeof(branch));
+	branch.root = cpu_to_le64(l->main_tree);
+	branch.generation = cpu_to_le64(1);
+	now(&branch.ctime);
+	branch.name_len = 4;
+	memcpy(branch.name, "main", 4);
+	leaf_init(&b, l->root_tree, 1, TLFS_ROOT_TREE);
+	key = (struct tlfs_key){ TLFS_MAIN_BRANCH, TLFS_BRANCH_KEY, 0 };
+	err = leaf_add(&b, &key, &branch, sizeof(branch));
+	if (err)
+		return err;
+	leaf_finish(&b);
+	err = write_block(fd, l->root_tree, b.block);
+	if (err)
+		return err;
+
+	memset(&root, 0, sizeof(root));
+	root.generation = cpu_to_le64(1);
+	root.parent = cpu_to_le64(TLFS_ROOT_INO);
+	root.dir_seq = cpu_to_le64(2);
+	root.mode = cpu_to_le32(S_IFDIR | 0755);
+	root.nlink = cpu_to_le32(2);
+	now(&root.atime);
+	root.mtime = root.ctime = root.btime = root.atime;
+	leaf_init(&b, l->main_tree, 1, TLFS_MAIN_BRANCH);
+	key = (struct tlfs_key){ TLFS_ROOT_INO, TLFS_INODE_KEY, 0 };
+	err = leaf_add(&b, &key, &root, sizeof(root));
+	if (err)
+		return err;
+	leaf_finish(&b);
+	return write_block(fd, l->main_tree, b.block);
+}
+
+static int write_super(int fd, const struct layout *l, const char *label)
+{
+	static u8 zero[TLFS_BLOCK_SIZE];
+	u8 block[TLFS_BLOCK_SIZE];
+	struct tlfs_super *sb = (struct tlfs_super *)block;
+	int urandom, err;
+
+	memset(block, 0, sizeof(block));
+	sb->magic = cpu_to_le32(TLFS_SUPER_MAGIC);
+	sb->version = cpu_to_le32(TLFS_VERSION);
+	sb->block_size = cpu_to_le32(TLFS_BLOCK_SIZE);
+	sb->generation = cpu_to_le64(1);
+	sb->total_blocks = cpu_to_le64(l->total);
+	sb->rc_pages = cpu_to_le64(l->rc_pages);
+	sb->root_tree = cpu_to_le64(l->root_tree);
+	sb->root_level = 0;
+	sb->next_ino = cpu_to_le64(TLFS_FIRST_INO);
+	sb->next_branch = cpu_to_le64(TLFS_MAIN_BRANCH + 1);
+	sb->free_blocks = cpu_to_le64(l->total - l->data_start - 2);
+	urandom = open("/dev/urandom", O_RDONLY);
+	if (urandom >= 0) {
+		if (read(urandom, sb->uuid, sizeof(sb->uuid)) != sizeof(sb->uuid))
+			memset(sb->uuid, 0, sizeof(sb->uuid));
+		close(urandom);
+	}
+	if (label)
+		strncpy(sb->label, label, sizeof(sb->label) - 1);
+	tlfs_block_seal(block);
+	err = write_block(fd, TLFS_SB_FIRST + 1, block);
+	return err ? err : write_block(fd, TLFS_SB_FIRST, zero);
+}
+
+int main(int argc, char **argv)
+{
+	const char *label = NULL, *path = NULL;
+	struct layout l;
+	u64 bytes;
+	int fd, err;
+
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "-L") && i + 1 < argc)
+			label = argv[++i];
+		else if (!path)
+			path = argv[i];
+		else
+			path = NULL, i = argc;
+	}
+	if (!path) {
+		fprintf(stderr, "usage: mkfs.tlfs [-L label] <device>\n");
+		return 2;
+	}
+	fd = open(path, O_RDWR);
+	if (fd < 0) {
+		perror(path);
+		return 1;
+	}
+	err = device_size(fd, &bytes);
+	if (err) {
+		fprintf(stderr, "mkfs.tlfs: %s: %s\n", path, strerror(-err));
+		return 1;
+	}
+	plan(&l, bytes);
+	if (l.total < MIN_BLOCKS || l.data_start + 2 > l.total) {
+		fprintf(stderr, "mkfs.tlfs: %s is too small\n", path);
+		return 1;
+	}
+	err = write_refcounts(fd, &l);
+	if (!err)
+		err = write_trees(fd, &l);
+	if (!err && fsync(fd))
+		err = -errno;
+	if (!err)
+		err = write_super(fd, &l, label);
+	if (!err && fsync(fd))
+		err = -errno;
+	if (err) {
+		fprintf(stderr, "mkfs.tlfs: %s: %s\n", path, strerror(-err));
+		return 1;
+	}
+	printf("blocks %llu\nrefcount pages %llu\nroot tree %llu\nmain branch tree %llu\n",
+	       (unsigned long long)l.total, (unsigned long long)l.rc_pages,
+	       (unsigned long long)l.root_tree, (unsigned long long)l.main_tree);
+	close(fd);
+	return 0;
+}
