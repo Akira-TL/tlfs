@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "disk.h"
@@ -174,6 +175,282 @@ out:
 	free(block);
 }
 
+struct ns_inode {
+	u64 ino;
+	u32 mode;
+	u32 nlink;
+	u64 parent;
+	u64 size;
+	u64 dir_seq;
+	u32 refs;
+	u32 subdirs;
+	u64 names;
+	u64 max_index;
+	u64 inline_bytes;
+};
+
+struct ns_entry {
+	u64 dir;
+	u64 ino;
+	u64 index;
+	u8 type;
+	u16 len;
+	char name[TLFS_NAME_LEN];
+};
+
+struct ns {
+	struct checker *c;
+	struct ns_inode *inodes;
+	size_t ninodes, cap_inodes;
+	struct ns_entry *by_hash, *by_index;
+	size_t nhash, cap_hash, nindex, cap_index;
+};
+
+static void report_ino(struct checker *c, u64 ino, const char *what)
+{
+	printf("inode %llu: %s\n", (unsigned long long)ino, what);
+	c->problems++;
+}
+
+static void *grow(void *array, size_t *cap, size_t n, size_t each)
+{
+	if (n < *cap)
+		return array;
+	*cap = *cap ? *cap * 2 : 64;
+	array = realloc(array, *cap * each);
+	if (!array) {
+		printf("out of memory\n");
+		exit(2);
+	}
+	return array;
+}
+
+static struct ns_inode *find_inode(struct ns *ns, u64 ino)
+{
+	size_t lo = 0, hi = ns->ninodes;
+
+	while (lo < hi) {
+		size_t mid = (lo + hi) / 2;
+
+		if (ns->inodes[mid].ino == ino)
+			return &ns->inodes[mid];
+		if (ns->inodes[mid].ino < ino)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
+{
+	const struct tlfs_inode_item *it = (const struct tlfs_inode_item *)data;
+	struct ns_inode *n;
+
+	if (size != sizeof(*it)) {
+		report_ino(ns->c, ino, "inode item has the wrong size");
+		return;
+	}
+	ns->inodes = grow(ns->inodes, &ns->cap_inodes, ns->ninodes, sizeof(*n));
+	n = &ns->inodes[ns->ninodes++];
+	memset(n, 0, sizeof(*n));
+	n->ino = ino;
+	n->mode = le32_to_cpu(it->mode);
+	n->nlink = le32_to_cpu(it->nlink);
+	n->parent = le64_to_cpu(it->parent);
+	n->size = le64_to_cpu(it->size);
+	n->dir_seq = le64_to_cpu(it->dir_seq);
+}
+
+static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,
+				  const struct tlfs_dirent *de, const char *name)
+{
+	struct ns_entry *e;
+
+	*array = grow(*array, cap, *n, sizeof(**array));
+	e = &(*array)[(*n)++];
+	e->dir = dir;
+	e->ino = le64_to_cpu(de->ino);
+	e->index = le64_to_cpu(de->index);
+	e->type = de->type;
+	e->len = le16_to_cpu(de->name_len);
+	memcpy(e->name, name, e->len);
+	return e;
+}
+
+static void add_hash_item(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_dirent *de;
+	const char *name;
+	u16 pos = 0;
+	int ret;
+
+	while ((ret = tlfs_dirent_next(data, size, &pos, &de, &name)) == 1) {
+		if (tlfs_name_hash(name, le16_to_cpu(de->name_len)) != key->offset)
+			report_ino(ns->c, key->objectid, "directory entry stored under the wrong name hash");
+		add_entry(&ns->by_hash, &ns->nhash, &ns->cap_hash, key->objectid, de, name);
+	}
+	if (ret < 0 || !size)
+		report_ino(ns->c, key->objectid, "damaged directory entry item");
+}
+
+static void add_index_item(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_dirent *de;
+	const char *name;
+	u16 pos = 0;
+
+	if (tlfs_dirent_next(data, size, &pos, &de, &name) != 1 || pos != size) {
+		report_ino(ns->c, key->objectid, "damaged directory index item");
+		return;
+	}
+	if (le64_to_cpu(de->index) != key->offset)
+		report_ino(ns->c, key->objectid, "directory index item disagrees with its key");
+	add_entry(&ns->by_index, &ns->nindex, &ns->cap_index, key->objectid, de, name);
+}
+
+static void collect(struct ns *ns, u64 root, unsigned int level)
+{
+	struct tlfs_key after = { 0, 0, 0 }, key;
+	static u8 data[TLFS_BLOCK_SIZE];
+	u64 last_ino = 0;
+	u16 size;
+	int err;
+
+	while (!(err = tlfs_tree_next(&file_block_ops, &ns->c->fd, root, level, &after, &key, data,
+				      sizeof(data), &size))) {
+		after = key;
+		if (key.type == TLFS_INODE_KEY) {
+			add_inode(ns, key.objectid, data, size);
+			last_ino = key.objectid;
+		} else if (key.objectid != last_ino && key.objectid >= TLFS_ROOT_INO) {
+			report_ino(ns->c, key.objectid, "item without an inode");
+		}
+		if (key.type == TLFS_DIRENT_KEY)
+			add_hash_item(ns, &key, data, size);
+		else if (key.type == TLFS_DIRINDEX_KEY)
+			add_index_item(ns, &key, data, size);
+		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			ns->inodes[ns->ninodes - 1].inline_bytes += size;
+	}
+	if (err != -ENOENT)
+		report(ns->c, root, "cannot iterate the branch tree");
+}
+
+static int by_dir_index(const void *a, const void *b)
+{
+	const struct ns_entry *x = a, *y = b;
+
+	if (x->dir != y->dir)
+		return x->dir < y->dir ? -1 : 1;
+	return x->index < y->index ? -1 : x->index > y->index;
+}
+
+static bool same_entry(const struct ns_entry *a, const struct ns_entry *b)
+{
+	return a->dir == b->dir && a->index == b->index && a->ino == b->ino && a->type == b->type &&
+	       a->len == b->len && !memcmp(a->name, b->name, a->len);
+}
+
+static void match_entries(struct ns *ns)
+{
+	size_t i = 0, j = 0;
+
+	qsort(ns->by_hash, ns->nhash, sizeof(*ns->by_hash), by_dir_index);
+	qsort(ns->by_index, ns->nindex, sizeof(*ns->by_index), by_dir_index);
+	while (i < ns->nhash || j < ns->nindex) {
+		int cmp = i == ns->nhash ? 1 : j == ns->nindex ? -1 : by_dir_index(&ns->by_hash[i], &ns->by_index[j]);
+
+		if (cmp < 0) {
+			report_ino(ns->c, ns->by_hash[i++].dir, "directory entry without an index item");
+		} else if (cmp > 0) {
+			report_ino(ns->c, ns->by_index[j++].dir, "directory index item without an entry");
+		} else {
+			if (!same_entry(&ns->by_hash[i], &ns->by_index[j]))
+				report_ino(ns->c, ns->by_hash[i].dir, "directory entry and index item disagree");
+			i++;
+			j++;
+		}
+	}
+}
+
+static void count_references(struct ns *ns)
+{
+	for (size_t i = 0; i < ns->nhash; i++) {
+		const struct ns_entry *e = &ns->by_hash[i];
+		struct ns_inode *dir = find_inode(ns, e->dir), *target = find_inode(ns, e->ino);
+
+		if (!dir || (dir->mode & S_IFMT) != S_IFDIR) {
+			report_ino(ns->c, e->dir, "directory entries in something that is not a directory");
+			continue;
+		}
+		dir->names += e->len;
+		if (e->index > dir->max_index)
+			dir->max_index = e->index;
+		if (!target) {
+			report_ino(ns->c, e->dir, "directory entry points to a missing inode");
+			continue;
+		}
+		if (e->type != ((target->mode & S_IFMT) >> 12))
+			report_ino(ns->c, e->ino, "directory entry type disagrees with the inode");
+		target->refs++;
+		if ((target->mode & S_IFMT) == S_IFDIR) {
+			dir->subdirs++;
+			if (target->parent != e->dir)
+				report_ino(ns->c, e->ino, "parent does not match the directory holding it");
+		}
+	}
+}
+
+static void check_inodes(struct ns *ns)
+{
+	char what[96];
+
+	for (size_t i = 0; i < ns->ninodes; i++) {
+		const struct ns_inode *n = &ns->inodes[i];
+		bool root = n->ino == TLFS_ROOT_INO;
+
+		if ((n->mode & S_IFMT) == S_IFDIR) {
+			if (n->nlink != 2 + n->subdirs) {
+				snprintf(what, sizeof(what), "link count %u, expected %u", n->nlink, 2 + n->subdirs);
+				report_ino(ns->c, n->ino, what);
+			}
+			if (n->refs != (root ? 0 : 1))
+				report_ino(ns->c, n->ino, "directory is not referenced exactly once");
+			if (root && n->parent != n->ino)
+				report_ino(ns->c, n->ino, "root directory parent is not itself");
+			if (n->size != n->names)
+				report_ino(ns->c, n->ino, "directory size disagrees with its entries");
+			if (n->dir_seq <= n->max_index || n->dir_seq < 2)
+				report_ino(ns->c, n->ino, "directory sequence number would reuse an index");
+			continue;
+		}
+		if (!n->refs) {
+			report_ino(ns->c, n->ino, "isolated inode");
+		} else if (n->nlink != n->refs) {
+			snprintf(what, sizeof(what), "link count %u, referenced %u times", n->nlink, n->refs);
+			report_ino(ns->c, n->ino, what);
+		}
+		if ((n->mode & S_IFMT) == S_IFLNK && n->inline_bytes != n->size)
+			report_ino(ns->c, n->ino, "symbolic link target length disagrees with its size");
+	}
+}
+
+static void check_namespace(struct checker *c, u64 root, unsigned int level)
+{
+	struct ns ns = { .c = c };
+
+	collect(&ns, root, level);
+	if (!find_inode(&ns, TLFS_ROOT_INO))
+		report_ino(c, TLFS_ROOT_INO, "root directory missing");
+	match_entries(&ns);
+	count_references(&ns);
+	check_inodes(&ns);
+	free(ns.inodes);
+	free(ns.by_hash);
+	free(ns.by_index);
+}
+
 static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 {
 	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
@@ -190,6 +467,7 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 			continue;
 		}
 		walk(c, le64_to_cpu(branch->root), branch->level, NULL, NULL, NULL);
+		check_namespace(c, le64_to_cpu(branch->root), branch->level);
 	}
 }
 

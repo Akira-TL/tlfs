@@ -78,7 +78,7 @@ static void make_base(void)
 		die("open base image");
 	memset(data, 0x5a, sizeof(data));
 	for (u64 i = 0; i < 400; i++) {
-		struct tlfs_key key = { TLFS_FIRST_INO + i, TLFS_INODE_KEY, 0 };
+		struct tlfs_key key = { TLFS_ROOT_INO, TLFS_XATTR_KEY, i };
 
 		if (tlfs_tree_put(&image_tx_ops, &img, img.generation, &img.main, &key, data, sizeof(data), false))
 			die("fill main tree");
@@ -191,6 +191,53 @@ static void test_dangling(void)
 	      "dangling pointer not found:\n%s", out);
 }
 
+static void edit_main(const char *path, int (*change)(struct image *img))
+{
+	struct image img;
+
+	if (image_open(&img, path))
+		die("open image");
+	if (change(&img) || image_commit(&img))
+		die("edit main tree");
+	image_close(&img);
+}
+
+static int bump_root_nlink(struct image *img)
+{
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+	u16 size;
+	int err = tlfs_tree_lookup(&image_block_ops, img, img->main.bnr, img->main.level, &key, &item, sizeof(item),
+				   &size);
+
+	if (err)
+		return err;
+	item.nlink = cpu_to_le32(3);
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &item, sizeof(item), true);
+}
+
+static int add_dangling_entry(struct image *img)
+{
+	u8 de[sizeof(struct tlfs_dirent) + 1];
+	struct tlfs_key hash = { TLFS_ROOT_INO, TLFS_DIRENT_KEY, tlfs_name_hash("x", 1) };
+	struct tlfs_key index = { TLFS_ROOT_INO, TLFS_DIRINDEX_KEY, 2 };
+	int err;
+
+	tlfs_dirent_fill(de, 999, 2, 8, "x", 1);
+	err = tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &hash, de, sizeof(de), false);
+	return err ? err : tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &index, de, sizeof(de), false);
+}
+
+static void test_namespace(const char *name, int (*change)(struct image *img), const char *want)
+{
+	char path[600], out[4096];
+
+	snprintf(path, sizeof(path), "%s/%s.img", dir, name);
+	copy_base(path);
+	edit_main(path, change);
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 4) {
@@ -206,6 +253,8 @@ int main(int argc, char **argv)
 	test_refcount(true);
 	test_key_order();
 	test_dangling();
+	test_namespace("nlink", bump_root_nlink, "inode 256: link count 3, expected 2");
+	test_namespace("entry", add_dangling_entry, "inode 256: directory entry points to a missing inode");
 	if (failures)
 		return 1;
 	printf("test-fsck: all passed\n");

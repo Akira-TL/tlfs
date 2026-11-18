@@ -66,4 +66,10 @@ int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 		     struct tlfs_root *root, const struct tlfs_key *key);
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root);
 
+u64 tlfs_name_hash(const char *name, u16 len);
+u16 tlfs_dirent_size(u16 name_len);
+int tlfs_dirent_next(const void *item, u16 size, u16 *pos, const struct tlfs_dirent **de, const char **name);
+int tlfs_dirent_find(const void *item, u16 size, const char *name, u16 len, u16 *at);
+void tlfs_dirent_fill(void *out, u64 ino, u64 index, u8 type, const char *name, u16 len);
+
 #endif

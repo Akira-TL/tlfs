@@ -2,7 +2,7 @@ CC ?= gcc
 OUT ?= ../logs/build/tools
 CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include
 LDFLAGS += -static
-CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c
+CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c
 COMMON := disk.c crc32c.c $(CORE)
 
 all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck
