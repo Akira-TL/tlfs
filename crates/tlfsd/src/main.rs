@@ -3,9 +3,11 @@ mod control;
 mod fs;
 mod handles;
 mod nodes;
+mod persist;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use fuser::{Config, MountOption};
 
@@ -14,23 +16,49 @@ struct Args {
     mountpoint: PathBuf,
     passthrough: bool,
     allow_other: bool,
+    writeback: Duration,
+    memory_limit: usize,
+}
+
+const USAGE: &str = concat!(
+    "usage: tlfsd <backing-dir> <mountpoint> [--passthrough] [--allow-other]",
+    " [--writeback SECONDS] [--memory-limit BYTES]"
+);
+
+fn default_memory_limit() -> usize {
+    let total_kib = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|info| {
+            info.lines().find_map(|l| l.strip_prefix("MemTotal:").map(|v| v.trim().trim_end_matches(" kB").to_owned()))
+        })
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    (total_kib * 1024 / 20).clamp(16 << 20, 1 << 30)
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut positional = Vec::new();
     let mut passthrough = false;
     let mut allow_other = false;
-    for arg in std::env::args_os().skip(1) {
+    let mut writeback = Duration::from_secs(5);
+    let mut memory_limit = default_memory_limit();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| -> Result<u64, String> {
+            let raw = args.next().ok_or_else(|| format!("{name} needs a value"))?;
+            raw.to_str().and_then(|v| v.parse().ok()).ok_or_else(|| format!("{name} wants a number"))
+        };
         match arg.to_str() {
             Some("--passthrough") => passthrough = true,
             Some("--allow-other") => allow_other = true,
+            Some("--writeback") => writeback = Duration::from_secs(value("--writeback")?.max(1)),
+            Some("--memory-limit") => memory_limit = value("--memory-limit")? as usize,
             Some(flag) if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => positional.push(PathBuf::from(arg)),
         }
     }
-    let [backing, mountpoint]: [PathBuf; 2] =
-        positional.try_into().map_err(|_| "usage: tlfsd <backing-dir> <mountpoint> [--passthrough] [--allow-other]")?;
-    Ok(Args { backing, mountpoint, passthrough, allow_other })
+    let [backing, mountpoint]: [PathBuf; 2] = positional.try_into().map_err(|_| USAGE)?;
+    Ok(Args { backing, mountpoint, passthrough, allow_other, writeback, memory_limit })
 }
 
 fn main() -> ExitCode {
@@ -76,6 +104,15 @@ fn main() -> ExitCode {
         if args.passthrough { "on" } else { "off" }
     );
     let nodes = filesystem.shared_nodes();
+    let sync_hook = filesystem.sync_hook();
+    let store = match persist::Store::new(backing.join(tlfs_proto::CONTROL_DIR).join("store")) {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("tlfsd: cannot open the version store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let persistence = control::Persistence { store, writeback: args.writeback, memory_limit: args.memory_limit };
     let session = match fuser::spawn_mount(filesystem, &args.mountpoint, &config) {
         Ok(session) => session,
         Err(err) => {
@@ -83,12 +120,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = control::Control::start(&socket, nodes, session.notifier()) {
-        eprintln!("tlfsd: cannot listen on {}: {err}", socket.display());
-        let _ = session.umount_and_join();
-        return ExitCode::FAILURE;
+    let control = match control::Control::start(&socket, nodes, session.notifier(), persistence) {
+        Ok(control) => control,
+        Err(err) => {
+            eprintln!("tlfsd: cannot start the control socket at {}: {err}", socket.display());
+            let _ = session.umount_and_join();
+            return ExitCode::FAILURE;
+        }
+    };
+    let flushing = std::sync::Arc::clone(&control);
+    let _ = sync_hook.set(Box::new(move || flushing.flush()));
+    let ended = session.join();
+    if let Err(err) = control.flush() {
+        eprintln!("tlfsd: writing the version store at exit failed: {err}");
     }
-    match session.join() {
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("tlfsd: session ended: {err}");

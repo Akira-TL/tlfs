@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::merge::{Hunk, Line, changes, merge};
+use crate::store::Sink;
 use crate::text::{self, Rejection, Shape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct LineId(u32);
+pub struct LineId(pub(crate) u32);
 
 impl LineId {
     #[cfg(test)]
@@ -107,22 +108,29 @@ struct Outcome {
     same_gap_inserts: usize,
 }
 
-struct Version {
-    info: VersionInfo,
-    lines: Arc<Vec<LineId>>,
-    shape: Shape,
+pub(crate) struct Version {
+    pub(crate) info: VersionInfo,
+    pub(crate) lines: Arc<Vec<LineId>>,
+    pub(crate) shape: Shape,
 }
 
 pub struct ManagedFile {
-    texts: HashMap<LineId, Vec<u8>>,
-    versions: Vec<Version>,
-    conflicts: Vec<Conflict>,
-    next_id: u32,
+    pub(crate) texts: HashMap<LineId, Vec<u8>>,
+    pub(crate) versions: Vec<Version>,
+    pub(crate) conflicts: Vec<Conflict>,
+    pub(crate) next_id: u32,
+    pub(crate) sink: Sink,
 }
 
 impl ManagedFile {
     fn new(lines: Vec<Vec<u8>>, shape: Shape, writer: Option<Writer>) -> Self {
-        let mut file = ManagedFile { texts: HashMap::new(), versions: Vec::new(), conflicts: Vec::new(), next_id: 0 };
+        let mut file = ManagedFile {
+            texts: HashMap::new(),
+            versions: Vec::new(),
+            conflicts: Vec::new(),
+            next_id: 0,
+            sink: Sink::default(),
+        };
         let ids = lines.into_iter().map(|text| file.store(text)).collect();
         file.push(ids, shape, Origin::Activation, writer);
         file
@@ -299,8 +307,10 @@ impl ManagedFile {
 
 #[derive(Default)]
 pub struct Engine {
-    files: HashMap<String, ManagedFile>,
-    last_conflict: u64,
+    pub(crate) files: HashMap<String, ManagedFile>,
+    pub(crate) last_conflict: u64,
+    pub(crate) keys: Vec<(u64, String)>,
+    pub(crate) keys_done: usize,
 }
 
 pub struct Applied {
@@ -326,7 +336,7 @@ impl Engine {
         writer: Option<Writer>,
     ) -> Result<Applied, EditError> {
         let activating = !self.files.contains_key(path);
-        let Engine { files, last_conflict } = self;
+        let Engine { files, last_conflict, .. } = self;
         let file = match files.get_mut(path) {
             Some(file) => {
                 file.observe(on_disk, None).map_err(EditError::Rejected)?;
@@ -339,14 +349,21 @@ impl Engine {
         };
         let base = base.unwrap_or_else(|| file.current_number());
         match file.replace(base, edits, writer, last_conflict) {
-            Ok(outcome) => Ok(Applied {
-                version: outcome.version.unwrap_or_else(|| file.current_number()),
-                created: outcome.version.is_some(),
-                content: file.content(None)?,
-                conflicts: outcome.conflicts,
-                resolved: outcome.resolved,
-                same_gap_inserts: outcome.same_gap_inserts,
-            }),
+            Ok(outcome) => {
+                let applied = Applied {
+                    version: outcome.version.unwrap_or_else(|| file.current_number()),
+                    created: outcome.version.is_some(),
+                    content: file.content(None)?,
+                    conflicts: outcome.conflicts,
+                    resolved: outcome.resolved,
+                    same_gap_inserts: outcome.same_gap_inserts,
+                };
+                if activating {
+                    let key = self.keys.last().map_or(1, |(key, _)| key + 1);
+                    self.keys.push((key, path.to_owned()));
+                }
+                Ok(applied)
+            }
             Err(err) => {
                 if activating {
                     files.remove(path);

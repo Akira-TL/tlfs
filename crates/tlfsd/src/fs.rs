@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fuser::{
@@ -51,8 +51,11 @@ struct AttrChange {
     fh: Option<FileHandle>,
 }
 
+pub type SyncHook = Arc<OnceLock<Box<dyn Fn() -> std::io::Result<()> + Send + Sync>>>;
+
 pub struct Tlfs {
     nodes: Arc<Mutex<Nodes>>,
+    sync_hook: SyncHook,
     handles: Mutex<Handles>,
     passthrough: bool,
     root_daemon: bool,
@@ -62,10 +65,15 @@ impl Tlfs {
     pub fn new(backing: &Path, passthrough: bool) -> std::result::Result<Self, rustix::io::Errno> {
         Ok(Self {
             nodes: Arc::new(Mutex::new(Nodes::open(backing)?)),
+            sync_hook: Arc::new(OnceLock::new()),
             handles: Mutex::new(Handles::default()),
             passthrough,
             root_daemon: rustix::process::geteuid().is_root(),
         })
+    }
+
+    pub fn sync_hook(&self) -> SyncHook {
+        Arc::clone(&self.sync_hook)
     }
 
     pub fn shared_nodes(&self) -> Arc<Mutex<Nodes>> {
@@ -489,9 +497,12 @@ impl Filesystem for Tlfs {
     fn fsync(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, datasync: bool, reply: ReplyEmpty) {
         let Some(file) = self.handles().file(fh.0) else { return reply.error(Errno::EBADF) };
         let result = if datasync { rustix::fs::fdatasync(file.as_fd()) } else { rustix::fs::fsync(file.as_fd()) };
-        match result {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(errno(err)),
+        if let Err(err) = result {
+            return reply.error(errno(err));
+        }
+        match self.sync_hook.get().map(|hook| hook()) {
+            Some(Err(err)) => reply.error(Errno::from(err)),
+            _ => reply.ok(),
         }
     }
 

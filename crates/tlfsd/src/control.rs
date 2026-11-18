@@ -3,7 +3,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use fuser::{INodeNo, Notifier};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
@@ -13,6 +13,7 @@ use tlfs_proto::{
 };
 
 use crate::nodes::{self, Nodes};
+use crate::persist::Store;
 
 #[derive(Clone, Copy)]
 struct Caller {
@@ -31,6 +32,14 @@ pub struct Control {
     nodes: Arc<Mutex<Nodes>>,
     notifier: Notifier,
     subscribers: Mutex<Vec<Subscriber>>,
+    store: Store,
+    memory_limit: usize,
+}
+
+pub struct Persistence {
+    pub store: Store,
+    pub writeback: Duration,
+    pub memory_limit: usize,
 }
 
 struct Failure {
@@ -130,7 +139,13 @@ fn version_entry(info: &tlfs_engine::VersionInfo) -> VersionEntry {
 }
 
 impl Control {
-    pub fn start(socket: &Path, nodes: Arc<Mutex<Nodes>>, notifier: Notifier) -> std::io::Result<()> {
+    pub fn start(
+        socket: &Path,
+        nodes: Arc<Mutex<Nodes>>,
+        notifier: Notifier,
+        persistence: Persistence,
+    ) -> std::io::Result<Arc<Control>> {
+        let engine = persistence.store.load()?;
         if let Some(dir) = socket.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -138,18 +153,43 @@ impl Control {
         let listener = tlfs_proto::listen(socket)?;
         rustix::fs::chmod(socket, Mode::from_raw_mode(0o666))?;
         let control = Arc::new(Control {
-            engine: Mutex::new(Engine::default()),
+            engine: Mutex::new(engine),
             nodes,
             notifier,
             subscribers: Mutex::new(Vec::new()),
+            store: persistence.store,
+            memory_limit: persistence.memory_limit,
         });
+        let serving = Arc::clone(&control);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let control = Arc::clone(&control);
+                let control = Arc::clone(&serving);
                 std::thread::spawn(move || control.serve(stream));
             }
         });
-        Ok(())
+        let flushing = Arc::clone(&control);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(persistence.writeback);
+                if let Err(err) = flushing.flush() {
+                    eprintln!("tlfsd: writing the version store failed: {err}");
+                }
+            }
+        });
+        Ok(control)
+    }
+
+    pub fn flush(&self) -> std::io::Result<()> {
+        let mut engine = self.engine();
+        self.store.write(engine.pending())
+    }
+
+    fn flush_if_over_limit(&self, engine: &mut Engine) {
+        if engine.unflushed_bytes() > self.memory_limit
+            && let Err(err) = self.store.write(engine.pending())
+        {
+            eprintln!("tlfsd: writing the version store failed: {err}");
+        }
     }
 
     fn serve(&self, stream: UnixStream) {
@@ -257,6 +297,7 @@ impl Control {
         let writer = writer_of(caller, agent);
         let applied = engine.edit(path, &on_disk, file.base, replaces, Some(writer)).map_err(edit_failure)?;
         self.write_back(&fd, &applied)?;
+        self.flush_if_over_limit(&mut engine);
         drop(engine);
         self.announce(path, &applied);
         let conflicts = applied.conflicts.iter().map(|c| conflict_info(path, c)).collect();
@@ -315,6 +356,7 @@ impl Control {
         };
         let applied = engine.resolve(path, &on_disk, id, take, Some(writer_of(caller, None))).map_err(edit_failure)?;
         self.write_back(&fd, &applied)?;
+        self.flush_if_over_limit(&mut engine);
         drop(engine);
         self.announce(path, &applied);
         let edited = Edited {

@@ -26,25 +26,54 @@ fn mounted(point: &Path) -> bool {
 
 impl Mount {
     pub fn start(name: &str) -> Mount {
+        Mount::start_with(name, &[])
+    }
+
+    pub fn start_with(name: &str, options: &[&str]) -> Mount {
         let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
         let (backing, point) = (base.join("backing"), base.join("mnt"));
         fs::create_dir_all(&backing).unwrap();
         fs::create_dir_all(&point).unwrap();
-        let daemon = Command::new(env!("CARGO_BIN_EXE_tlfsd"))
-            .arg(&backing)
-            .arg(&point)
+        let daemon = Mount::spawn(&backing, &point, options);
+        let mount = Mount { base, backing, point, daemon };
+        mount.wait_until_up();
+        mount
+    }
+
+    fn spawn(backing: &Path, point: &Path, options: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_tlfsd"))
+            .arg(backing)
+            .arg(point)
+            .args(options)
             .stderr(Stdio::inherit())
             .spawn()
-            .expect("start tlfsd");
-        let mount = Mount { base, backing, point, daemon };
-        let socket = tlfs_proto::socket_in(&fs::canonicalize(&mount.backing).unwrap());
+            .expect("start tlfsd")
+    }
+
+    fn wait_until_up(&self) {
         for _ in 0..400 {
-            if mounted(&mount.point) && socket.exists() {
-                return mount;
+            if mounted(&self.point) && tlfs_proto::connect(&self.socket()).is_ok() {
+                return;
             }
             sleep(Duration::from_millis(50));
         }
-        panic!("tlfs did not come up on {}", mount.point.display());
+        panic!("tlfs did not come up on {}", self.point.display());
+    }
+
+    pub fn unmount(&mut self) {
+        let _ = Command::new("fusermount3").arg("-u").arg(&self.point).status();
+        let _ = self.daemon.wait();
+    }
+
+    pub fn kill(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = Command::new("fusermount3").arg("-u").arg(&self.point).status();
+    }
+
+    pub fn restart(&mut self, options: &[&str]) {
+        self.daemon = Mount::spawn(&self.backing, &self.point, options);
+        self.wait_until_up();
     }
 
     pub fn socket(&self) -> PathBuf {
