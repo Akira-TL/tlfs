@@ -439,12 +439,26 @@ static int write_super(struct tlfs_fs *fs)
 	return err;
 }
 
+static void discard_freed(struct tlfs_fs *fs)
+{
+	unsigned long start = 0, end;
+
+	while ((start = find_next_bit(fs->pinned, fs->total_blocks, start)) < fs->total_blocks) {
+		end = find_next_zero_bit(fs->pinned, fs->total_blocks, start);
+		blkdev_issue_discard(fs->sb->s_bdev, (sector_t)start << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+				     (sector_t)(end - start) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS);
+		start = end;
+	}
+}
+
 static void finish_commit(struct tlfs_fs *fs)
 {
 	struct buffer_head *bh;
 	unsigned long index;
 	u64 p;
 
+	if (fs->discard)
+		discard_freed(fs);
 	xa_for_each(&fs->dirty, index, bh) {
 		xa_erase(&fs->dirty, index);
 		brelse(bh);

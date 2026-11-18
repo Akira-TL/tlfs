@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/blkdev.h>
 #include <linux/fs_context.h>
+#include <linux/fs_parser.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/uaccess.h>
 
 #include "tlfs.h"
+
+struct tlfs_mount_opts {
+	bool discard;
+};
 
 static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 {
@@ -243,6 +248,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!fs)
 		return -ENOMEM;
 	fs->sb = sb;
+	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);
@@ -292,12 +298,64 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
+enum { OPT_DISCARD, OPT_NODISCARD };
+
+static const struct fs_parameter_spec tlfs_param_spec[] = {
+	fsparam_flag("discard", OPT_DISCARD),
+	fsparam_flag("nodiscard", OPT_NODISCARD),
+	{}
+};
+
+static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
+{
+	struct tlfs_mount_opts *opts = fc->fs_private;
+	struct fs_parse_result result;
+	int opt = fs_parse(fc, tlfs_param_spec, param, &result);
+
+	if (opt < 0)
+		return opt;
+	opts->discard = opt == OPT_DISCARD;
+	return 0;
+}
+
+static int tlfs_reconfigure(struct fs_context *fc)
+{
+	struct super_block *sb = fc->root->d_sb;
+	struct tlfs_fs *fs = TLFS_FS(sb);
+	struct tlfs_mount_opts *opts = fc->fs_private;
+	bool to_ro = fc->sb_flags & SB_RDONLY;
+	int err = 0;
+
+	sync_filesystem(sb);
+	if (to_ro && !sb_rdonly(sb)) {
+		err = tlfs_commit(fs);
+		cancel_delayed_work_sync(&fs->commit_work);
+	} else if (!to_ro && sb_rdonly(sb)) {
+		if (fs->error || READ_ONCE(fs->shutdown))
+			return -EROFS;
+		schedule_delayed_work(&fs->commit_work, TLFS_COMMIT_SECS * HZ);
+	}
+	fs->discard = opts->discard;
+	return err;
+}
+
+static void tlfs_free_fc(struct fs_context *fc)
+{
+	kfree(fc->fs_private);
+}
+
 static const struct fs_context_operations tlfs_context_ops = {
 	.get_tree = tlfs_get_tree,
+	.parse_param = tlfs_parse_param,
+	.reconfigure = tlfs_reconfigure,
+	.free = tlfs_free_fc,
 };
 
 static int tlfs_init_fs_context(struct fs_context *fc)
 {
+	fc->fs_private = kzalloc_obj(struct tlfs_mount_opts);
+	if (!fc->fs_private)
+		return -ENOMEM;
 	fc->ops = &tlfs_context_ops;
 	return 0;
 }
@@ -307,6 +365,7 @@ static struct file_system_type tlfs_fs_type = {
 	.name = "tlfs",
 	.init_fs_context = tlfs_init_fs_context,
 	.kill_sb = kill_block_super,
+	.parameters = tlfs_param_spec,
 	.fs_flags = FS_REQUIRES_DEV,
 };
 MODULE_ALIAS_FS("tlfs");

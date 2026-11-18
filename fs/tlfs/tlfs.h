@@ -34,6 +34,7 @@ struct tlfs_fs {
 	int error;
 	bool shutdown;
 	bool frozen;
+	bool discard;
 	struct delayed_work commit_work;
 
 	struct tlfs_tree roots;

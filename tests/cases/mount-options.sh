@@ -1,0 +1,17 @@
+. /lib.sh
+fresh
+mount -t tlfs -o bogus "$DISK" "$MNT" 2>/dev/null && { umount "$MNT"; fail "accepted an unknown option"; }
+mount -t tlfs -o discard "$DISK" "$MNT" || fail "mount with discard failed"
+dd if=/dev/urandom of="$MNT/f" bs=1M count=4 2>/dev/null && sync || fail "write with discard failed"
+rm "$MNT/f" && sync || fail "remove with discard failed"
+echo -n one >"$MNT/one" || fail "write one failed"
+mount -o remount,ro "$MNT" || fail "remount ro failed"
+echo x >"$MNT/two" 2>/dev/null && fail "wrote on a read-only mount"
+fsck.tlfs "$DISK" || fail "fsck not clean while mounted read-only"
+mount -o remount,rw,nodiscard "$MNT" || fail "remount rw failed"
+echo -n two >"$MNT/two" || fail "write after remount rw failed"
+umount "$MNT" || fail "umount failed"
+fsck.tlfs "$DISK" || fail "fsck not clean"
+mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
+expect_eq "$(cat "$MNT/one")$(cat "$MNT/two")" "onetwo" "contents after remounts"
+umount "$MNT" || fail "second umount failed"

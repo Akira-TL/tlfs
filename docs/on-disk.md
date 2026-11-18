@@ -95,6 +95,12 @@
 - `statfs`：总块数、空闲块按实际；可用块为上式（不小于 0）；inode 可用数取可用块数，inode 总数为已用 inode 数加可用数。
 - 已知限制：在控制组写回的环境里，脏页记在别的统计上，上式会高估可用空间。
 
+## 挂载选项
+
+- `discard` / `nodiscard`（默认不丢弃）：开启时，每次提交完成后，对这次真正回到空闲的块（提交前被释放、要等提交后才可再用的那些）按连续区间发丢弃请求；提交之前不丢弃，因为上一代的树还引用着它们。
+- 重新挂载为只读时先同步并提交，再停掉周期提交；切回读写时恢复周期提交（文件系统已出错或已下线则拒绝）。
+- 不认识的选项挂载失败。
+
 ## 强制下线与冻结
 
 - `FS_IOC_SHUTDOWN`（xfstests 的 `godown` 用同一个命令号）三种方式：默认先冻结块设备（写回数据并提交）再标记下线；`LOGFLUSH` 提交当前事务但不写回脏数据；`NOLOGFLUSH` 直接标记下线，未提交的修改丢弃。设备移除时内核调用的下线回调按 `NOLOGFLUSH` 处理。
@@ -121,4 +127,4 @@
 | `test-core` | 只读查找与损坏检测 | `scripts/build.sh` |
 | `test-fsck` | 在多层树的镜像上制造引用计数错误、泄漏、键乱序、悬空指针、目录链接数错误、目录项指向不存在的 inode、目录上挂区段、链接数为 0 却没有孤儿条目、inode 计数不符，确认 `fsck.tlfs` 报出 | `scripts/build.sh` |
 | `test-tree` | 随机插入、删除、替换、克隆，对照模型；读块时检查校验和；模拟崩溃（一半是提交写到一半：本事务的新块随机写出一部分，个别只写半块）后立即检查结构与内容等于上次提交；设置环境变量 `TLFS_TEST_EVERY` 后每一步都核对内容 | 手动运行，ASan 与 UBSan 下 |
-| QEMU 用例 | `tests/cases/`：空卷挂载、超级块与节点损坏拒绝挂载、根目录属性改动在卸载与后台提交后保留；`ns-basic`、`ns-rename`、`ns-many` 覆盖新建、删除、链接、符号链接、各种改名、属性修改、一万个目录项与并发 `readdir`；`data-basic` 覆盖复制、追加、空洞、截断变短变长、删除后空闲空间复原；`data-fsx` 用三个种子各五万步随机读写比对（写、读、截断、内存映射读写、`fsync`、直接读写）并重挂载逐字节核对；`space-enospc` 写满 64M 盘得到 `ENOSPC`、回写无错、满盘时仍能改元数据与删除、删除后可继续写；`space-orphan` 打开中删除、关闭后回收，以及复制崩溃时的磁盘内容后挂载完成孤儿回收；`space-stress` 八个进程六十秒随机名字空间与读写操作后 `fsck.tlfs` 干净、全部删除后空闲空间复原；`shutdown` 覆盖三种下线方式的数据保留与下线后写入报错，`freeze` 覆盖冻结期间写入阻塞、冻结时磁盘一致、解冻后完成；每个用例后 `fsck.tlfs` 干净。`tlfs-test`（`tests/tlfs-test.c`）提供 busybox 没有的 `renameat2`、批量建删、并发遍历检查、随机读写比对（`fsx` 子命令，思路同 xfstests 的 fsx）、整盘直接读复制（`copy-direct`，用于模拟崩溃）、多进程压力（`stress`；真正的 fsstress 随工单 13 的 xfstests 引入）与下线、冻结、解冻（`shutdown`、`freeze`、`thaw`） | `scripts/test.sh` |
+| QEMU 用例 | `tests/cases/`：空卷挂载、超级块与节点损坏拒绝挂载、根目录属性改动在卸载与后台提交后保留；`ns-basic`、`ns-rename`、`ns-many` 覆盖新建、删除、链接、符号链接、各种改名、属性修改、一万个目录项与并发 `readdir`；`data-basic` 覆盖复制、追加、空洞、截断变短变长、删除后空闲空间复原；`data-fsx` 用三个种子各五万步随机读写比对（写、读、截断、内存映射读写、`fsync`、直接读写）并重挂载逐字节核对；`space-enospc` 写满 64M 盘得到 `ENOSPC`、回写无错、满盘时仍能改元数据与删除、删除后可继续写；`space-orphan` 打开中删除、关闭后回收，以及复制崩溃时的磁盘内容后挂载完成孤儿回收；`space-stress` 八个进程六十秒随机名字空间与读写操作后 `fsck.tlfs` 干净、全部删除后空闲空间复原；`mount-options` 覆盖 `discard`、拒绝未知选项、只读与读写之间的重新挂载；`stale-refcount` 伪造失败提交留下的引用计数页，确认不会被加载；`crash-loop` 在压力测试中途突然下线、循环检查；`shutdown` 覆盖三种下线方式的数据保留与下线后写入报错，`freeze` 覆盖冻结期间写入阻塞、冻结时磁盘一致、解冻后完成；每个用例后 `fsck.tlfs` 干净。`tlfs-test`（`tests/tlfs-test.c`）提供 busybox 没有的 `renameat2`、批量建删、并发遍历检查、随机读写比对（`fsx` 子命令，思路同 xfstests 的 fsx）、整盘直接读复制（`copy-direct`，用于模拟崩溃）、多进程压力（`stress`；真正的 fsstress 随工单 13 的 xfstests 引入）与下线、冻结、解冻（`shutdown`、`freeze`、`thaw`） | `scripts/test.sh` |
