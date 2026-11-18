@@ -62,6 +62,8 @@ static int st_get(void *ctx, u64 bnr, void **data, void **handle)
 	(void)ctx;
 	if (bnr >= BLOCKS)
 		return -EIO;
+	if (!s.fresh[bnr] && !tlfs_block_csum_ok(s.mem[bnr]))
+		return -EUCLEAN;
 	*data = s.mem[bnr];
 	*handle = NULL;
 	return 0;
@@ -158,6 +160,8 @@ static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
 	(void)ctx;
 	if (bnr >= BLOCKS)
 		return -EIO;
+	if (!s.fresh[bnr] && !tlfs_block_csum_ok(s.mem[bnr]))
+		return -EUCLEAN;
 	*data = s.mem[bnr];
 	*handle = NULL;
 	return 0;
@@ -183,6 +187,16 @@ static void commit(void)
 		memcpy(disk_models[t].items, models[t].items, models[t].n * sizeof(struct item));
 	}
 	s.generation++;
+}
+
+static void torn_commit(void)
+{
+	for (unsigned int b = 0; b < BLOCKS; b++) {
+		if (!s.fresh[b] || !s.ref[b] || rnd() % 2)
+			continue;
+		tlfs_block_seal(s.mem[b]);
+		memcpy(s.disk[b], s.mem[b], rnd() % 4 ? TLFS_BLOCK_SIZE : TLFS_BLOCK_SIZE / 2);
+	}
 }
 
 static void crash(void)
@@ -264,6 +278,7 @@ static void visit(u64 bnr, int level, const struct tlfs_key *lo, const struct tl
 	if (seen[bnr])
 		return;
 	seen[bnr] = true;
+	assert(s.fresh[bnr] || tlfs_block_csum_ok(block));
 	assert(tlfs_node_problem(block, bnr, level) == NULL);
 	for (unsigned int i = 0; i < n; i++) {
 		tlfs_node_key(block, i, &k);
@@ -433,8 +448,13 @@ int main(int argc, char **argv)
 		if (rnd() % 8 == 0)
 			commit();
 		else if (rnd() % 400 == 0) {
+			if (rnd() % 2)
+				torn_commit();
 			crash();
 			crashes++;
+			check_structure();
+			for (int k = 0; k < TREES; k++)
+				check_contents(k);
 		}
 		if (i % 97 == 0)
 			check_contents(t);
