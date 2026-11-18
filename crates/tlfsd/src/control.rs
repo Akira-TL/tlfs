@@ -33,11 +33,16 @@ pub struct Control {
     subscribers: Mutex<Vec<Subscriber>>,
 }
 
-fn failure(kind: &str, message: impl std::fmt::Display) -> Response {
-    Response::Error { kind: kind.into(), message: message.to_string() }
+struct Failure {
+    kind: &'static str,
+    message: String,
 }
 
-fn edit_failure(err: EditError) -> Response {
+fn failure(kind: &'static str, message: impl std::fmt::Display) -> Failure {
+    Failure { kind, message: message.to_string() }
+}
+
+fn edit_failure(err: EditError) -> Failure {
     let kind = match &err {
         EditError::NotManaged => "not_managed",
         EditError::UnknownVersion(_) => "unknown_version",
@@ -49,7 +54,7 @@ fn edit_failure(err: EditError) -> Response {
     failure(kind, err)
 }
 
-fn checked_path(path: &str) -> Result<&str, Response> {
+fn checked_path(path: &str) -> Result<&str, Failure> {
     let mut components = Path::new(path).components();
     let first = components.next();
     let valid = matches!(first, Some(Component::Normal(name)) if name != CONTROL_DIR)
@@ -160,7 +165,7 @@ impl Control {
                         self.subscribers.lock().unwrap_or_else(|p| p.into_inner()).push(Subscriber { caller, stream });
                         Response::Watching
                     }
-                    Err(err) => failure("io", err),
+                    Err(err) => Response::Error { kind: "io".into(), message: err.to_string() },
                 },
                 request => self.handle(&caller, request),
             };
@@ -174,7 +179,7 @@ impl Control {
         self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Response> {
+    fn open(&self, path: &str, caller: &Caller, write: bool) -> Result<OwnedFd, Failure> {
         let root =
             self.nodes.lock().unwrap_or_else(|p| p.into_inner()).fd(nodes::ROOT).map_err(|e| failure("io", e))?;
         let flags = if write { OFlags::RDWR } else { OFlags::RDONLY };
@@ -206,23 +211,23 @@ impl Control {
             Request::Resolve { path, id, take } => self.resolve(caller, &path, id, take),
             Request::Watch => Ok(Response::Watching),
         };
-        result.unwrap_or_else(|response| response)
+        result.unwrap_or_else(|f| Response::Error { kind: f.kind.into(), message: f.message })
     }
 
-    fn status(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+    fn status(&self, caller: &Caller, path: &str) -> Result<Response, Failure> {
         self.open(checked_path(path)?, caller, false)?;
         let version = self.engine().file(path).map(|file| file.current_number());
         Ok(Response::Status { managed: version.is_some(), version })
     }
 
-    fn log(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+    fn log(&self, caller: &Caller, path: &str) -> Result<Response, Failure> {
         self.open(checked_path(path)?, caller, false)?;
         let engine = self.engine();
         let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
         Ok(Response::Log { versions: file.history().map(version_entry).collect() })
     }
 
-    fn show(&self, caller: &Caller, path: &str, version: Option<u64>) -> Result<Response, Response> {
+    fn show(&self, caller: &Caller, path: &str, version: Option<u64>) -> Result<Response, Failure> {
         let fd = self.open(checked_path(path)?, caller, false)?;
         let content = match self.engine().file(path) {
             Some(file) => file.content(version).map_err(edit_failure)?,
@@ -232,7 +237,7 @@ impl Control {
         Ok(Response::Show { content: String::from_utf8_lossy(&content).into_owned() })
     }
 
-    fn edit(&self, caller: &Caller, agent: Option<String>, files: Vec<FileEdit>) -> Result<Response, Response> {
+    fn edit(&self, caller: &Caller, agent: Option<String>, files: Vec<FileEdit>) -> Result<Response, Failure> {
         let [file]: [FileEdit; 1] = files.try_into().map_err(|_| {
             failure("unsupported", "an edit request names exactly one file until multi-file edits land")
         })?;
@@ -285,7 +290,7 @@ impl Control {
         });
     }
 
-    fn write_back(&self, fd: &OwnedFd, applied: &tlfs_engine::Applied) -> Result<(), Response> {
+    fn write_back(&self, fd: &OwnedFd, applied: &tlfs_engine::Applied) -> Result<(), Failure> {
         if applied.created {
             write_all(fd, &applied.content).map_err(|e| failure("io", e))?;
             self.invalidate(fd);
@@ -293,14 +298,14 @@ impl Control {
         Ok(())
     }
 
-    fn conflicts(&self, caller: &Caller, path: &str) -> Result<Response, Response> {
+    fn conflicts(&self, caller: &Caller, path: &str) -> Result<Response, Failure> {
         self.open(checked_path(path)?, caller, false)?;
         let engine = self.engine();
         let file = engine.file(path).ok_or_else(|| edit_failure(EditError::NotManaged))?;
         Ok(Response::Conflicts { conflicts: file.conflicts().map(|c| conflict_info(path, c)).collect() })
     }
 
-    fn resolve(&self, caller: &Caller, path: &str, id: u64, take: Take) -> Result<Response, Response> {
+    fn resolve(&self, caller: &Caller, path: &str, id: u64, take: Take) -> Result<Response, Failure> {
         let fd = self.open(checked_path(path)?, caller, true)?;
         let mut engine = self.engine();
         let on_disk = read_all(&fd).map_err(|e| failure("io", e))?;
