@@ -12,6 +12,7 @@
 #include "core/core.h"
 
 #define TLFS_COMMIT_SECS 5
+#define TLFS_WRITE_CHUNK 256
 
 enum { BH_TlfsChecked = BH_PrivateStart };
 BUFFER_FNS(TlfsChecked, tlfs_checked)
@@ -43,6 +44,7 @@ struct tlfs_fs {
 	u64 data_start;
 	u64 next_ino;
 	u64 inode_count;
+	u64 reserve_blocks;
 	u64 alloc_hint;
 	u32 *rc;
 	u8 *rc_slot;
@@ -101,6 +103,7 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
+s64 tlfs_avail_blocks(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_fs *fs, struct tlfs_op *op);
 int tlfs_op_end(struct tlfs_op *op, int err);

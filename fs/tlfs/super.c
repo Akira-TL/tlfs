@@ -82,7 +82,9 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_bsize = TLFS_BLOCK_SIZE;
 	buf->f_blocks = fs->total_blocks;
 	buf->f_bfree = fs->free_blocks;
-	buf->f_bavail = fs->free_blocks;
+	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0);
+	buf->f_ffree = buf->f_bavail;
+	buf->f_files = fs->inode_count + buf->f_ffree;
 	buf->f_namelen = TLFS_NAME_LEN;
 	buf->f_fsid = u64_to_fsid(huge_encode_dev(sb->s_bdev->bd_dev));
 	return 0;

@@ -3,6 +3,8 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
+#include <linux/backing-dev.h>
+
 #include "tlfs.h"
 
 static struct buffer_head *read_checked(struct tlfs_fs *fs, u64 bnr, int *err)
@@ -278,6 +280,7 @@ int tlfs_tx_load(struct tlfs_fs *fs)
 	for (b = fs->data_start; b < fs->total_blocks; b++)
 		fs->free_blocks += !fs->rc[b];
 	fs->alloc_hint = fs->data_start;
+	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
 	return 0;
 }
 
@@ -542,4 +545,11 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count)
 		rc_touch(fs, b);
 	}
 	mutex_unlock(&fs->alloc_lock);
+}
+
+s64 tlfs_avail_blocks(struct tlfs_fs *fs)
+{
+	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
+
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
 }

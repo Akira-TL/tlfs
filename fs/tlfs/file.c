@@ -102,6 +102,13 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	struct extent x;
 	int err;
 
+	if (flags & IOMAP_WRITE) {
+		s64 avail = tlfs_avail_blocks(TLFS_FS(inode->i_sb));
+
+		if (avail <= 0)
+			return -ENOSPC;
+		end = min3(end, block + TLFS_WRITE_CHUNK, block + (u64)avail);
+	}
 	err = find_extent(TLFS_FS(inode->i_sb), NULL, inode->i_ino, block, &x);
 	if (err && err != -ENOENT)
 		return err;

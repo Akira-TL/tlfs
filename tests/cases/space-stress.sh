@@ -1,0 +1,15 @@
+. /lib.sh
+fresh
+mount -t tlfs "$DISK" "$MNT" || fail "mount failed"
+free0=$(df -k "$MNT" | awk 'NR==2 { print $4 }')
+mkdir "$MNT/s" || fail "mkdir failed"
+tlfs-test stress "$MNT/s" 8 60 || fail "stress"
+umount "$MNT" || fail "umount failed"
+fsck.tlfs "$DISK" || fail "fsck not clean after stress"
+mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
+rm -rf "$MNT/s" || fail "rm -rf failed"
+umount "$MNT" || fail "second umount failed"
+fsck.tlfs "$DISK" || fail "fsck not clean after removing everything"
+mount -t tlfs "$DISK" "$MNT" || fail "third mount failed"
+expect_eq "$(df -k "$MNT" | awk 'NR==2 { print $4 }')" "$free0" "free space after removing everything"
+umount "$MNT" || fail "third umount failed"

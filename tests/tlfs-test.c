@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -404,10 +405,160 @@ static int copy_direct(int argc, char **argv)
 	return 0;
 }
 
+static unsigned long long stress_state;
+static sigjmp_buf stress_jump;
+
+static void stress_sigbus(int sig)
+{
+	(void)sig;
+	siglongjmp(stress_jump, 1);
+}
+
+static unsigned int stress_rnd(unsigned int n)
+{
+	stress_state ^= stress_state << 13;
+	stress_state ^= stress_state >> 7;
+	stress_state ^= stress_state << 17;
+	return (unsigned int)(stress_state % n);
+}
+
+static int stress_bad(int err)
+{
+	return err == EIO || err == EUCLEAN || err == EROFS || err == ENOMEM || err == EFAULT;
+}
+
+static void stress_name(char *out, size_t len, const char *dir)
+{
+	if (stress_rnd(4) == 0)
+		snprintf(out, len, "%s/d%u/n%u", dir, stress_rnd(8), stress_rnd(32));
+	else
+		snprintf(out, len, "%s/n%u", dir, stress_rnd(64));
+}
+
+static void stress_map(const char *path)
+{
+	int fd = open(path, O_RDWR);
+	struct stat st;
+
+	if (fd < 0)
+		return;
+	if (!fstat(fd, &st) && st.st_size > 0) {
+		char *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+
+		if (p != MAP_FAILED) {
+			if (!sigsetjmp(stress_jump, 1))
+				p[stress_rnd(st.st_size)]++;
+			munmap(p, st.st_size);
+		}
+	}
+	close(fd);
+}
+
+static int stress_one(const char *dir)
+{
+	static char data[65536];
+	char a[512], b[512];
+	int fd, ret = 0;
+
+	stress_name(a, sizeof(a), dir);
+	stress_name(b, sizeof(b), dir);
+	switch (stress_rnd(12)) {
+	case 0:
+	case 1:
+		fd = open(a, O_WRONLY | O_CREAT | (stress_rnd(2) ? O_APPEND : 0), 0644);
+		if (fd >= 0) {
+			ret = pwrite(fd, data, 1 + stress_rnd(sizeof(data)), stress_rnd(1 << 20)) < 0 ? -1 : 0;
+			if (!ret && stress_rnd(8) == 0)
+				ret = fsync(fd);
+			close(fd);
+		} else {
+			ret = -1;
+		}
+		break;
+	case 2:
+		ret = truncate(a, stress_rnd(1 << 20));
+		break;
+	case 3:
+		ret = unlink(a);
+		break;
+	case 4:
+		ret = rename(a, b);
+		break;
+	case 5:
+		snprintf(a, sizeof(a), "%s/d%u", dir, stress_rnd(8));
+		ret = mkdir(a, 0755);
+		break;
+	case 6:
+		snprintf(a, sizeof(a), "%s/d%u", dir, stress_rnd(8));
+		ret = rmdir(a);
+		break;
+	case 7:
+		ret = link(a, b);
+		break;
+	case 8:
+		ret = symlink(a, b);
+		break;
+	case 9:
+		fd = open(a, O_RDONLY);
+		if (fd >= 0) {
+			ret = pread(fd, data, sizeof(data), stress_rnd(1 << 20)) < 0 ? -1 : 0;
+			close(fd);
+		} else {
+			ret = -1;
+		}
+		break;
+	case 10:
+		stress_map(a);
+		break;
+	default:
+		ret = rename(a, b) ? -1 : 0;
+		break;
+	}
+	if (ret && stress_bad(errno)) {
+		fprintf(stderr, "stress: unexpected error on %s: %s\n", a, strerror(errno));
+		return 1;
+	}
+	return 0;
+}
+
+static int stress(int argc, char **argv)
+{
+	int procs = argc == 5 ? atoi(argv[3]) : 0, secs = argc == 5 ? atoi(argv[4]) : 0, failed = 0;
+
+	if (procs <= 0 || secs <= 0)
+		return 2;
+	for (int p = 0; p < procs; p++) {
+		if (fork() == 0) {
+			time_t end = time(NULL) + secs;
+			unsigned long ops = 0;
+
+			stress_state = 0x9e3779b97f4a7c15ULL * (p + 1);
+			signal(SIGBUS, stress_sigbus);
+			while (time(NULL) < end) {
+				if (stress_one(argv[2]))
+					_exit(1);
+				ops++;
+			}
+			printf("stress: process %d did %lu operations\n", p, ops);
+			fflush(stdout);
+			_exit(0);
+		}
+	}
+	for (int p = 0; p < procs; p++) {
+		int status;
+
+		wait(&status);
+		failed |= !WIFEXITED(status) || WEXITSTATUS(status);
+	}
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 2 && !strcmp(argv[1], "copy-direct"))
 		return copy_direct(argc, argv);
+	if (argc >= 2 && !strcmp(argv[1], "stress"))
+		return stress(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "fsx"))
 		return fsx(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "rename2"))
@@ -420,6 +571,7 @@ int main(int argc, char **argv)
 			"       tlfs-test many DIR N\n"
 			"       tlfs-test race DIR N SECONDS\n"
 			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
-			"       tlfs-test copy-direct SRC DST\n");
+			"       tlfs-test copy-direct SRC DST\n"
+			"       tlfs-test stress DIR PROCS SECONDS\n");
 	return 2;
 }
