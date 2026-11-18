@@ -151,4 +151,4 @@
 - FUSE 的性能代价：吞吐损失从察觉不到到最多 83%，CPU 最多多 31%（FAST '17），demo 阶段可以接受。
 - FUSE 开启写回缓存后，数据写入请求不带进程身份，写入方身份经文件句柄对回打开它的进程。
 - 编辑器与 Agent 工具自带基于修改时间的冲突检查；合并后文件内容会与写入方以为的不同，写入方下次读才看到合并结果。
-- 未核实：Dopame OS 客户机内核是否启用 FUSE；FUSE 直通所需的最低内核版本；VS Code 的默认保存方式。
+- 已核实：Dopame OS 客户机内核（7.3.4-1-ackernel）内置 FUSE 与 FUSE 直通（`CONFIG_FUSE_FS=y`、`CONFIG_FUSE_PASSTHROUGH=y`）。未核实：VS Code 的默认保存方式。
