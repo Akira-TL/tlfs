@@ -221,16 +221,16 @@ static void drop_last_record(struct log_writer *w, u16 payload)
 
 static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode, u64 from)
 {
-	u64 v;
+	u64 v, lineage = TLFS_I(inode)->lineage;
 	int err = 0;
 
-	for (v = from; v <= TLFS_I(inode)->versions && !err; v++) {
-		struct tlfs_key key = { inode->i_ino, TLFS_VERSION_KEY, v };
+	for (v = from; lineage && v <= TLFS_I(inode)->versions && !err; v++) {
+		struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v };
 		struct tlfs_log_version *rec;
 		u64 history;
 		u16 size;
 
-		rec = add_record(w, TLFS_LOG_VERSION, inode->i_ino, sizeof(*rec));
+		rec = add_record(w, TLFS_LOG_VERSION, lineage, sizeof(*rec));
 		if (!rec)
 			return w->err;
 		rec->version = cpu_to_le64(v);
@@ -453,9 +453,9 @@ static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_exte
 	return err;
 }
 
-static int apply_version(struct tlfs_op *op, u64 ino, const struct tlfs_log_version *rec, u16 len)
+static int apply_version(struct tlfs_op *op, u64 lineage, const struct tlfs_log_version *rec, u16 len)
 {
-	struct tlfs_key key = { ino, TLFS_VERSION_KEY, 0 };
+	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, 0 };
 	struct tlfs_history_item hi;
 	u64 history, seq;
 	int err;
@@ -464,8 +464,8 @@ static int apply_version(struct tlfs_op *op, u64 ino, const struct tlfs_log_vers
 		return -EUCLEAN;
 	key.offset = le64_to_cpu(rec->version);
 	history = le64_to_cpu(rec->item.history);
-	if (history >= op->fs->next_ino)
-		op->fs->next_ino = history + 1;
+	if (max(history, lineage) >= op->fs->next_ino)
+		op->fs->next_ino = max(history, lineage) + 1;
 	err = tlfs_op_put(op, &key, &rec->item, len - sizeof(rec->version), true);
 	if (err)
 		return err;
@@ -473,8 +473,21 @@ static int apply_version(struct tlfs_op *op, u64 ino, const struct tlfs_log_vers
 	if (seq >= op->fs->next_seq)
 		op->fs->next_seq = seq + 1;
 	key = (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq };
-	hi = (struct tlfs_history_item){ cpu_to_le64(ino), rec->version };
+	hi = (struct tlfs_history_item){ cpu_to_le64(lineage), rec->version };
 	return tlfs_op_put(op, &key, &hi, sizeof(hi), true);
+}
+
+static int apply_owner(struct tlfs_op *op, u64 ino, const struct tlfs_inode_item *it)
+{
+	u64 lineage = le64_to_cpu(it->lineage);
+	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
+	struct tlfs_lineage_item li = { cpu_to_le64(ino) };
+
+	if (!lineage)
+		return 0;
+	if (lineage >= op->fs->next_ino)
+		op->fs->next_ino = lineage + 1;
+	return tlfs_op_put(op, &key, &li, sizeof(li), true);
 }
 
 static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, unsigned int *records)
@@ -493,7 +506,7 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 			return -EUCLEAN;
 		if (tlfs_op_lookup(op, &key, &old, sizeof(old), &size))
 			return -EUCLEAN;
-		return tlfs_op_put(op, &key, payload, len, true);
+		return tlfs_op_put(op, &key, payload, len, true) ?: apply_owner(op, ino, payload);
 	case TLFS_LOG_VERSION:
 		return apply_version(op, ino, payload, len);
 	case TLFS_LOG_DROP_EXTENTS:

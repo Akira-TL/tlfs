@@ -153,10 +153,23 @@ struct ns_inode {
 	u64 extent_end;
 	u64 written_end;
 	bool orphan;
+	bool retired;
 	u64 versions;
 	u64 history;
+	u64 lineage;
+};
+
+struct ns_lineage {
+	u64 oid;
+	u64 owner;
+	bool head;
 	u64 seen_versions;
 	u64 last_history;
+};
+
+struct ns_grave {
+	u64 dir;
+	u64 ino;
 };
 
 struct ns_entry {
@@ -187,6 +200,10 @@ struct ns {
 	size_t nloose, cap_loose;
 	struct vref *vrefs, *irefs;
 	size_t nvrefs, cap_vrefs, nirefs, cap_irefs;
+	struct ns_lineage *lineages;
+	size_t nlineages, cap_lineages;
+	struct ns_grave *graves;
+	size_t ngraves, cap_graves;
 	u64 history_sum;
 	size_t nhash, cap_hash, nindex, cap_index;
 };
@@ -248,6 +265,8 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->blocks = le64_to_cpu(it->blocks);
 	n->versions = le64_to_cpu(it->versions);
 	n->history = le64_to_cpu(it->history);
+	n->lineage = le64_to_cpu(it->lineage);
+	n->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 }
 
 static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,
@@ -321,23 +340,63 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	n->extent_blocks += count;
 }
 
+static struct ns_lineage *lineage_of(struct ns *ns, u64 oid)
+{
+	struct ns_lineage *l;
+
+	if (ns->nlineages && ns->lineages[ns->nlineages - 1].oid == oid)
+		return &ns->lineages[ns->nlineages - 1];
+	ns->lineages = grow(ns->lineages, &ns->cap_lineages, ns->nlineages, sizeof(*l));
+	l = &ns->lineages[ns->nlineages++];
+	memset(l, 0, sizeof(*l));
+	l->oid = oid;
+	return l;
+}
+
 static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_version_item *v = (const struct tlfs_version_item *)data;
-	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
+	struct ns_lineage *l = lineage_of(ns, key->objectid);
 
 	if (size != sizeof(*v)) {
 		report_ino(ns->c, key->objectid, "version item has the wrong size");
 		return;
 	}
-	if (n->seen_versions && key->offset != n->seen_versions + 1)
+	if (l->seen_versions && key->offset != l->seen_versions + 1)
 		report_ino(ns->c, key->objectid, "version numbers are not consecutive");
-	n->seen_versions = key->offset;
-	n->last_history = le64_to_cpu(v->history);
+	l->seen_versions = key->offset;
+	l->last_history = le64_to_cpu(v->history);
 	ns->histories = grow(ns->histories, &ns->cap_histories, ns->nhistories, sizeof(u64));
-	ns->histories[ns->nhistories++] = n->last_history;
+	ns->histories[ns->nhistories++] = l->last_history;
 	ns->vrefs = grow(ns->vrefs, &ns->cap_vrefs, ns->nvrefs, sizeof(struct vref));
 	ns->vrefs[ns->nvrefs++] = (struct vref){ le64_to_cpu(v->seq), key->objectid, key->offset };
+}
+
+static void add_head(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_lineage_item *li = (const struct tlfs_lineage_item *)data;
+	struct ns_lineage *l = lineage_of(ns, key->objectid);
+
+	if (size != sizeof(*li) || key->offset) {
+		report_ino(ns->c, key->objectid, "lineage item is malformed");
+		return;
+	}
+	l->head = true;
+	l->owner = le64_to_cpu(li->owner);
+}
+
+static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_grave *g = (const struct tlfs_grave *)data;
+
+	if (size < sizeof(*g) || size != sizeof(*g) + le16_to_cpu(g->name_len) || !le16_to_cpu(g->name_len) ||
+	    le16_to_cpu(g->name_len) > TLFS_NAME_LEN ||
+	    tlfs_name_hash((const char *)(g + 1), le16_to_cpu(g->name_len)) != key->offset) {
+		report_ino(ns->c, key->objectid, "grave item is malformed");
+		return;
+	}
+	ns->graves = grow(ns->graves, &ns->cap_graves, ns->ngraves, sizeof(struct ns_grave));
+	ns->graves[ns->ngraves++] = (struct ns_grave){ key->objectid, le64_to_cpu(g->ino) };
 }
 
 static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -366,7 +425,7 @@ static void add_index(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 		return;
 	}
 	ns->irefs = grow(ns->irefs, &ns->cap_irefs, ns->nirefs, sizeof(struct vref));
-	ns->irefs[ns->nirefs++] = (struct vref){ key->offset, le64_to_cpu(hi->ino), le64_to_cpu(hi->version) };
+	ns->irefs[ns->nirefs++] = (struct vref){ key->offset, le64_to_cpu(hi->lineage), le64_to_cpu(hi->version) };
 }
 
 static int by_seq(const void *a, const void *b)
@@ -440,6 +499,14 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			ns->orphans[ns->norphans++] = key.offset;
 			continue;
 		}
+		if (key.type == TLFS_VERSION_KEY) {
+			add_version(ns, &key, data, size);
+			continue;
+		}
+		if (key.type == TLFS_LINEAGE_KEY) {
+			add_head(ns, &key, data, size);
+			continue;
+		}
 		if (key.type == TLFS_INODE_KEY) {
 			add_inode(ns, key.objectid, data, size);
 			last_ino = key.objectid;
@@ -453,8 +520,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_index_item(ns, &key, data, size);
 		else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			add_extent(ns, &key, data, size);
-		else if (key.type == TLFS_VERSION_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			add_version(ns, &key, data, size);
+		else if (key.type == TLFS_GRAVE_KEY)
+			add_grave(ns, &key, data, size);
 		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			ns->inodes[ns->ninodes - 1].inline_bytes += size;
 	}
@@ -549,18 +616,18 @@ static void check_inodes(struct ns *ns)
 		const struct ns_inode *n = &ns->inodes[i];
 		bool root = n->ino == TLFS_ROOT_INO;
 
-		if (n->seen_versions != n->versions)
-			report_ino(ns->c, n->ino, "version count disagrees with its version items");
-		else if (n->versions && n->last_history != n->history)
-			report_ino(ns->c, n->ino, "latest history object disagrees with the last version");
 		if (n->blocks != n->extent_blocks)
 			report_ino(ns->c, n->ino, "block count disagrees with its extents");
 		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
 			report_ino(ns->c, n->ino, "extents on something that is not a regular file");
 		if (n->written_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
 			report_ino(ns->c, n->ino, "written extent beyond the end of the file");
+		if (n->retired && (n->nlink || (n->mode & S_IFMT) != S_IFREG || !n->versions))
+			report_ino(ns->c, n->ino, "kept deleted file is linked, not a regular file or has no versions");
+		if (n->retired && !n->orphan)
+			ns->history_sum += n->extent_blocks;
 		if (!n->nlink) {
-			if (!n->orphan)
+			if (!n->orphan && !n->retired)
 				report_ino(ns->c, n->ino, "unlinked inode without an orphan record");
 			if (n->refs)
 				report_ino(ns->c, n->ino, "unlinked inode still has directory entries");
@@ -592,6 +659,52 @@ static void check_inodes(struct ns *ns)
 	}
 }
 
+static void report_count(struct checker *c, u64 ino, const char *fmt, u64 a, u64 b)
+{
+	char what[96];
+
+	snprintf(what, sizeof(what), fmt, (unsigned long long)a, (unsigned long long)b);
+	report_ino(c, ino, what);
+}
+
+static int by_oid(const void *a, const void *b)
+{
+	u64 x = *(const u64 *)a, y = ((const struct ns_lineage *)b)->oid;
+
+	return x < y ? -1 : x > y;
+}
+
+static void check_lineages(struct ns *ns)
+{
+	for (size_t i = 0; i < ns->nlineages; i++) {
+		const struct ns_lineage *l = &ns->lineages[i];
+		const struct ns_inode *n = l->head ? find_inode(ns, l->owner) : NULL;
+
+		if (!n || n->lineage != l->oid)
+			report_ino(ns->c, l->oid, "versions without a file that owns them");
+		else if (l->seen_versions != n->versions)
+			report_count(ns->c, n->ino, "version count %llu, version items end at %llu", n->versions,
+				     l->seen_versions);
+		else if (n->versions && l->last_history != n->history)
+			report_ino(ns->c, n->ino, "latest history object disagrees with the last version");
+		if (find_inode(ns, l->oid))
+			report_ino(ns->c, l->oid, "lineage shares its number with an inode");
+	}
+	for (size_t i = 0; i < ns->ninodes; i++) {
+		const struct ns_inode *n = &ns->inodes[i];
+
+		if (n->lineage ? !bsearch(&n->lineage, ns->lineages, ns->nlineages, sizeof(*ns->lineages), by_oid)
+			       : n->versions)
+			report_ino(ns->c, n->ino, "versions recorded without their lineage");
+	}
+	for (size_t i = 0; i < ns->ngraves; i++) {
+		const struct ns_inode *n = find_inode(ns, ns->graves[i].ino);
+
+		if (n && !n->retired)
+			report_ino(ns->c, ns->graves[i].dir, "grave points to a file that is not kept");
+	}
+}
+
 static void check_namespace(struct checker *c, u64 root, unsigned int level, bool main_branch)
 {
 	struct ns ns = { .c = c };
@@ -610,10 +723,13 @@ static void check_namespace(struct checker *c, u64 root, unsigned int level, boo
 	count_references(&ns);
 	mark_orphans(&ns);
 	check_inodes(&ns);
+	check_lineages(&ns);
 	check_histories(&ns);
 	check_index(&ns, main_branch);
 	free(ns.vrefs);
 	free(ns.irefs);
+	free(ns.lineages);
+	free(ns.graves);
 	free(ns.histories);
 	free(ns.loose);
 	free(ns.inodes);

@@ -108,6 +108,7 @@ static int tlfs_sync_fs(struct super_block *sb, int wait)
 
 static void free_fs(struct tlfs_fs *fs)
 {
+	tlfs_moved_free(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	kfree(fs);
@@ -259,6 +260,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	mutex_init(&fs->log_lock);
 	xa_init(&fs->name_changed);
 	xa_init(&fs->vers_changed);
+	spin_lock_init(&fs->moved_lock);
+	INIT_LIST_HEAD(&fs->moved);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);

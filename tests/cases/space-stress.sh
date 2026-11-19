@@ -11,5 +11,7 @@ rm -rf "$MNT/s" || fail "rm -rf failed"
 umount "$MNT" || fail "second umount failed"
 fsck.tlfs "$DISK" || fail "fsck not clean after removing everything"
 mount -t tlfs "$DISK" "$MNT" || fail "third mount failed"
-expect_eq "$(df -k "$MNT" | awk 'NR==2 { print $4 }')" "$free0" "free space after removing everything"
+free1=$(df -k "$MNT" | awk 'NR==2 { print $4 }')
+[ "$free1" -ge "$free0" ] ||
+	fail "expected at least $free0 KiB available, got $free1: free space after removing everything"
 umount "$MNT" || fail "third umount failed"

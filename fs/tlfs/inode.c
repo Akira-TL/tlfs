@@ -20,6 +20,8 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->state = 0;
 	ti->versions = 0;
 	ti->history = 0;
+	ti->lineage = 0;
+	ti->retired = false;
 	return &ti->vfs;
 }
 
@@ -125,6 +127,8 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
 	ti->versions = le64_to_cpu(it->versions);
 	ti->history = le64_to_cpu(it->history);
+	ti->lineage = le64_to_cpu(it->lineage);
+	ti->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 }
 
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
@@ -142,6 +146,8 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->dir_seq = cpu_to_le64(ti->dir_seq);
 	item->versions = cpu_to_le64(ti->versions);
 	item->history = cpu_to_le64(ti->history);
+	item->lineage = cpu_to_le64(ti->lineage);
+	item->state = cpu_to_le64(ti->retired ? TLFS_INODE_RETIRED : 0);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
 	item->gid = cpu_to_le32(i_gid_read(inode));
@@ -307,42 +313,40 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 	return err ? err : tlfs_op_delete(op, &key);
 }
 
-static int delete_items(struct inode *inode)
+int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 {
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	struct tlfs_key after = { inode->i_ino, 0, 0 }, key;
-	struct tlfs_op op;
-	u8 *buf;
+	struct tlfs_key after = { ino, 0, 0 }, key;
+	struct tlfs_extent ext;
+	u64 blocks = 0;
 	u16 size;
-	int err;
+	int err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
 
-	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
-	if (!buf)
-		return -ENOMEM;
-	err = tlfs_op_begin(fs, &op);
-	if (err)
-		goto out;
-	for (;;) {
-		err = tlfs_op_next(&op, &after, &key, buf, TLFS_MAX_ITEM, &size);
-		if (err == -ENOENT || (!err && key.objectid != inode->i_ino)) {
+	while (!err) {
+		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && key.objectid != ino)) {
 			err = 0;
 			break;
 		}
-		if (!err && key.type == TLFS_VERSION_KEY && size == sizeof(struct tlfs_version_item))
-			err = tlfs_op_drop_version(&op, key.objectid, key.offset, (struct tlfs_version_item *)buf);
-		else if (!err)
-			err = tlfs_op_delete(&op, &key);
-		if (err)
-			break;
-		if (key.type == TLFS_INODE_KEY)
-			fs->inode_count--;
+		if (!err && key.type == TLFS_EXTENT_KEY && size == sizeof(ext) && ext.bytenr)
+			blocks += le64_to_cpu(ext.blocks);
+		if (!err || err == -EOVERFLOW)
+			err = tlfs_op_delete(op, &key);
+		if (!err && key.type == TLFS_INODE_KEY)
+			op->fs->inode_count--;
 	}
-	if (!err)
-		err = tlfs_op_drop_orphan(&op, inode->i_ino);
-	tlfs_op_end(&op, err);
-out:
-	kfree(buf);
-	return err;
+	if (history)
+		op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+	return err ? err : tlfs_op_drop_orphan(op, ino);
+}
+
+static int delete_items(struct inode *inode)
+{
+	struct tlfs_op op;
+	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+
+	if (err)
+		return err;
+	return tlfs_op_end(&op, tlfs_op_delete_inode(&op, inode->i_ino, TLFS_I(inode)->lineage, false));
 }
 
 void tlfs_evict_inode(struct inode *inode)
@@ -351,7 +355,7 @@ void tlfs_evict_inode(struct inode *inode)
 	tlfs_unpend(inode, 0, U64_MAX);
 	xa_destroy(&TLFS_I(inode)->pending);
 	if (!inode->i_nlink && !is_bad_inode(inode)) {
-		int err = delete_items(inode);
+		int err = TLFS_I(inode)->retired ? tlfs_retire(inode) : delete_items(inode);
 
 		if (err && err != -EROFS)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);

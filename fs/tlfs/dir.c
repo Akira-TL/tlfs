@@ -193,11 +193,55 @@ static loff_t tlfs_dir_llseek(struct file *file, loff_t offset, int whence)
 	return pos;
 }
 
+static struct inode *moved_source(struct inode *dir, const struct qstr *name)
+{
+	u64 ino = tlfs_moved_take(TLFS_FS(dir->i_sb), dir->i_ino, name);
+	struct inode *src;
+
+	if (!ino)
+		return NULL;
+	src = tlfs_iget(dir->i_sb, ino);
+	if (IS_ERR(src))
+		return NULL;
+	if (!S_ISREG(src->i_mode) || !src->i_nlink) {
+		iput(src);
+		return NULL;
+	}
+	inode_lock(src);
+	if (tlfs_version_seal(src)) {
+		inode_unlock(src);
+		iput(src);
+		return NULL;
+	}
+	return src;
+}
+
+static void put_source(struct inode *src)
+{
+	if (!src)
+		return;
+	inode_unlock(src);
+	iput(src);
+}
+
+static int inherit(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *src,
+		   struct inode *inode)
+{
+	struct tlfs_heir h;
+	int err;
+
+	if (!src)
+		return tlfs_op_inherit_grave(op, dir, name, inode);
+	tlfs_heir_of(&h, src);
+	err = tlfs_op_take_lineage(op, &h, inode);
+	return err ? err : tlfs_op_leave_lineage(op, src);
+}
+
 static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
 		const char *symname)
 {
 	unsigned int len = symname ? strlen(symname) : 0;
-	struct inode *inode;
+	struct inode *inode, *src = NULL;
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
@@ -210,6 +254,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		kfree(buf);
 		return PTR_ERR(inode);
 	}
+	if (S_ISREG(mode))
+		src = moved_source(dir, &dentry->d_name);
 	if (symname) {
 		inode->i_size = len;
 		inode->i_link = kmemdup_nul(symname, len, GFP_NOFS);
@@ -226,6 +272,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		err = tlfs_op_write_symlink(&op, inode, symname, len);
 	if (!err)
 		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+	if (!err && S_ISREG(mode))
+		err = inherit(&op, dir, &dentry->d_name, src, inode);
 	if (!err) {
 		if (S_ISDIR(mode))
 			inc_nlink(dir);
@@ -239,10 +287,12 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	err = tlfs_op_end(&op, err);
 	if (err)
 		goto fail;
+	put_source(src);
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
 	return 0;
 fail:
+	put_source(src);
 	kfree(buf);
 	tlfs_discard_inode(inode);
 	return err;
@@ -361,6 +411,8 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 		}
 		if (!err && !inode->i_nlink)
 			err = tlfs_op_add_orphan(&op, inode);
+		if (!err && !inode->i_nlink)
+			err = tlfs_op_bury(&op, dir, &dentry->d_name, inode);
 		if (!err)
 			err = tlfs_op_write_inode(&op, dir, false);
 		err = tlfs_op_end(&op, err);
@@ -371,6 +423,10 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 
 static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 {
+	struct inode *inode = d_inode(dentry);
+
+	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
+		tlfs_version_seal(inode);
 	return drop_entry(dir, dentry);
 }
 
@@ -451,10 +507,29 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *o
 	return write_all(op, (struct inode *[]){ old, new, old_dir, new_dir }, 4);
 }
 
+static int follow_save(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *old,
+		       struct inode *new, bool fresh)
+{
+	struct tlfs_heir h;
+	int err;
+
+	if (new && (!S_ISREG(new->i_mode) || new->i_nlink))
+		return 0;
+	if (!new)
+		return fresh ? tlfs_op_inherit_grave(op, dir, name, old) : 0;
+	if (!fresh)
+		return tlfs_op_bury(op, dir, name, new);
+	tlfs_heir_of(&h, new);
+	err = tlfs_op_take_lineage(op, &h, old);
+	return err ? err : tlfs_op_leave_lineage(op, new);
+}
+
 static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old_dentry,
 		       struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
 {
-	struct inode *new = d_inode(new_dentry);
+	struct inode *old = d_inode(old_dentry), *new = d_inode(new_dentry);
+	bool plain = !(flags & RENAME_EXCHANGE), fresh = plain && tlfs_fresh(old);
+	bool backup = plain && old_dir == new_dir && S_ISREG(old->i_mode);
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
@@ -466,10 +541,22 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
+	if (plain && new && S_ISREG(new->i_mode) && new->i_nlink == 1)
+		tlfs_version_seal(new);
+	if (backup)
+		tlfs_version_seal(old);
 	err = tlfs_op_begin(TLFS_FS(old_dir->i_sb), &op);
-	if (!err)
-		err = tlfs_op_end(&op, do_rename(&op, old_dir, old_dentry, new_dir, new_dentry, flags, buf));
+	if (!err) {
+		err = do_rename(&op, old_dir, old_dentry, new_dir, new_dentry, flags, buf);
+		if (!err && plain)
+			err = follow_save(&op, new_dir, &new_dentry->d_name, old, new, fresh);
+		err = tlfs_op_end(&op, err);
+	}
 	kfree(buf);
+	if (!err && backup && TLFS_I(old)->versions)
+		tlfs_moved_note(TLFS_FS(old_dir->i_sb), old_dir->i_ino, &old_dentry->d_name, old->i_ino);
+	if (!err && fresh && TLFS_I(old)->versions)
+		tlfs_version_seal(old);
 	return err;
 }
 

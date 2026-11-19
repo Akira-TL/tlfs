@@ -46,6 +46,8 @@
 #define TLFS_ORPHAN_KEY		7
 #define TLFS_VERSION_KEY	8
 #define TLFS_HISTORY_KEY	9
+#define TLFS_GRAVE_KEY		10
+#define TLFS_LINEAGE_KEY	11
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -194,7 +196,9 @@ struct tlfs_inode_item {
 	struct tlfs_timespec btime;
 	__le64 versions;
 	__le64 history;
-	__le64 reserved[6];
+	__le64 lineage;
+	__le64 state;
+	__le64 reserved[4];
 };
 
 struct tlfs_dirent {
@@ -229,8 +233,20 @@ struct tlfs_version_item {
 };
 
 struct tlfs_history_item {
-	__le64 ino;
+	__le64 lineage;
 	__le64 version;
+};
+
+#define TLFS_INODE_RETIRED	1
+
+struct tlfs_lineage_item {
+	__le64 owner;
+};
+
+struct tlfs_grave {
+	__le64 ino;
+	__le16 name_len;
+	__u8 reserved[6];
 };
 
 struct tlfs_log_version {

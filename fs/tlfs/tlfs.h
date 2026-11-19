@@ -18,6 +18,8 @@ struct file_kattr;
 #define TLFS_COMMIT_SECS 5
 #define TLFS_WRITE_CHUNK 256
 #define TLFS_UNSEALED 0
+#define TLFS_SAVE_WINDOW (10 * HZ)
+#define TLFS_MOVED_MAX 64
 #define TLFS_FL_MASK (FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL)
 
 enum { BH_TlfsChecked = BH_PrivateStart };
@@ -77,6 +79,10 @@ struct tlfs_fs {
 	struct xarray vers_changed;
 	bool names_lost;
 
+	spinlock_t moved_lock;
+	struct list_head moved;
+	unsigned int nmoved;
+
 	struct workqueue_struct *endio_wq;
 	spinlock_t endio_lock;
 	struct list_head endio_list;
@@ -93,6 +99,15 @@ struct tlfs_inode {
 	struct xarray pending;
 	atomic_long_t npending;
 	unsigned long state;
+	u64 versions;
+	u64 history;
+	u64 lineage;
+	bool retired;
+};
+
+struct tlfs_heir {
+	u64 ino;
+	u64 lineage;
 	u64 versions;
 	u64 history;
 };
@@ -197,7 +212,21 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 void tlfs_history_check(struct tlfs_fs *fs);
 u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
 void tlfs_history_work(struct work_struct *work);
-int tlfs_op_drop_version(struct tlfs_op *op, u64 ino, u64 version, const struct tlfs_version_item *item);
+int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);
+int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
+u64 tlfs_new_oid(struct tlfs_fs *fs);
+void tlfs_heir_of(struct tlfs_heir *h, struct inode *inode);
+int tlfs_op_take_lineage(struct tlfs_op *op, const struct tlfs_heir *from, struct inode *to);
+int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode);
+int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history);
+void tlfs_moved_note(struct tlfs_fs *fs, u64 dir, const struct qstr *name, u64 ino);
+u64 tlfs_moved_take(struct tlfs_fs *fs, u64 dir, const struct qstr *name);
+void tlfs_moved_free(struct tlfs_fs *fs);
+int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
+int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
+bool tlfs_fresh(struct inode *inode);
+int tlfs_retire(struct inode *inode);
+bool tlfs_op_retiring(struct tlfs_op *op, u64 ino);
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
 long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);
