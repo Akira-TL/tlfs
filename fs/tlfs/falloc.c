@@ -75,6 +75,8 @@ static int allocate(struct inode *inode, u64 first, u64 end)
 			err = fill_hole(&op, inode, cur, x.first);
 		cur = x.first + x.count;
 	}
+	if (!err && op.changed)
+		err = tlfs_op_write_inode(&op, inode, false);
 	return tlfs_op_end(&op, err);
 }
 

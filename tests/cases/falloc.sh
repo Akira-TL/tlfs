@@ -5,6 +5,7 @@ mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 dd if=/dev/urandom of=/tmp/d bs=1k count=64 2>/dev/null && cp /tmp/d "$MNT/f" && sync || fail "setup failed"
 blocks0=$(stat -c %b "$MNT/f")
 tlfs-test falloc "$MNT/f" 1 65536 1048576 || fail "keep-size preallocation failed"
+sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "committed state after preallocation"; }
 expect_eq "$(stat -c %s "$MNT/f")" "65536" "size after keep-size preallocation"
 [ "$(stat -c %b "$MNT/f")" -ge $((blocks0 + 2048)) ] || fail "preallocation did not add blocks"
 tlfs-test falloc "$MNT/f" 3 0 16384 || fail "punch hole failed"
