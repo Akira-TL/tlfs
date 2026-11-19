@@ -382,7 +382,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, NULL, NULL);
 	else
 		err = tlfs_zero_eof(inode, inode->i_size, size);
-	if (!err && !shrink)
+	if (!err && size > TLFS_I(inode)->disk_size)
 		err = filemap_write_and_wait_range(inode->i_mapping, TLFS_I(inode)->disk_size, size - 1);
 	if (err)
 		return err;
@@ -395,7 +395,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	err = shrink ? tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0) : 0;
 	if (shrink)
 		tlfs_unpend(inode, keep, U64_MAX);
-	TLFS_I(inode)->disk_size = shrink ? min_t(u64, TLFS_I(inode)->disk_size, size) : size;
+	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)
 		err = tlfs_op_write_inode(&op, inode, false);
