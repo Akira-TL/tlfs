@@ -88,8 +88,10 @@ static int write_size(struct inode *inode, loff_t size, bool shrink)
 {
 	struct tlfs_op op;
 	loff_t old;
-	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	int err = shrink ? 0 : filemap_write_and_wait_range(inode->i_mapping, TLFS_I(inode)->disk_size, size - 1);
 
+	if (!err)
+		err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
 	if (err)
 		return err;
 	old = i_size_read(inode);
@@ -175,7 +177,8 @@ static int move_extent(struct tlfs_op *op, struct inode *inode, struct tlfs_ext 
 
 static int flush_from(struct inode *inode, loff_t offset)
 {
-	int err = filemap_write_and_wait_range(inode->i_mapping, offset, LLONG_MAX);
+	loff_t from = min_t(loff_t, offset, TLFS_I(inode)->disk_size);
+	int err = filemap_write_and_wait_range(inode->i_mapping, from, LLONG_MAX);
 
 	if (!err)
 		truncate_pagecache(inode, offset);

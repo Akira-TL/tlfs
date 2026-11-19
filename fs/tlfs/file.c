@@ -382,6 +382,8 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, NULL, NULL);
 	else
 		err = tlfs_zero_eof(inode, inode->i_size, size);
+	if (!err && !shrink)
+		err = filemap_write_and_wait_range(inode->i_mapping, TLFS_I(inode)->disk_size, size - 1);
 	if (err)
 		return err;
 	truncate_setsize(inode, size);
