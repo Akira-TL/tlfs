@@ -197,12 +197,18 @@ const struct iomap_ops tlfs_iomap_ops = {
 
 #define TLFS_ENDIO_BATCH 64
 
+static bool in_place(struct iomap_ioend *ioend)
+{
+	return ioend->io_flags & IOMAP_IOEND_SHARED;
+}
+
 static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 {
 	tlfs_unpend(ioend->io_inode, ioend->io_offset >> TLFS_BLOCK_SHIFT,
 		    DIV_ROUND_UP(ioend->io_offset + ioend->io_size, TLFS_BLOCK_SIZE));
-	tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
-		       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
+	if (!in_place(ioend))
+		tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+			       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
 }
 
 static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
@@ -211,12 +217,14 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	u64 bytenr = ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	u64 first = ioend->io_offset >> TLFS_BLOCK_SHIFT;
 	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
-	int err;
+	int err = 0;
 
 	tlfs_unpend(inode, first, first + count);
-	tlfs_claim(op->fs, bytenr, count);
 	op->changed = true;
-	err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
+	if (!in_place(ioend)) {
+		tlfs_claim(op->fs, bytenr, count);
+		err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
+	}
 	TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
 					  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
 	return err ? err : tlfs_op_write_inode(op, inode, false);
@@ -292,6 +300,27 @@ void tlfs_endio_exit(struct tlfs_fs *fs)
 		destroy_workqueue(fs->endio_wq);
 }
 
+static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	u64 block = pos >> TLFS_BLOCK_SHIFT, n;
+	struct tlfs_ext x;
+
+	if (!(TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_find_extent(fs, NULL, inode->i_ino, block, &x) ||
+	    x.first > block || (x.flags & TLFS_EXTENT_UNWRITTEN) || tlfs_kept(inode, x.flags))
+		return false;
+	n = x.first + x.count - block;
+	if (!tlfs_sole_owner(fs, x.bytenr + block - x.first, n))
+		return false;
+	map->type = IOMAP_MAPPED;
+	map->flags = IOMAP_F_SHARED;
+	map->bdev = inode->i_sb->s_bdev;
+	map->offset = block << TLFS_BLOCK_SHIFT;
+	map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
+	map->length = n << TLFS_BLOCK_SHIFT;
+	return true;
+}
+
 static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct folio *folio, u64 pos,
 				    unsigned int len, u64 end_pos)
 {
@@ -302,7 +331,8 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 
 	if (READ_ONCE(TLFS_FS(inode->i_sb)->shutdown))
 		return -EIO;
-	if (map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) {
+	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
+	    !map_in_place(inode, pos, map)) {
 		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
 		if (err)
 			return err;

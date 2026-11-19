@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <linux/falloc.h>
+#include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -744,6 +745,26 @@ static int bench(int argc, char **argv)
 	return failed;
 }
 
+static int where(const char *path)
+{
+	struct fiemap *fm = calloc(1, sizeof(*fm) + 64 * sizeof(struct fiemap_extent));
+	int fd = open(path, O_RDONLY);
+	unsigned int i;
+
+	if (fd < 0 || !fm)
+		return fail("open %s", path);
+	fm->fm_length = ~0ULL;
+	fm->fm_flags = FIEMAP_FLAG_SYNC;
+	fm->fm_extent_count = 64;
+	if (ioctl(fd, FS_IOC_FIEMAP, fm))
+		return fail("fiemap %s", path);
+	for (i = 0; i < fm->fm_mapped_extents; i++)
+		printf("%llu\n", (unsigned long long)fm->fm_extents[i].fe_physical);
+	free(fm);
+	close(fd);
+	return 0;
+}
+
 static int sync_files(int argc, char **argv)
 {
 	bool data_only = !strcmp(argv[1], "fdatasync");
@@ -776,6 +797,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && !strcmp(argv[1], "where"))
+		return where(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "bench"))
 		return bench(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "flags"))
@@ -815,6 +838,7 @@ int main(int argc, char **argv)
 			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n"
 			"       tlfs-test tmpfile DIR [LINKNAME]\n"
 			"       tlfs-test flags FILE [VALUE]\n"
-			"       tlfs-test bench DIR PROCS MIB\n");
+			"       tlfs-test bench DIR PROCS MIB\n"
+			"       tlfs-test where FILE\n");
 	return 2;
 }

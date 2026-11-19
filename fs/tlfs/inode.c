@@ -269,7 +269,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
 	ti->disk_size = 0;
-	ti->flags = 0;
+	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	set_ops(inode);
 	err = insert_inode_locked(inode);

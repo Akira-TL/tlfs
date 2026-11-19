@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <linux/fs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -16,7 +17,8 @@
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n");
+	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
+			"       tlfs versions [on|off] <file or directory>\n");
 	return 2;
 }
 
@@ -113,6 +115,28 @@ static int cmd_cat(const char *path, const char *want)
 	return rc;
 }
 
+static int cmd_versions(const char *path, const char *mode)
+{
+	int fd = open_file(path), flags = 0, rc = 0;
+
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, FS_IOC_GETFLAGS, &flags)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		rc = 1;
+	} else if (!mode) {
+		printf("%s\n", flags & FS_NOCOW_FL ? "off" : "on");
+	} else {
+		flags = !strcmp(mode, "off") ? flags | FS_NOCOW_FL : flags & ~FS_NOCOW_FL;
+		if (ioctl(fd, FS_IOC_SETFLAGS, &flags)) {
+			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+			rc = 1;
+		}
+	}
+	close(fd);
+	return rc;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && !strcmp(argv[1], "log"))
@@ -121,5 +145,9 @@ int main(int argc, char **argv)
 		return cmd_cat(argv[2], NULL);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-v"))
 		return cmd_cat(argv[4], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "versions"))
+		return cmd_versions(argv[2], NULL);
+	if (argc == 4 && !strcmp(argv[1], "versions") && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")))
+		return cmd_versions(argv[3], argv[2]);
 	return usage();
 }

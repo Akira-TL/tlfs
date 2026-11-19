@@ -114,7 +114,8 @@ int tlfs_version_seal(struct inode *inode)
 	u64 history;
 	int err;
 
-	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state))
+	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state) ||
+	    (ti->flags & FS_NOCOW_FL))
 		return 0;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)

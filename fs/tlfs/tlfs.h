@@ -20,7 +20,8 @@ struct file_kattr;
 #define TLFS_UNSEALED 0
 #define TLFS_SAVE_WINDOW (10 * HZ)
 #define TLFS_MOVED_MAX 64
-#define TLFS_FL_MASK (FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL)
+#define TLFS_FL_MASK \
+	(FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL | FS_NOCOW_FL)
 
 enum { BH_TlfsChecked = BH_PrivateStart };
 BUFFER_FNS(TlfsChecked, tlfs_checked)
@@ -160,6 +161,7 @@ void tlfs_space_free(struct tlfs_fs *fs);
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr);
 int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count);
 bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr);
+bool tlfs_sole_owner(struct tlfs_fs *fs, u64 bnr, u64 count);
 void tlfs_forget_dirty(struct tlfs_fs *fs, u64 bnr);
 int tlfs_mark_logged(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_clear_logged(struct tlfs_fs *fs);

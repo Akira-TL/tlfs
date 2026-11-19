@@ -189,6 +189,23 @@ int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count)
 	return err;
 }
 
+bool tlfs_sole_owner(struct tlfs_fs *fs, u64 bnr, u64 count)
+{
+	struct rc_page *rp;
+	bool sole = true;
+	int err = 0;
+	u64 b;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = bnr; sole && b < bnr + count; b++) {
+		rp = page_of(fs, b, &i, &err);
+		sole = rp && rp->count[i] == 1;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return sole;
+}
+
 bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr)
 {
 	struct rc_page *rp = xa_load(&fs->rc_cache, bnr / PER);

@@ -150,7 +150,8 @@ static bool worth_keeping(struct tlfs_fs *fs, struct inode *inode)
 {
 	u64 blocks = inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9);
 
-	return S_ISREG(inode->i_mode) && TLFS_I(inode)->versions && blocks <= fs->history_limit / 10;
+	return S_ISREG(inode->i_mode) && TLFS_I(inode)->versions && !(TLFS_I(inode)->flags & FS_NOCOW_FL) &&
+	       blocks <= fs->history_limit / 10;
 }
 
 int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
