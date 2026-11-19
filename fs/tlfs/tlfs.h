@@ -60,6 +60,8 @@ struct tlfs_fs {
 	u64 inode_count;
 	u64 history_blocks;
 	u64 line_bytes;
+	u64 next_group;
+	struct mutex edit_lock;
 	struct xarray lines_pending;
 	struct work_struct lines_work;
 	u64 next_seq;
@@ -214,6 +216,7 @@ void tlfs_mark_unsealed(struct inode *inode);
 bool tlfs_kept(struct inode *inode, u64 flags);
 int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags);
 int tlfs_version_seal(struct inode *inode);
+int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group);
 int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks);
 long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 struct tlfs_read_version_arg;
@@ -233,6 +236,10 @@ long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, con
 void tlfs_lines_queue(struct inode *inode);
 struct tlfs_lines_arg;
 long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg);
+struct tlfs_edit_arg;
+struct tlfs_group_info;
+long tlfs_edit_ioctl(struct file *file, struct tlfs_edit_arg __user *uarg);
+long tlfs_group_ioctl(struct file *file, struct tlfs_group_info __user *uarg);
 void tlfs_lines_work(struct work_struct *work);
 int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
 void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);

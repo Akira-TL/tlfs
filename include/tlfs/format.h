@@ -31,6 +31,7 @@
 #define TLFS_ROOT_TREE		0
 #define TLFS_ORPHAN_OBJECTID	2
 #define TLFS_HISTORY_OBJECTID	3
+#define TLFS_GROUP_OBJECTID	4
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -52,6 +53,7 @@
 #define TLFS_LINE_KEY		13
 #define TLFS_LINEVER_KEY	14
 #define TLFS_LINESTATE_KEY	15
+#define TLFS_GROUP_KEY		16
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -88,7 +90,8 @@ struct tlfs_super {
 	__le64 next_seq;
 	__le64 history_percent;
 	__le64 line_bytes;
-	__le64 reserved[27];
+	__le64 next_group;
+	__le64 reserved[26];
 };
 
 struct tlfs_rc_page {
@@ -237,7 +240,7 @@ struct tlfs_version_item {
 	__le64 seq;
 	__le64 flags;
 	__le64 first_rec;
-	__le64 reserved[1];
+	__le64 group;
 };
 
 #define TLFS_VERSION_LINES	1
@@ -320,6 +323,26 @@ struct tlfs_line_state {
 	__le64 next_line;
 	__le64 converted;
 	__le64 since_checkpoint;
+};
+
+#define TLFS_GROUP_FILES	64
+#define TLFS_GROUP_AGENT	64
+#define TLFS_GROUPS_KEPT	100000
+
+struct tlfs_group_file {
+	__le64 ino;
+	__le64 lineage;
+	__le64 version;
+};
+
+struct tlfs_group {
+	struct tlfs_timespec time;
+	__le32 uid;
+	__le32 pid;
+	char comm[16];
+	__le16 nfiles;
+	__le16 agent_len;
+	__u8 reserved[4];
 };
 
 struct tlfs_log_version {

@@ -28,7 +28,9 @@ static int usage(void)
 			"       tlfs ls [-c change | -t seconds] <directory>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
-			"       tlfs blame [-v version] <file>\n");
+			"       tlfs blame [-v version] <file>\n"
+			"       tlfs edit [-a agent] <file> <base> <start> <count> <new lines|-> ...\n"
+			"       tlfs group <id> <any path on the volume>\n");
 	return 2;
 }
 
@@ -48,9 +50,11 @@ static void print_version(const struct tlfs_version_info *v)
 	struct tm tm;
 
 	strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
-	printf("version %llu  size %llu  %s.%09u  uid %u  gid %u  pid %u  %.*s%s\n", (unsigned long long)v->version,
-	       (unsigned long long)v->size, when, v->time_nsec, v->uid, v->gid, v->pid, TLFS_COMM_LEN, v->comm,
-	       (v->flags & TLFS_VERSION_INFO_LINES) ? "  lines" : "");
+	printf("version %llu  size %llu  %s.%09u  uid %u  gid %u  pid %u  %.*s", (unsigned long long)v->version,
+	       (unsigned long long)v->size, when, v->time_nsec, v->uid, v->gid, v->pid, TLFS_COMM_LEN, v->comm);
+	if (v->group)
+		printf("  group %llu", (unsigned long long)v->group);
+	printf("%s\n", (v->flags & TLFS_VERSION_INFO_LINES) ? "  lines" : "");
 }
 
 static const char *const op_names[] = { "?", "add", "remove", "rename", "replace", "exchange", "move-out", "move-in" };
@@ -376,6 +380,14 @@ int main(int argc, char **argv)
 		if (argc == 3 || (argc == 5 && from) || (argc == 7 && from && to))
 			return cmd_diff(argv[argc - 1], from, to);
 	}
+	if (argc >= 3 && !strcmp(argv[1], "edit")) {
+		int rc = cmd_edit(argc - 2, argv + 2);
+
+		if (rc != 2)
+			return rc;
+	}
+	if (argc == 4 && !strcmp(argv[1], "group"))
+		return cmd_group(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "blame"))
 		return cmd_blame(argv[2], NULL);
 	if (argc == 5 && !strcmp(argv[1], "blame") && !strcmp(argv[2], "-v"))

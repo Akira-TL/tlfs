@@ -7,6 +7,8 @@
 #include <linux/statfs.h>
 #include <linux/uaccess.h>
 
+#include <tlfs/ioctl.h>
+
 #include "tlfs.h"
 
 struct tlfs_mount_opts {
@@ -52,6 +54,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->inode_count = le64_to_cpu(best.inode_count);
 	fs->history_blocks = le64_to_cpu(best.history_blocks);
 	fs->line_bytes = le64_to_cpu(best.line_bytes);
+	fs->next_group = le64_to_cpu(best.next_group) ?: 1;
 	fs->next_seq = le64_to_cpu(best.next_seq);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
@@ -185,6 +188,10 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (get_user(flags, (u32 __user *)arg))
 			return -EFAULT;
 		return shutdown_fs(sb, flags);
+	case TLFS_IOC_EDIT:
+		return tlfs_edit_ioctl(file, (struct tlfs_edit_arg __user *)arg);
+	case TLFS_IOC_GROUP:
+		return tlfs_group_ioctl(file, (struct tlfs_group_info __user *)arg);
 	default:
 		if (S_ISDIR(file_inode(file)->i_mode))
 			return tlfs_dir_ioctl(file, cmd, arg);
@@ -282,6 +289,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);
 	mutex_init(&fs->alloc_lock);
+	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);
 	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);

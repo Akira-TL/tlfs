@@ -103,32 +103,18 @@ static int put_index(struct tlfs_op *op, u64 lineage, u64 version, u64 seq)
 	return err;
 }
 
-int tlfs_version_seal(struct inode *inode)
+int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
 {
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_fs *fs = op->fs;
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_version_item item;
 	struct timespec64 now;
 	struct tlfs_key key;
-	struct tlfs_op op;
 	u64 history;
-	int err;
+	int err = ensure_lineage(op, inode);
 
-	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state) ||
-	    (ti->flags & FS_NOCOW_FL))
-		return 0;
-	err = filemap_write_and_wait(inode->i_mapping);
-	if (!err)
-		err = tlfs_op_begin(fs, &op);
-	if (err) {
-		tlfs_mark_unsealed(inode);
+	if (err)
 		return err;
-	}
-	err = ensure_lineage(&op, inode);
-	if (err) {
-		tlfs_mark_unsealed(inode);
-		return tlfs_op_end(&op, err);
-	}
 	history = tlfs_new_oid(fs);
 	ktime_get_real_ts64(&now);
 	memset(&item, 0, sizeof(item));
@@ -141,17 +127,39 @@ int tlfs_version_seal(struct inode *inode)
 	item.pid = cpu_to_le32(task_tgid_nr(current));
 	strscpy_pad(item.comm, current->comm);
 	item.seq = cpu_to_le64(fs->next_seq);
+	item.group = cpu_to_le64(group);
 	key = (struct tlfs_key){ ti->lineage, TLFS_VERSION_KEY, ti->versions + 1 };
-	err = tlfs_op_put(&op, &key, &item, sizeof(item), false);
+	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
 	if (!err)
-		err = put_index(&op, ti->lineage, ti->versions + 1, fs->next_seq);
-	if (!err) {
-		ti->versions++;
-		ti->history = history;
-		note_change(fs, inode->i_ino, ti->versions);
-		err = tlfs_op_write_inode(&op, inode, false);
+		err = put_index(op, ti->lineage, ti->versions + 1, fs->next_seq);
+	if (err)
+		return err;
+	ti->versions++;
+	ti->history = history;
+	note_change(fs, inode->i_ino, ti->versions);
+	return tlfs_op_write_inode(op, inode, false);
+}
+
+int tlfs_version_seal(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_op op;
+	int err;
+
+	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state) ||
+	    (ti->flags & FS_NOCOW_FL))
+		return 0;
+	err = filemap_write_and_wait(inode->i_mapping);
+	if (!err)
+		err = tlfs_op_begin(fs, &op);
+	if (err) {
+		tlfs_mark_unsealed(inode);
+		return err;
 	}
-	err = tlfs_op_end(&op, err);
+	err = tlfs_op_end(&op, tlfs_op_seal(&op, inode, 0));
+	if (err)
+		tlfs_mark_unsealed(inode);
 	if (!err) {
 		tlfs_history_check(fs);
 		tlfs_lines_queue(inode);
@@ -471,6 +479,7 @@ static void fill_info(struct tlfs_version_info *info, u64 version, const struct 
 	memcpy(info->comm, item->comm, sizeof(info->comm));
 	if (le64_to_cpu(item->flags) & TLFS_VERSION_LINES)
 		info->flags = TLFS_VERSION_INFO_LINES;
+	info->group = le64_to_cpu(item->group);
 }
 
 static long list_versions(struct inode *inode, struct tlfs_versions_arg __user *uarg)

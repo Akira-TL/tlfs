@@ -18,6 +18,7 @@ struct tlfs_version_info {
 	char comm[TLFS_COMM_LEN];
 	__u32 flags;
 	__u32 reserved;
+	__u64 group;
 };
 
 #define TLFS_VERSION_INFO_LINES 1
@@ -98,9 +99,48 @@ struct tlfs_lines_arg {
 #define TLFS_LINES_INFO_CRLF	1
 #define TLFS_LINES_INFO_NOEOL	2
 
+struct tlfs_edit_range {
+	__u32 start;
+	__u32 count;
+	__u32 lines;
+	__u32 len;
+	__u64 text;
+};
+
+struct tlfs_edit_file {
+	__s32 fd;
+	__u32 nranges;
+	__u64 base;
+	__u64 ranges;
+	__u64 version;
+};
+
+struct tlfs_edit_arg {
+	__u64 files;
+	__u32 nfiles;
+	__u32 agent_len;
+	__u64 agent;
+	__u64 group;
+};
+
+struct tlfs_group_info {
+	__u64 group;
+	__s64 time_sec;
+	__u32 time_nsec;
+	__u32 uid;
+	__u32 pid;
+	__u32 nfiles;
+	char comm[TLFS_COMM_LEN];
+	char agent[64];
+	__u64 ino[64];
+	__u64 version[64];
+};
+
 #define TLFS_IOC_VERSIONS	_IOWR('T', 0xe0, struct tlfs_versions_arg)
 #define TLFS_IOC_READ_VERSION	_IOW('T', 0xe1, struct tlfs_read_version_arg)
 #define TLFS_IOC_LINES		_IOWR('T', 0xe4, struct tlfs_lines_arg)
+#define TLFS_IOC_EDIT		_IOWR('T', 0xe5, struct tlfs_edit_arg)
+#define TLFS_IOC_GROUP		_IOWR('T', 0xe6, struct tlfs_group_info)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/bio.h>
+#include <linux/blkdev.h>
+#include <linux/file.h>
 #include <linux/slab.h>
 #include <linux/sort.h>
 #include <linux/unaligned.h>
@@ -1114,5 +1117,470 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 	kvfree(line);
 	kvfree(intro);
 	free_order(&o);
+	return err;
+}
+
+#define EDIT_RANGES 4096
+#define EDIT_TEXT (1U << 20)
+#define EDIT_RUNS (TLFS_LINES_FILE_MAX / TLFS_BLOCK_SIZE + 1)
+
+struct edit_file {
+	struct file *file;
+	struct inode *inode;
+	struct tlfs_edit_file req;
+	struct tlfs_edit_range *ranges;
+	char *text;
+	struct plan p;
+	u64 run_start[EDIT_RUNS];
+	u64 run_count[EDIT_RUNS];
+	u32 nruns;
+	u64 version;
+};
+
+static int edit_fetch(struct edit_file *f)
+{
+	u64 total = 0, at = 0;
+	u32 i;
+
+	if (!f->req.nranges || f->req.nranges > EDIT_RANGES)
+		return -EINVAL;
+	f->ranges = kvmalloc_array(f->req.nranges, sizeof(*f->ranges), GFP_KERNEL);
+	if (!f->ranges)
+		return -ENOMEM;
+	if (copy_from_user(f->ranges, u64_to_user_ptr(f->req.ranges), f->req.nranges * sizeof(*f->ranges)))
+		return -EFAULT;
+	for (i = 0; i < f->req.nranges; i++)
+		total += f->ranges[i].len;
+	if (total > EDIT_TEXT)
+		return -E2BIG;
+	f->text = kvmalloc(total + 1, GFP_KERNEL);
+	if (!f->text)
+		return -ENOMEM;
+	for (i = 0; i < f->req.nranges; i++) {
+		if (copy_from_user(f->text + at, u64_to_user_ptr(f->ranges[i].text), f->ranges[i].len))
+			return -EFAULT;
+		f->ranges[i].text = at;
+		at += f->ranges[i].len;
+	}
+	return 0;
+}
+
+static int put_eol(char *buf, u64 *pos, bool crlf)
+{
+	if (crlf)
+		buf[(*pos)++] = '\r';
+	buf[(*pos)++] = '\n';
+	return 0;
+}
+
+static int edit_build(struct tlfs_fs *fs, u64 lineage, u64 base_size, struct edit_file *f)
+{
+	struct order *o = &f->p.o;
+	bool crlf = o->flags & TLFS_LINES_CRLF;
+	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0;
+	u32 i, oi = 0, len, id, cap_hunks = 0, total = 0;
+	s64 shift = 0;
+	char *line;
+	int err = 0;
+
+	for (i = 0; i < f->req.nranges; i++) {
+		cap += f->ranges[i].len + 2 * (u64)f->ranges[i].lines;
+		total += f->ranges[i].lines;
+	}
+	if (cap > TLFS_LINES_FILE_MAX + EDIT_TEXT * 2)
+		return -EFBIG;
+	f->p.t.buf = kvmalloc(cap, GFP_KERNEL);
+	line = kvmalloc(LINE_ROOM, GFP_KERNEL);
+	if (!f->p.t.buf || !line) {
+		kvfree(line);
+		return -ENOMEM;
+	}
+	for (i = 0; !err && i <= f->req.nranges; i++) {
+		const struct tlfs_edit_range *r = i < f->req.nranges ? &f->ranges[i] : NULL;
+		u32 until = r ? r->start : o->n, k, done = 0;
+		const char *s, *end;
+
+		if (r && (r->start < oi || r->start > o->n || r->count > o->n - r->start)) {
+			err = r->start < oi ? -EINVAL : -ERANGE;
+			break;
+		}
+		for (; !err && oi < until; oi++) {
+			err = read_line(fs, NULL, lineage, o->rec[oi], f->p.t.buf + pos, &len, &id);
+			pos += len;
+			put_eol(f->p.t.buf, &pos, crlf);
+		}
+		if (!r || err)
+			break;
+		s = f->text + r->text;
+		end = s + r->len;
+		for (k = 0; k < r->lines; k++) {
+			const char *nl = memchr(s, '\n', end - s);
+
+			if (!nl || nl - s > LINE_ROOM) {
+				err = nl ? -E2BIG : -EINVAL;
+				break;
+			}
+			memcpy(f->p.t.buf + pos, s, nl - s);
+			pos += nl - s;
+			put_eol(f->p.t.buf, &pos, crlf);
+			s = nl + 1;
+			done++;
+		}
+		if (!err && s != end)
+			err = -EINVAL;
+		if (!err && (r->count || r->lines))
+			err = add_hunk(&f->p.hunks, &f->p.nhunks, &cap_hunks,
+				       (struct hunk){ r->start, r->count, r->start + shift, r->lines });
+		shift += (s64)r->lines - r->count;
+		oi = r->start + r->count;
+	}
+	kvfree(line);
+	if (err)
+		return err;
+	if ((o->flags & TLFS_LINES_NOEOL) && pos)
+		pos -= crlf ? 2 : 1;
+	if (pos > TLFS_LINES_FILE_MAX)
+		return -EFBIG;
+	f->p.t.len = pos;
+	err = split(&f->p.t);
+	if (err == -EINVAL)
+		return -EILSEQ;
+	if (err)
+		return err;
+	f->p.text = true;
+	f->p.prev = true;
+	return 0;
+}
+
+static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u64 len)
+{
+	struct page *page = alloc_page(GFP_KERNEL);
+	u64 off;
+	int err = page ? 0 : -ENOMEM;
+
+	for (off = 0; !err && off < len; off += TLFS_BLOCK_SIZE, bnr++) {
+		struct bio_vec bv;
+		struct bio bio;
+		u64 n = min_t(u64, TLFS_BLOCK_SIZE, len - off);
+
+		memcpy(page_address(page), data + off, n);
+		memset(page_address(page) + n, 0, TLFS_BLOCK_SIZE - n);
+		bio_init(&bio, bdev, &bv, 1, REQ_OP_WRITE);
+		bio.bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+		__bio_add_page(&bio, page, TLFS_BLOCK_SIZE, 0);
+		err = submit_bio_wait(&bio);
+		bio_uninit(&bio);
+	}
+	if (page)
+		__free_page(page);
+	return err;
+}
+
+static void edit_unreserve(struct tlfs_fs *fs, struct edit_file *f)
+{
+	while (f->nruns) {
+		f->nruns--;
+		tlfs_unreserve(fs, f->run_start[f->nruns], f->run_count[f->nruns]);
+	}
+}
+
+static int edit_write(struct tlfs_fs *fs, struct edit_file *f)
+{
+	u64 need = DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), done = 0;
+	int err = 0;
+
+	if (tlfs_avail_after_commit(fs, need) < (s64)need)
+		return -ENOSPC;
+	while (!err && done < need) {
+		u64 start, got;
+
+		err = tlfs_reserve(fs, need - done, &start, &got);
+		if (err)
+			break;
+		f->run_start[f->nruns] = start;
+		f->run_count[f->nruns++] = got;
+		err = write_blocks(f->inode->i_sb->s_bdev, start, f->p.t.buf + done * TLFS_BLOCK_SIZE,
+				   min_t(u64, got * TLFS_BLOCK_SIZE, f->p.t.len - done * TLFS_BLOCK_SIZE));
+		done += got;
+	}
+	if (!err)
+		err = blkdev_issue_flush(f->inode->i_sb->s_bdev);
+	if (err)
+		edit_unreserve(fs, f);
+	return err;
+}
+
+static int edit_apply(struct tlfs_op *op, struct edit_file *f, u64 group)
+{
+	struct inode *inode = f->inode;
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_line_state st;
+	u64 first = 0, lineage = ti->lineage, first_rec;
+	u32 i;
+	int err = tlfs_set_range(op, inode, DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), U64_MAX, 0, 0);
+
+	for (i = 0; !err && i < f->nruns; i++) {
+		tlfs_claim(op->fs, f->run_start[i], f->run_count[i]);
+		err = tlfs_set_range(op, inode, first, first + f->run_count[i], f->run_start[i], tlfs_stamp(inode, 0));
+		first += f->run_count[i];
+	}
+	f->nruns = 0;
+	if (err)
+		return err;
+	i_size_write(inode, f->p.t.len);
+	ti->disk_size = f->p.t.len;
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+	err = tlfs_op_seal(op, inode, group);
+	if (!err)
+		err = read_state(op->fs, op, lineage, &st);
+	if (err)
+		return err;
+	f->version = ti->versions;
+	first_rec = le64_to_cpu(st.next_rec);
+	err = store_plan(op, lineage, f->version, &f->p, &st);
+	if (!err)
+		err = set_lines_flag(op, lineage, f->version, first_rec);
+	st.converted = cpu_to_le64(f->version);
+	if (!err)
+		err = put_state(op, lineage, &st);
+	if (!err)
+		err = drop_old_history(op, lineage, f->version - 1);
+	if (!err && xa_is_err(xa_store(&op->fs->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+		op->fs->names_lost = true;
+	return err;
+}
+
+static int put_group(struct tlfs_op *op, u64 group, struct edit_file *files, u32 n, const char *agent, u32 alen)
+{
+	size_t size = sizeof(struct tlfs_group) + n * sizeof(struct tlfs_group_file) + alen;
+	struct tlfs_key key = { TLFS_GROUP_OBJECTID, TLFS_GROUP_KEY, group };
+	struct tlfs_group *g = kzalloc(size, GFP_KERNEL);
+	struct tlfs_group_file *gf = (struct tlfs_group_file *)(g + 1);
+	struct timespec64 now;
+	u32 i;
+	int err;
+
+	if (!g)
+		return -ENOMEM;
+	ktime_get_real_ts64(&now);
+	g->time.sec = cpu_to_le64(now.tv_sec);
+	g->time.nsec = cpu_to_le32(now.tv_nsec);
+	g->uid = cpu_to_le32(from_kuid(&init_user_ns, current_fsuid()));
+	g->pid = cpu_to_le32(task_tgid_nr(current));
+	strscpy_pad(g->comm, current->comm);
+	g->nfiles = cpu_to_le16(n);
+	g->agent_len = cpu_to_le16(alen);
+	for (i = 0; i < n; i++)
+		gf[i] = (struct tlfs_group_file){ cpu_to_le64(files[i].inode->i_ino),
+						  cpu_to_le64(TLFS_I(files[i].inode)->lineage),
+						  cpu_to_le64(files[i].version) };
+	memcpy(gf + n, agent, alen);
+	err = tlfs_op_put(op, &key, g, size, false);
+	kfree(g);
+	if (!err && group > TLFS_GROUPS_KEPT) {
+		key.offset = group - TLFS_GROUPS_KEPT;
+		err = tlfs_op_delete(op, &key);
+		if (err == -ENOENT)
+			err = 0;
+	}
+	return err;
+}
+
+static int edit_prepare(struct tlfs_fs *fs, struct edit_file *f)
+{
+	struct inode *inode = f->inode;
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_version_item item;
+	int err;
+
+	if (ti->flags & FS_NOCOW_FL)
+		return -EOPNOTSUPP;
+	err = filemap_write_and_wait(inode->i_mapping);
+	if (err)
+		return err;
+	if (test_bit(TLFS_UNSEALED, &ti->state) || f->req.base != ti->versions || !ti->versions)
+		return -ESTALE;
+	err = convert_inode(inode);
+	if (!err)
+		err = tlfs_lookup_version(fs, ti->lineage, f->req.base, &item);
+	if (err)
+		return err;
+	if (!(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
+		return le64_to_cpu(item.size) > TLFS_LINES_FILE_MAX ? -EFBIG : -EILSEQ;
+	err = load_order(fs, NULL, ti->lineage, f->req.base, &f->p.o);
+	if (!err)
+		err = fill_lines(fs, ti->lineage, &f->p.o);
+	if (!err)
+		err = edit_fetch(f);
+	return err ? err : edit_build(fs, ti->lineage, le64_to_cpu(item.size), f);
+}
+
+static int by_ino(const void *a, const void *b)
+{
+	u64 x = ((const struct edit_file *)a)->inode->i_ino, y = ((const struct edit_file *)b)->inode->i_ino;
+
+	return x < y ? -1 : x > y;
+}
+
+static void swap_files(void *a, void *b, int size)
+{
+	struct edit_file t;
+
+	memcpy(&t, a, sizeof(t));
+	memcpy(a, b, sizeof(t));
+	memcpy(b, &t, sizeof(t));
+}
+
+static int edit_run(struct tlfs_fs *fs, struct edit_file *files, u32 n, const char *agent, u32 alen, u64 *group)
+{
+	struct tlfs_op op;
+	u32 i, locked = 0, mapped = 0;
+	int err = 0;
+
+	mutex_lock(&fs->edit_lock);
+	for (; locked < n; locked++)
+		down_write_nest_lock(&files[locked].inode->i_rwsem, &fs->edit_lock);
+	for (i = 0; !err && i < n; i++)
+		err = edit_prepare(fs, &files[i]);
+	for (i = 0; !err && i < n; i++)
+		err = edit_write(fs, &files[i]);
+	for (; !err && mapped < n; mapped++)
+		down_write_nest_lock(&files[mapped].inode->i_mapping->invalidate_lock, &fs->edit_lock);
+	if (!err)
+		err = tlfs_op_begin(fs, &op);
+	if (!err) {
+		*group = fs->next_group;
+		for (i = 0; !err && i < n; i++)
+			err = edit_apply(&op, &files[i], *group);
+		if (!err)
+			err = put_group(&op, *group, files, n, agent, alen);
+		if (!err)
+			fs->next_group++;
+		err = tlfs_op_end(&op, err);
+	}
+	for (i = 0; i < mapped; i++) {
+		truncate_inode_pages(files[i].inode->i_mapping, 0);
+		up_write(&files[i].inode->i_mapping->invalidate_lock);
+	}
+	for (i = 0; i < n; i++)
+		edit_unreserve(fs, &files[i]);
+	if (!err)
+		err = tlfs_commit(fs);
+	while (locked)
+		up_write(&files[--locked].inode->i_rwsem);
+	mutex_unlock(&fs->edit_lock);
+	return err;
+}
+
+long tlfs_edit_ioctl(struct file *file, struct tlfs_edit_arg __user *uarg)
+{
+	struct super_block *sb = file_inode(file)->i_sb;
+	struct tlfs_fs *fs = TLFS_FS(sb);
+	struct tlfs_edit_arg arg;
+	struct edit_file *files;
+	char agent[TLFS_GROUP_AGENT];
+	u32 i;
+	int err = 0;
+
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	if (!arg.nfiles || arg.nfiles > TLFS_GROUP_FILES || arg.agent_len > TLFS_GROUP_AGENT)
+		return -EINVAL;
+	if (copy_from_user(agent, u64_to_user_ptr(arg.agent), arg.agent_len))
+		return -EFAULT;
+	files = kvcalloc(arg.nfiles, sizeof(*files), GFP_KERNEL);
+	if (!files)
+		return -ENOMEM;
+	for (i = 0; !err && i < arg.nfiles; i++) {
+		struct tlfs_edit_file __user *u = u64_to_user_ptr(arg.files) + i * sizeof(struct tlfs_edit_file);
+
+		if (copy_from_user(&files[i].req, u, sizeof(files[i].req))) {
+			err = -EFAULT;
+			break;
+		}
+		files[i].file = fget(files[i].req.fd);
+		if (!files[i].file)
+			err = -EBADF;
+		else if (file_inode(files[i].file)->i_sb != sb || !S_ISREG(file_inode(files[i].file)->i_mode))
+			err = -EXDEV;
+		else if (!(files[i].file->f_mode & FMODE_WRITE))
+			err = -EBADF;
+		else
+			files[i].inode = file_inode(files[i].file);
+	}
+	if (!err) {
+		sort(files, arg.nfiles, sizeof(*files), by_ino, swap_files);
+		for (i = 1; i < arg.nfiles; i++)
+			if (files[i].inode == files[i - 1].inode)
+				err = -EINVAL;
+	}
+	if (!err) {
+		sb_start_write(sb);
+		err = edit_run(fs, files, arg.nfiles, agent, arg.agent_len, &arg.group);
+		sb_end_write(sb);
+	}
+	for (i = 0; !err && i < arg.nfiles; i++) {
+		struct tlfs_edit_file __user *u = u64_to_user_ptr(arg.files);
+
+		for (u32 k = 0; k < arg.nfiles; k++) {
+			s32 fd;
+
+			if (get_user(fd, &u[k].fd))
+				err = -EFAULT;
+			else if (fd == files[i].req.fd && put_user(files[i].version, &u[k].version))
+				err = -EFAULT;
+		}
+	}
+	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
+		err = -EFAULT;
+	for (i = 0; i < arg.nfiles; i++) {
+		if (files[i].file)
+			fput(files[i].file);
+		kvfree(files[i].ranges);
+		kvfree(files[i].text);
+		free_plan(&files[i].p);
+	}
+	kvfree(files);
+	return err;
+}
+
+long tlfs_group_ioctl(struct file *file, struct tlfs_group_info __user *uarg)
+{
+	struct tlfs_fs *fs = TLFS_FS(file_inode(file)->i_sb);
+	size_t room = sizeof(struct tlfs_group) + TLFS_GROUP_FILES * sizeof(struct tlfs_group_file) + TLFS_GROUP_AGENT;
+	struct tlfs_group_info *info = kzalloc(sizeof(*info), GFP_KERNEL);
+	struct tlfs_group *g = kmalloc(room, GFP_KERNEL);
+	const struct tlfs_group_file *gf;
+	struct tlfs_key key = { TLFS_GROUP_OBJECTID, TLFS_GROUP_KEY, 0 };
+	u16 size, i, n;
+	int err = info && g ? 0 : -ENOMEM;
+
+	if (!err && get_user(info->group, &uarg->group))
+		err = -EFAULT;
+	key.offset = info ? info->group : 0;
+	if (!err)
+		err = tlfs_main_lookup(fs, &key, g, room, &size);
+	n = err ? 0 : le16_to_cpu(g->nfiles);
+	if (!err && (size < sizeof(*g) || n > TLFS_GROUP_FILES || le16_to_cpu(g->agent_len) > TLFS_GROUP_AGENT ||
+		     size != sizeof(*g) + n * sizeof(*gf) + le16_to_cpu(g->agent_len)))
+		err = -EUCLEAN;
+	if (!err) {
+		gf = (const struct tlfs_group_file *)(g + 1);
+		info->time_sec = le64_to_cpu(g->time.sec);
+		info->time_nsec = le32_to_cpu(g->time.nsec);
+		info->uid = le32_to_cpu(g->uid);
+		info->pid = le32_to_cpu(g->pid);
+		info->nfiles = n;
+		memcpy(info->comm, g->comm, sizeof(info->comm));
+		memcpy(info->agent, gf + n, le16_to_cpu(g->agent_len));
+		for (i = 0; i < n; i++) {
+			info->ino[i] = le64_to_cpu(gf[i].ino);
+			info->version[i] = le64_to_cpu(gf[i].version);
+		}
+		if (copy_to_user(uarg, info, sizeof(*info)))
+			err = -EFAULT;
+	}
+	kfree(info);
+	kfree(g);
 	return err;
 }

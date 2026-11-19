@@ -276,3 +276,109 @@ int cmd_blame(const char *path, const char *version)
 	close(fd);
 	return 0;
 }
+
+static char *read_all(const char *path, uint32_t *len, uint32_t *lines)
+{
+	size_t cap = 4096, n = 0;
+	char *buf = must(malloc(cap));
+	FILE *f = strcmp(path, "-") ? fopen(path, "rb") : NULL;
+
+	*lines = 0;
+	if (strcmp(path, "-") && !f) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		exit(1);
+	}
+	while (f && !feof(f)) {
+		if (n == cap)
+			buf = must(realloc(buf, cap *= 2));
+		n += fread(buf + n, 1, cap - n, f);
+	}
+	if (f)
+		fclose(f);
+	if (n && buf[n - 1] != '\n') {
+		if (n == cap)
+			buf = must(realloc(buf, cap + 1));
+		buf[n++] = '\n';
+	}
+	for (size_t i = 0; i < n; i++)
+		*lines += buf[i] == '\n';
+	*len = n;
+	return buf;
+}
+
+int cmd_edit(int argc, char **argv)
+{
+	struct tlfs_edit_file files[64];
+	struct tlfs_edit_range *ranges[64];
+	const char *paths[64], *agent = "";
+	struct tlfs_edit_arg arg = { 0 };
+	int i = 0, nfiles = 0;
+
+	if (argc >= 2 && !strcmp(argv[0], "-a")) {
+		agent = argv[1];
+		argv += 2;
+		argc -= 2;
+	}
+	if (!argc || argc % 5)
+		return 2;
+	for (; i < argc; i += 5) {
+		int k;
+
+		for (k = 0; k < nfiles && strcmp(paths[k], argv[i]); k++)
+			;
+		if (k == nfiles) {
+			if (nfiles == 64)
+				return 2;
+			paths[k] = argv[i];
+			files[k] = (struct tlfs_edit_file){ .fd = open(argv[i], O_RDWR), .base = strtoull(argv[i + 1], NULL, 0) };
+			ranges[k] = NULL;
+			if (files[k].fd < 0) {
+				fprintf(stderr, "tlfs: %s: %s\n", argv[i], strerror(errno));
+				return 1;
+			}
+			nfiles++;
+		}
+		ranges[k] = must(realloc(ranges[k], (files[k].nranges + 1) * sizeof(**ranges)));
+		struct tlfs_edit_range *r = &ranges[k][files[k].nranges++];
+		uint32_t start = (uint32_t)strtoul(argv[i + 2], NULL, 0);
+
+		*r = (struct tlfs_edit_range){ .start = start ? start - 1 : 0, .count = (uint32_t)strtoul(argv[i + 3], NULL, 0) };
+		r->text = (uintptr_t)read_all(argv[i + 4], &r->len, &r->lines);
+	}
+	for (int k = 0; k < nfiles; k++)
+		files[k].ranges = (uintptr_t)ranges[k];
+	arg.files = (uintptr_t)files;
+	arg.nfiles = nfiles;
+	arg.agent = (uintptr_t)agent;
+	arg.agent_len = strlen(agent);
+	if (ioctl(files[0].fd, TLFS_IOC_EDIT, &arg)) {
+		fprintf(stderr, "tlfs: edit: %s\n", strerror(errno));
+		return 1;
+	}
+	printf("group %llu\n", (unsigned long long)arg.group);
+	for (int k = 0; k < nfiles; k++)
+		printf("%s version %llu\n", paths[k], (unsigned long long)files[k].version);
+	return 0;
+}
+
+int cmd_group(const char *id, const char *path)
+{
+	struct tlfs_group_info info = { .group = strtoull(id, NULL, 0) };
+	int fd = open(path, O_RDONLY);
+	char when[32];
+	time_t sec;
+	struct tm tm;
+
+	if (fd < 0 || ioctl(fd, TLFS_IOC_GROUP, &info)) {
+		fprintf(stderr, "tlfs: group %s: %s\n", id, strerror(errno));
+		return 1;
+	}
+	sec = (time_t)info.time_sec;
+	strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
+	printf("group %llu  %s  uid %u  pid %u  %.*s  agent %.*s\n", (unsigned long long)info.group, when, info.uid,
+	       info.pid, TLFS_COMM_LEN, info.comm, (int)sizeof(info.agent), info.agent);
+	for (uint32_t i = 0; i < info.nfiles; i++)
+		printf("  inode %llu version %llu\n", (unsigned long long)info.ino[i], (unsigned long long)info.version[i]);
+	close(fd);
+	return 0;
+}
