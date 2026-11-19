@@ -137,6 +137,16 @@ void tlfs_unpend(struct inode *inode, u64 first, u64 end)
 			atomic_long_dec(&ti->npending);
 }
 
+static void extend(struct tlfs_fs *fs, u64 ino, struct tlfs_ext *x, u64 end)
+{
+	struct tlfs_ext y;
+
+	while (x->first + x->count < end && !tlfs_find_extent(fs, NULL, ino, x->first + x->count, &y) &&
+	       y.first == x->first + x->count && y.bytenr == x->bytenr + x->count &&
+	       !((y.flags ^ x->flags) & TLFS_EXTENT_UNWRITTEN))
+		x->count += y.count;
+}
+
 static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
 			    struct iomap *iomap, struct iomap *srcmap)
 {
@@ -160,6 +170,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
 	if (!err && x.first <= block) {
+		extend(TLFS_FS(inode->i_sb), inode->i_ino, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
 		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
 		end = min(end, x.first + x.count);
