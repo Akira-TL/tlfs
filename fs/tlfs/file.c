@@ -217,16 +217,24 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	u64 bytenr = ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	u64 first = ioend->io_offset >> TLFS_BLOCK_SHIFT;
 	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
+	u64 keep = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
 	int err = 0;
 
 	tlfs_unpend(inode, first, first + count);
 	op->changed = true;
-	if (!in_place(ioend)) {
+	if (!in_place(ioend) && first + count > keep) {
+		u64 cut = first >= keep ? count : first + count - keep;
+
+		tlfs_unreserve(op->fs, bytenr + count - cut, cut);
+		count -= cut;
+	}
+	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
 		err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
 	}
-	TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
-					  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
+	if (count)
+		TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
+						  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
 	return err ? err : tlfs_op_write_inode(op, inode, false);
 }
 
