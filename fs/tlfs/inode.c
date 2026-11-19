@@ -43,6 +43,7 @@ void tlfs_inode_cache_exit(void)
 static const struct inode_operations tlfs_file_inode_operations = {
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.fiemap = tlfs_fiemap,
 };
 
 static const struct inode_operations tlfs_symlink_inode_operations = {

@@ -190,6 +190,7 @@ struct ns_inode {
 	u64 blocks;
 	u64 extent_blocks;
 	u64 extent_end;
+	u64 written_end;
 	bool orphan;
 };
 
@@ -327,13 +328,16 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 		return;
 	}
 	count = le64_to_cpu(ext->blocks);
-	if (!count || count > key->offset + 1 || !le64_to_cpu(ext->bytenr)) {
+	if (!count || count > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
+	    (le64_to_cpu(ext->flags) & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
 		report_ino(ns->c, key->objectid, "malformed extent");
 		return;
 	}
 	if (key->offset + 1 - count < n->extent_end)
 		report_ino(ns->c, key->objectid, "overlapping extents");
 	n->extent_end = key->offset + 1;
+	if (!(le64_to_cpu(ext->flags) & TLFS_EXTENT_UNWRITTEN))
+		n->written_end = key->offset + 1;
 	n->extent_blocks += count;
 }
 
@@ -463,8 +467,8 @@ static void check_inodes(struct ns *ns)
 			report_ino(ns->c, n->ino, "block count disagrees with its extents");
 		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
 			report_ino(ns->c, n->ino, "extents on something that is not a regular file");
-		if (n->extent_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
-			report_ino(ns->c, n->ino, "extent beyond the end of the file");
+		if (n->written_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
+			report_ino(ns->c, n->ino, "written extent beyond the end of the file");
 		if (!n->nlink) {
 			if (!n->orphan)
 				report_ino(ns->c, n->ino, "unlinked inode without an orphan record");

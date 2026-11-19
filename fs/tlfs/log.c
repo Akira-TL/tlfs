@@ -107,6 +107,7 @@ static int log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 		after = key;
 		buf[n].count = ext.blocks;
 		buf[n].bytenr = ext.bytenr;
+		buf[n].flags = ext.flags;
 		buf[n].first = cpu_to_le64(key.offset + 1 - le64_to_cpu(ext.blocks));
 		bitmap_set(fs->logged, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
 		if (++n == EXTENTS_PER_RECORD) {
@@ -386,7 +387,7 @@ static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_exte
 	for (i = 0; i < n && !err; i++) {
 		u64 first = le64_to_cpu(x[i].first), count = le64_to_cpu(x[i].count);
 		struct tlfs_key key = { ino, TLFS_EXTENT_KEY, first + count - 1 };
-		struct tlfs_extent ext = { x[i].bytenr, x[i].count, 0 };
+		struct tlfs_extent ext = { x[i].bytenr, x[i].count, x[i].flags };
 
 		err = tlfs_ref_range(op->fs, le64_to_cpu(x[i].bytenr), count, 1);
 		if (!err)

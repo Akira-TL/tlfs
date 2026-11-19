@@ -118,6 +118,7 @@ struct tlfs_log_extent {
 	__le64 first;
 	__le64 count;
 	__le64 bytenr;
+	__le64 flags;
 };
 
 struct tlfs_node_header {
@@ -170,6 +171,8 @@ struct tlfs_dirent {
 	__u8 type;
 	__u8 reserved[5];
 };
+
+#define TLFS_EXTENT_UNWRITTEN	1
 
 struct tlfs_extent {
 	__le64 bytenr;

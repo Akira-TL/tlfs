@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <linux/falloc.h>
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -196,7 +197,7 @@ static unsigned long long fsx_state;
 static unsigned char fsx_model[FSX_MAX], fsx_buf[FSX_MAX];
 static unsigned char *fsx_dbuf;
 static long fsx_size;
-static char fsx_log[8][96];
+static char fsx_log[64][96];
 static unsigned long fsx_step;
 
 static unsigned long long fsx_rnd(void)
@@ -209,14 +210,14 @@ static unsigned long long fsx_rnd(void)
 
 static void fsx_note(const char *fmt, long a, long b)
 {
-	snprintf(fsx_log[fsx_step % 8], sizeof(fsx_log[0]), fmt, fsx_step, a, b);
+	snprintf(fsx_log[fsx_step % 64], sizeof(fsx_log[0]), fmt, fsx_step, a, b);
 }
 
 static int fsx_fail(const char *what, long off)
 {
 	fprintf(stderr, "fsx: %s at offset %ld, step %lu, size %ld; last operations:\n", what, off, fsx_step, fsx_size);
-	for (unsigned long i = fsx_step > 7 ? fsx_step - 7 : 1; i <= fsx_step; i++)
-		fprintf(stderr, "  %s\n", fsx_log[i % 8]);
+	for (unsigned long i = fsx_step > 63 ? fsx_step - 63 : 1; i <= fsx_step; i++)
+		fprintf(stderr, "  %s\n", fsx_log[i % 64]);
 	return 1;
 }
 
@@ -331,6 +332,67 @@ static int fsx_direct(int dfd, bool write)
 	return fsx_compare(fsx_dbuf, off, got);
 }
 
+static long fsx_aligned(long limit)
+{
+	return limit >= FSX_ALIGN ? (long)(fsx_rnd() % (limit / FSX_ALIGN)) * FSX_ALIGN : 0;
+}
+
+static int fsx_falloc(int fd)
+{
+	int kind = (int)(fsx_rnd() % 5), keep = (int)(fsx_rnd() % 2), mode;
+	long off, len;
+
+	switch (kind) {
+	case 0:
+	case 2:
+		fsx_span(&off, &len, FSX_MAX, 65536);
+		mode = (kind ? FALLOC_FL_ZERO_RANGE : 0) | (keep ? FALLOC_FL_KEEP_SIZE : 0);
+		fsx_note(kind ? "%lu zero range %ld+%ld" : "%lu fallocate %ld+%ld", off, len);
+		if (fallocate(fd, mode, off, len))
+			return fsx_fail("fallocate failed", off);
+		if (kind)
+			memset(fsx_model + off, 0, len);
+		if (!keep && off + len > fsx_size)
+			fsx_size = off + len;
+		if (keep && off + len > fsx_size && off < fsx_size)
+			memset(fsx_model + fsx_size, 0, off + len - fsx_size);
+		return 0;
+	case 1:
+		if (!fsx_size)
+			return 0;
+		fsx_span(&off, &len, fsx_size, 65536);
+		fsx_note("%lu punch hole %ld+%ld", off, len);
+		if (fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, off, len))
+			return fsx_fail("punch hole failed", off);
+		memset(fsx_model + off, 0, len);
+		return 0;
+	case 3:
+		off = fsx_aligned(fsx_size);
+		len = FSX_ALIGN * (1 + (long)(fsx_rnd() % 16));
+		if (off + len >= fsx_size)
+			return 0;
+		fsx_note("%lu collapse %ld+%ld", off, len);
+		if (fallocate(fd, FALLOC_FL_COLLAPSE_RANGE, off, len))
+			return fsx_fail("collapse range failed", off);
+		memmove(fsx_model + off, fsx_model + off + len, fsx_size - off - len);
+		memset(fsx_model + fsx_size - len, 0, len);
+		fsx_size -= len;
+		return 0;
+	default:
+		off = fsx_aligned(fsx_size);
+		len = FSX_ALIGN * (1 + (long)(fsx_rnd() % 16));
+		if (off >= fsx_size || fsx_size + len > FSX_MAX)
+			return 0;
+		fsx_note("%lu insert range %ld+%ld", off, len);
+		if (fallocate(fd, FALLOC_FL_INSERT_RANGE, off, len))
+			return fsx_fail("insert range failed", off);
+		memmove(fsx_model + off + len, fsx_model + off, fsx_size - off);
+		memset(fsx_model + off, 0, len);
+		fsx_size += len;
+		return 0;
+	}
+}
+
 static int fsx_check_all(int fd)
 {
 	struct stat st;
@@ -365,7 +427,7 @@ static int fsx(int argc, char **argv)
 	if (fd < 0 || dfd < 0)
 		return fail("open %s", argv[2]);
 	for (fsx_step = 1; fsx_step <= ops && !err; fsx_step++) {
-		switch (fsx_rnd() % 12) {
+		switch (fsx_rnd() % 14) {
 		case 0: case 1: case 2: err = fsx_write(fd); break;
 		case 3: case 4: err = fsx_read(fd); break;
 		case 5: err = fsx_truncate(fd); break;
@@ -374,6 +436,7 @@ static int fsx(int argc, char **argv)
 		case 8: fsx_note("%lu fsync %ld%ld", 0, 0); err = fsync(fd) ? fsx_fail("fsync failed", 0) : 0; break;
 		case 9: err = fsx_direct(dfd, true); break;
 		case 10: err = fsx_direct(dfd, false); break;
+		case 11: case 12: err = fsx_falloc(fd); break;
 		default: err = fsx_check_all(fd); break;
 		}
 		if (!err && fsx_step % 1000 == 0)
@@ -579,6 +642,20 @@ static int osync_write(int argc, char **argv)
 	return 0;
 }
 
+static int falloc_cmd(int argc, char **argv)
+{
+	int fd = argc == 6 ? open(argv[2], O_RDWR) : -1;
+
+	if (argc != 6)
+		return 2;
+	if (fd < 0)
+		return fail("open %s", argv[2]);
+	if (fallocate(fd, (int)strtol(argv[3], NULL, 0), atol(argv[4]), atol(argv[5])))
+		return fail("fallocate %s", argv[2]);
+	close(fd);
+	return 0;
+}
+
 static int sync_files(int argc, char **argv)
 {
 	bool data_only = !strcmp(argv[1], "fdatasync");
@@ -611,6 +688,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 2 && !strcmp(argv[1], "falloc"))
+		return falloc_cmd(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "osync"))
 		return osync_write(argc, argv);
 	if (argc >= 3 && (!strcmp(argv[1], "fsync") || !strcmp(argv[1], "fdatasync")))
@@ -638,6 +717,7 @@ int main(int argc, char **argv)
 			"       tlfs-test shutdown MOUNTPOINT [0|1|2]\n"
 			"       tlfs-test freeze|thaw MOUNTPOINT\n"
 			"       tlfs-test fsync|fdatasync FILE...\n"
-			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n");
+			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n"
+			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n");
 	return 2;
 }

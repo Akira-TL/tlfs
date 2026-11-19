@@ -11,6 +11,9 @@
 
 #include "core/core.h"
 
+struct iomap_ops;
+struct fiemap_extent_info;
+
 #define TLFS_COMMIT_SECS 5
 #define TLFS_WRITE_CHUNK 256
 
@@ -82,6 +85,14 @@ struct tlfs_inode {
 	u64 dir_seq;
 };
 
+struct tlfs_ext {
+	u64 first;
+	u64 count;
+	u64 bytenr;
+	u64 flags;
+	struct tlfs_key key;
+};
+
 struct tlfs_op {
 	struct tlfs_fs *fs;
 	u64 before;
@@ -106,6 +117,7 @@ extern const struct inode_operations tlfs_dir_inode_operations;
 extern const struct file_operations tlfs_dir_operations;
 extern const struct file_operations tlfs_file_operations;
 extern const struct address_space_operations tlfs_aops;
+extern const struct iomap_ops tlfs_iomap_ops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);
 void tlfs_tx_free(struct tlfs_fs *fs);
@@ -141,6 +153,13 @@ int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *t
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
+int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
+int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
+int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
+int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
+long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
+loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);
+int tlfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo, u64 start, u64 len);
 long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n);
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode);

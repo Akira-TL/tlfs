@@ -7,14 +7,7 @@
 
 #include "tlfs.h"
 
-struct extent {
-	u64 first;
-	u64 count;
-	u64 bytenr;
-	struct tlfs_key key;
-};
-
-static int find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct extent *x)
+int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 };
 	struct tlfs_extent ext;
@@ -35,31 +28,33 @@ static int find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 bloc
 		return -EUCLEAN;
 	x->count = le64_to_cpu(ext.blocks);
 	x->bytenr = le64_to_cpu(ext.bytenr);
-	if (size != sizeof(ext) || !x->count || !x->bytenr || x->count > x->key.offset + 1)
+	x->flags = le64_to_cpu(ext.flags);
+	if (size != sizeof(ext) || !x->count || !x->bytenr || x->count > x->key.offset + 1 ||
+	    (x->flags & ~(u64)TLFS_EXTENT_UNWRITTEN))
 		return -EUCLEAN;
 	x->first = x->key.offset + 1 - x->count;
 	return 0;
 }
 
-static int put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr)
+int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags)
 {
 	struct tlfs_key key = { ino, TLFS_EXTENT_KEY, first + count - 1 };
-	struct tlfs_extent ext = { cpu_to_le64(bytenr), cpu_to_le64(count), 0 };
+	struct tlfs_extent ext = { cpu_to_le64(bytenr), cpu_to_le64(count), cpu_to_le64(flags) };
 
 	return tlfs_op_put(op, &key, &ext, sizeof(ext), false);
 }
 
-static int set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr)
+int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags)
 {
 	struct tlfs_fs *fs = op->fs;
 	u64 dropped = 0;
-	struct extent x;
+	struct tlfs_ext x;
 	int err;
 
 	for (;;) {
 		u64 lo, hi;
 
-		err = find_extent(fs, op, inode->i_ino, first, &x);
+		err = tlfs_find_extent(fs, op, inode->i_ino, first, &x);
 		if (err == -ENOENT)
 			break;
 		if (err)
@@ -76,15 +71,16 @@ static int set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end
 		if (!err)
 			err = tlfs_op_delete(op, &x.key);
 		if (!err && x.first < first)
-			err = put_extent(op, inode->i_ino, x.first, first - x.first, x.bytenr);
+			err = tlfs_put_extent(op, inode->i_ino, x.first, first - x.first, x.bytenr, x.flags);
 		if (!err && x.first + x.count > end)
-			err = put_extent(op, inode->i_ino, end, x.first + x.count - end, x.bytenr + end - x.first);
+			err = tlfs_put_extent(op, inode->i_ino, end, x.first + x.count - end, x.bytenr + end - x.first,
+					 x.flags);
 		if (err)
 			return err;
 		dropped += hi - lo;
 	}
 	if (bytenr) {
-		err = put_extent(op, inode->i_ino, first, end - first, bytenr);
+		err = tlfs_put_extent(op, inode->i_ino, first, end - first, bytenr, flags);
 		if (err)
 			return err;
 		inode_add_bytes(inode, (end - first) << TLFS_BLOCK_SHIFT);
@@ -99,7 +95,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	u64 block = pos >> TLFS_BLOCK_SHIFT, end = (pos + length + TLFS_BLOCK_SIZE - 1) >> TLFS_BLOCK_SHIFT;
 	bool write = flags & (IOMAP_WRITE | IOMAP_ZERO);
 	struct iomap *map = write ? srcmap : iomap;
-	struct extent x;
+	struct tlfs_ext x;
 	int err;
 
 	if (flags & IOMAP_WRITE) {
@@ -109,14 +105,14 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			return -ENOSPC;
 		end = min3(end, block + TLFS_WRITE_CHUNK, block + (u64)avail);
 	}
-	err = find_extent(TLFS_FS(inode->i_sb), NULL, inode->i_ino, block, &x);
+	err = tlfs_find_extent(TLFS_FS(inode->i_sb), NULL, inode->i_ino, block, &x);
 	if (err && err != -ENOENT)
 		return err;
 	map->bdev = inode->i_sb->s_bdev;
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
 	if (!err && x.first <= block) {
-		map->type = IOMAP_MAPPED;
+		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
 		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
 		end = min(end, x.first + x.count);
 	} else {
@@ -134,7 +130,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	return 0;
 }
 
-static const struct iomap_ops tlfs_iomap_ops = {
+const struct iomap_ops tlfs_iomap_ops = {
 	.iomap_begin = tlfs_iomap_begin,
 };
 
@@ -154,7 +150,7 @@ static void finish_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 	} else {
 		tlfs_claim(fs, bytenr, count);
 		op.changed = true;
-		err = set_range(&op, inode, first, first + count, bytenr);
+		err = tlfs_set_range(&op, inode, first, first + count, bytenr, 0);
 		if (!err)
 			err = tlfs_op_write_inode(&op, inode, false);
 		tlfs_op_end(&op, err);
@@ -276,7 +272,7 @@ const struct address_space_operations tlfs_aops = {
 	.error_remove_folio = generic_error_remove_folio,
 };
 
-static int zero_eof(struct inode *inode, loff_t old, loff_t upto)
+int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto)
 {
 	loff_t end = min_t(loff_t, upto, round_up(old, TLFS_BLOCK_SIZE));
 
@@ -294,7 +290,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	if (size < inode->i_size)
 		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, NULL, NULL);
 	else
-		err = zero_eof(inode, inode->i_size, size);
+		err = tlfs_zero_eof(inode, inode->i_size, size);
 	if (err)
 		return err;
 	truncate_setsize(inode, size);
@@ -303,7 +299,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	if (err)
 		return err;
 	op.changed = true;
-	err = set_range(&op, inode, keep, U64_MAX, 0);
+	err = tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0);
 	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)
@@ -351,7 +347,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		int err = file_modified(file);
 
 		if (!err && iocb->ki_pos > i_size_read(inode))
-			err = zero_eof(inode, i_size_read(inode), iocb->ki_pos);
+			err = tlfs_zero_eof(inode, i_size_read(inode), iocb->ki_pos);
 		pos = iocb->ki_pos;
 		iocb->ki_flags &= ~IOCB_DIRECT;
 		ret = err ? err : iomap_file_buffered_write(iocb, from, &tlfs_iomap_ops, NULL, NULL);
@@ -423,12 +419,13 @@ static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 }
 
 const struct file_operations tlfs_file_operations = {
-	.llseek = generic_file_llseek,
+	.llseek = tlfs_llseek,
 	.read_iter = tlfs_read_iter,
 	.write_iter = tlfs_write_iter,
 	.mmap_prepare = tlfs_mmap_prepare,
 	.open = tlfs_file_open,
 	.fsync = tlfs_fsync,
+	.fallocate = tlfs_fallocate,
 	.unlocked_ioctl = tlfs_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.splice_read = tlfs_splice_read,
