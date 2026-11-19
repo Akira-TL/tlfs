@@ -944,6 +944,8 @@ int main(int argc, char **argv)
 	compare_refcounts(&c);
 	check_log(&c);
 	space_free(&c.sp);
+	printf("history: %llu block(s), %llu line byte(s)\n", (unsigned long long)le64_to_cpu(c.sb.history_blocks),
+	       (unsigned long long)le64_to_cpu(c.sb.line_bytes));
 	printf("%s: %u problem(s), generation %llu\n", path, c.problems, (unsigned long long)c.generation);
 	return c.problems ? 1 : 0;
 }

@@ -5,15 +5,20 @@ kbuild=${TLFS_KBUILD:-$root/../logs/kbuild-tlfs}
 kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 busybox=${BUSYBOX:-$(command -v busybox)}
 work="${TLFS_TEST_RUN:-$root/logs/test}"
-rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases}
+rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases,extra}
 cd "$work/initramfs"
 cp "$busybox" bin/busybox
 tools="$root/logs/build/tools"
 cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" "$tools/tlfs-debug" "$tools/tlfs" bin/
 cp "$root/fs/tlfs/tlfs.ko" tlfs.ko
 cp "$root/tests/lib.sh" lib.sh
+[ -n "${TLFS_EXTRA:-}" ] && cp -r "$TLFS_EXTRA"/. extra/
 if [ $# -gt 0 ]; then
-  for name in "$@"; do cp "$root/tests/cases/$name.sh" cases/; done
+  for name in "$@"; do
+    src="$root/tests/cases/$name.sh"
+    [ -f "$src" ] || src="$root/tests/bench/$name.sh"
+    cp "$src" cases/
+  done
 else
   cp "$root"/tests/cases/*.sh cases/
 fi
