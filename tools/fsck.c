@@ -152,6 +152,8 @@ struct ns_inode {
 	u64 extent_blocks;
 	u64 extent_end;
 	u64 written_end;
+	u64 written_blocks;
+	u64 written_flags;
 	bool orphan;
 	bool retired;
 	u64 versions;
@@ -338,8 +340,11 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	if (key->offset + 1 - count < n->extent_end)
 		report_ino(ns->c, key->objectid, "overlapping extents");
 	n->extent_end = key->offset + 1;
-	if (!(le64_to_cpu(ext->flags) & TLFS_EXTENT_UNWRITTEN))
+	if (!(le64_to_cpu(ext->flags) & TLFS_EXTENT_UNWRITTEN)) {
 		n->written_end = key->offset + 1;
+		n->written_blocks = count;
+		n->written_flags = le64_to_cpu(ext->flags);
+	}
 	n->extent_blocks += count;
 }
 
@@ -644,8 +649,17 @@ static void check_inodes(struct ns *ns)
 			report_ino(ns->c, n->ino, "block count disagrees with its extents");
 		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
 			report_ino(ns->c, n->ino, "extents on something that is not a regular file");
-		if (n->written_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE)
-			report_ino(ns->c, n->ino, "written extent beyond the end of the file");
+		if (n->written_end > (n->size + TLFS_BLOCK_SIZE - 1) / TLFS_BLOCK_SIZE) {
+			char detail[192];
+
+			snprintf(detail, sizeof(detail), "written extent beyond the end of the file (size %llu, blocks %llu-%llu, "
+				 "born %llu, versions %llu, links %u)", (unsigned long long)n->size,
+				 (unsigned long long)(n->written_end - n->written_blocks),
+				 (unsigned long long)n->written_end - 1,
+				 (unsigned long long)(n->written_flags >> TLFS_EXTENT_BORN_SHIFT),
+				 (unsigned long long)n->versions, n->nlink);
+			report_ino(ns->c, n->ino, detail);
+		}
 		if (n->retired && (n->nlink || (n->mode & S_IFMT) != S_IFREG || !n->versions))
 			report_ino(ns->c, n->ino, "kept deleted file is linked, not a regular file or has no versions");
 		if (n->retired && !n->orphan)
