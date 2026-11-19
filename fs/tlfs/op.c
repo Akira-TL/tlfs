@@ -58,6 +58,14 @@ int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key)
 	return tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &fs->main.root, key);
 }
 
+int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key)
+{
+	struct tlfs_fs *fs = op->fs;
+
+	op->changed = true;
+	return tlfs_tree_take(&tlfs_tx_ops, fs, fs->generation, &fs->main.root, key);
+}
+
 int tlfs_main_lookup(struct tlfs_fs *fs, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	int err;

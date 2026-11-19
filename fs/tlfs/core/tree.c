@@ -376,6 +376,7 @@ struct request {
 	const struct tlfs_key *key;
 	const void *data;
 	u16 size;
+	bool keep_refs;
 };
 
 static int leaf_apply(const struct tx *tx, void *block, const struct request *rq, struct change *out)
@@ -395,7 +396,7 @@ static int leaf_apply(const struct tx *tx, void *block, const struct request *rq
 			err = -ENOENT;
 			goto out;
 		}
-		if (tx->ops->item_refs)
+		if (tx->ops->item_refs && !rq->keep_refs)
 			err = tx->ops->item_refs(tx->ctx, &l->e[slot].key, l->e[slot].data, l->e[slot].size, -1);
 		if (err)
 			goto out;
@@ -594,7 +595,7 @@ int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u
 int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 		  const struct tlfs_key *key, const void *data, u16 size, bool replace)
 {
-	struct request rq = { replace ? OP_PUT : OP_INSERT, key, data, size };
+	struct request rq = { replace ? OP_PUT : OP_INSERT, key, data, size, false };
 
 	return run(ops, ctx, generation, root, &rq);
 }
@@ -602,7 +603,15 @@ int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, stru
 int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 		     struct tlfs_root *root, const struct tlfs_key *key)
 {
-	struct request rq = { OP_DELETE, key, NULL, 0 };
+	struct request rq = { OP_DELETE, key, NULL, 0, false };
+
+	return run(ops, ctx, generation, root, &rq);
+}
+
+int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		   const struct tlfs_key *key)
+{
+	struct request rq = { OP_DELETE, key, NULL, 0, true };
 
 	return run(ops, ctx, generation, root, &rq);
 }

@@ -38,9 +38,7 @@ int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block,
 
 static int absorb(struct tlfs_op *op, struct tlfs_ext *x)
 {
-	int err = tlfs_ref_range(op->fs, x->bytenr, x->count, 1);
-
-	return err ? err : tlfs_op_delete(op, &x->key);
+	return tlfs_op_take(op, &x->key);
 }
 
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags)
@@ -93,13 +91,9 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 			break;
 		lo = max(x.first, first);
 		hi = min(x.first + x.count, end);
-		err = 0;
-		if (x.first < first)
-			err = tlfs_ref_range(fs, x.bytenr, first - x.first, 1);
-		if (!err && x.first + x.count > end)
-			err = tlfs_ref_range(fs, x.bytenr + end - x.first, x.first + x.count - end, 1);
+		err = tlfs_op_take(op, &x.key);
 		if (!err)
-			err = tlfs_op_delete(op, &x.key);
+			err = tlfs_ref_range(fs, x.bytenr + lo - x.first, hi - lo, -1);
 		if (!err && x.first < first)
 			err = tlfs_put_extent(op, inode->i_ino, x.first, first - x.first, x.bytenr, x.flags);
 		if (!err && x.first + x.count > end)

@@ -158,6 +158,7 @@ int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_k
 		 u16 *size);
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace);
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
+int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_main_lookup(struct tlfs_fs *fs, const struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_main_next(struct tlfs_fs *fs, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		   u16 *size);

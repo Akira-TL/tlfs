@@ -166,10 +166,8 @@ static int zero(struct inode *inode, loff_t offset, loff_t len, bool keep)
 
 static int move_extent(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 first)
 {
-	int err = tlfs_ref_range(op->fs, x->bytenr, x->count, 1);
+	int err = tlfs_op_take(op, &x->key);
 
-	if (!err)
-		err = tlfs_op_delete(op, &x->key);
 	if (!err)
 		err = tlfs_put_extent(op, inode->i_ino, first, x->count, x->bytenr, x->flags);
 	return err;
@@ -251,10 +249,8 @@ static int collect_from(struct tlfs_op *op, struct inode *inode, u64 first, stru
 static int split_at(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 at, u64 shift)
 {
 	u64 left = at - x->first;
-	int err = tlfs_ref_range(op->fs, x->bytenr, x->count, 1);
+	int err = tlfs_op_take(op, &x->key);
 
-	if (!err)
-		err = tlfs_op_delete(op, &x->key);
 	if (!err)
 		err = tlfs_put_extent(op, inode->i_ino, x->first, left, x->bytenr, x->flags);
 	if (!err)

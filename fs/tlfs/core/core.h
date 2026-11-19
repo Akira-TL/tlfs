@@ -72,6 +72,8 @@ int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, stru
 		  const struct tlfs_key *key, const void *data, u16 size, bool replace);
 int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 		     struct tlfs_root *root, const struct tlfs_key *key);
+int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		   const struct tlfs_key *key);
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root);
 
 u64 tlfs_name_hash(const char *name, u16 len);
