@@ -25,7 +25,8 @@ start=$(date +%s)
 timeout "${TLFS_TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-2G}" \
   -nographic -no-reboot -kernel "$kernel" -initrd initramfs.cpio.gz \
   -append "console=ttyS0 panic=-1 loglevel=4" \
-  -drive file=disk-a.img,if=virtio,format=raw,cache=unsafe -drive file=disk-b.img,if=virtio,format=raw,cache=unsafe \
+  -drive file=disk-a.img,if=virtio,format=raw,cache=unsafe,discard=unmap \
+  -drive file=disk-b.img,if=virtio,format=raw,cache=unsafe,discard=unmap \
   </dev/null >console.log 2>&1 || true
 grep -ao "tlfstest: .*" console.log | sed 's/\r$//' | tee results.txt
 echo "elapsed $(($(date +%s) - start)) s, console log $work/console.log"

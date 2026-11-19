@@ -34,7 +34,8 @@ run() {
   rm -rf "$run" && mkdir -p "$run/payload/opt/tlfs" "$run/payload/sbin"
   cp "$root/fs/tlfs/tlfs.ko" "$run/payload/opt/tlfs/"
   make -s -C "$kbuild" modules_install INSTALL_MOD_PATH="$run/payload/usr" INSTALL_MOD_STRIP=1 >"$run/modules.log" 2>&1
-  cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" "$run/payload/sbin/"
+  cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" "$root/logs/build/tools/tlfs-debug" \
+    "$run/payload/sbin/"
   cp "$root/tests/xfstests/init.sh" "$run/payload/opt/tlfs/init.sh"
   echo "$args" >"$run/payload/opt/tlfs/args"
   echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
