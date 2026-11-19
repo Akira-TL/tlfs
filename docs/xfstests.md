@@ -66,3 +66,14 @@ make olddefconfig && make -j8 bzImage modules
 ```
 
 `scsi_debug` 编成模块（xfstests 带参数加载它），其余直接编进内核。运行脚本每次把内核模块装进带入测试机的文件，`modprobe` 能找到。改了内核配置后要重跑 `scripts/build.sh`，让 tlfs 模块按新内核重新编译。
+
+## tlfs 自己的用例
+
+`tests/xfstests/tlfs/` 下的用例在运行时装进测试机的 `tests/tlfs/`（`FSTYP=tlfs` 时 xfstests 自动把这个目录当成本文件系统的专属用例，`group.list` 手写维护）：
+
+| 用例 | 内容 | 参数（环境变量） |
+| --- | --- | --- |
+| `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`；多个随机种子 | `TLFS_REPLAY_SEEDS`（默认 `1 2 3 4`）、`TLFS_REPLAY_OPS`（默认 2000） |
+| `tlfs/002` | 在 `generic/455` 的基础上换成多个非零种子、更多步数：四个文件并发 fsx，每次 `fsync` 打标记，重放到每个标记核对内容 | `TLFS_FSX_SEEDS`（默认 `11 22 33 44`，四个）、`TLFS_FSX_OPS`（默认 1000） |
+
+运行脚本把以 `TLFS_REPLAY_`、`TLFS_FSX_` 开头的环境变量带进测试机。

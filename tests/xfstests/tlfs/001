@@ -1,0 +1,52 @@
+#! /bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# FS QA Test 001
+. ./common/preamble
+_begin_fstest auto metadata replay thin recoveryloop
+_cleanup()
+{
+	_kill_fsstress
+	_log_writes_cleanup &> /dev/null
+	_dmthin_cleanup
+	cd /
+	rm -f $tmp.*
+}
+. ./common/filter
+. ./common/dmthin
+. ./common/dmlogwrites
+_require_no_logdev
+_require_scratch_nocheck
+_require_log_writes
+_require_dm_target thin-pool
+seeds=${TLFS_REPLAY_SEEDS:-1 2 3 4}
+ops=${TLFS_REPLAY_OPS:-2000}
+size=$(_small_fs_size_mb 200)
+devsize=$((1024*1024*size / 512))
+_test_unmount
+for seed in $seeds; do
+	echo "seed $seed" >> $seqres.full
+	_dmthin_init $devsize $devsize $((1024*64 / 512)) $((1024*1024 / 512))
+	_log_writes_init $DMTHIN_VOL_DEV
+	_log_writes_mkfs >> $seqres.full 2>&1
+	_log_writes_mark mkfs
+	_log_writes_mount
+	_run_fsstress -w -d $SCRATCH_MNT -n $ops -p 4 -s $seed
+	_log_writes_unmount
+	_log_writes_remove
+	prev=$(_log_writes_mark_to_entry_number mkfs)
+	cur=$(_log_writes_find_next_fua $prev)
+	points=0
+	while [ -n "$cur" ]; do
+		_log_writes_replay_log_range $cur $DMTHIN_VOL_DEV >> $seqres.full
+		_dmthin_mount
+		_dmthin_check_fs
+		points=$((points + 1))
+		cur=$(_log_writes_find_next_fua $(($cur + 1)))
+	done
+	echo "seed $seed: checked $points flush points" >> $seqres.full
+	_log_writes_cleanup &> /dev/null
+	_dmthin_cleanup
+done
+echo "Silence is golden"
+status=0
+exit

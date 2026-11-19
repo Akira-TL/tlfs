@@ -1,0 +1,5 @@
+# QA groups control file, automatically generated.
+# See _begin_fstest in each test for details.
+
+001 auto metadata replay thin recoveryloop
+002 auto log replay recoveryloop

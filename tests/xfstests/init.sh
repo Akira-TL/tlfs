@@ -44,6 +44,7 @@ watch=$(cat /opt/tlfs/watch 2>/dev/null || echo 0)
 done) &
 cd /opt/xfstests || exit 1
 read -r args </opt/tlfs/args
+. /opt/tlfs/env
 ./check $args 2>&1 | tee /tmp/check.log | sed -u 's/^/tlfsxfs: /'
 mkdir -p results && cp /tmp/check.log results/
 dmesg >results/dmesg.log
