@@ -381,8 +381,16 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 		 unsigned int query_flags)
 {
 	struct inode *inode = d_inode(path->dentry);
+	u32 fl = TLFS_I(inode)->flags;
 
 	generic_fillattr(idmap, request_mask, inode, stat);
+	if (fl & FS_APPEND_FL)
+		stat->attributes |= STATX_ATTR_APPEND;
+	if (fl & FS_IMMUTABLE_FL)
+		stat->attributes |= STATX_ATTR_IMMUTABLE;
+	if (fl & FS_NODUMP_FL)
+		stat->attributes |= STATX_ATTR_NODUMP;
+	stat->attributes_mask |= STATX_ATTR_APPEND | STATX_ATTR_IMMUTABLE | STATX_ATTR_NODUMP;
 	stat->result_mask |= STATX_BTIME;
 	stat->btime = TLFS_I(inode)->btime;
 	return 0;
