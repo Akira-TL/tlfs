@@ -209,7 +209,7 @@ static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
 	return err;
 }
 
-static int log_locked(struct inode *inode)
+int tlfs_log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { 0 };
@@ -227,8 +227,11 @@ static int log_locked(struct inode *inode)
 		return tlfs_commit(fs);
 	}
 	item = add_record(&w, TLFS_LOG_INODE, inode->i_ino, sizeof(*item));
-	if (item)
+	if (item) {
+		down_read(&fs->main.lock);
 		tlfs_fill_item(item, inode);
+		up_read(&fs->main.lock);
+	}
 	add_record(&w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
 	err = w.err;
 	if (!err && S_ISREG(inode->i_mode))
@@ -246,16 +249,6 @@ static int log_locked(struct inode *inode)
 	mutex_unlock(&fs->log_lock);
 	tlfs_tx_end(fs);
 	free_writer(&w);
-	return err;
-}
-
-int tlfs_log_inode(struct inode *inode)
-{
-	int err;
-
-	inode_lock_shared(inode);
-	err = log_locked(inode);
-	inode_unlock_shared(inode);
 	return err;
 }
 
