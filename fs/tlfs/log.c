@@ -95,7 +95,8 @@ static int log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		err = tlfs_main_next(fs, &after, &key, &ext, sizeof(ext), &size);
+		err = tlfs_tree_next(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &after, &key, &ext,
+				     sizeof(ext), &size);
 		if (past_extents(err, &key, ino)) {
 			err = 0;
 			break;
@@ -229,15 +230,14 @@ int tlfs_log_inode(struct inode *inode)
 		return tlfs_commit(fs);
 	}
 	item = add_record(&w, TLFS_LOG_INODE, inode->i_ino, sizeof(*item));
-	if (item) {
-		down_read(&fs->main.lock);
+	down_read(&fs->main.lock);
+	if (item)
 		tlfs_fill_item(item, inode);
-		up_read(&fs->main.lock);
-	}
 	add_record(&w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
 	err = w.err;
 	if (!err && S_ISREG(inode->i_mode))
 		err = log_extents(fs, &w, inode->i_ino);
+	up_read(&fs->main.lock);
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)
