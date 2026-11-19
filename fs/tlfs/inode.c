@@ -123,9 +123,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	struct tlfs_inode *ti = TLFS_I(inode);
 
 	memset(item, 0, sizeof(*item));
-	if (S_ISREG(inode->i_mode))
-		ti->disk_size = max_t(u64, ti->disk_size, i_size_read(inode));
-	else
+	if (!S_ISREG(inode->i_mode))
 		ti->disk_size = i_size_read(inode);
 	item->size = cpu_to_le64(ti->disk_size);
 	item->blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));

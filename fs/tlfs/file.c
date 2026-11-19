@@ -153,6 +153,8 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	tlfs_claim(op->fs, bytenr, count);
 	op->changed = true;
 	err = tlfs_set_range(op, inode, first, first + count, bytenr, 0);
+	TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
+					  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
 	return err ? err : tlfs_op_write_inode(op, inode, false);
 }
 

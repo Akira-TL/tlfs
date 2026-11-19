@@ -92,8 +92,7 @@ static int write_size(struct inode *inode, loff_t size, bool shrink)
 	i_size_write(inode, size);
 	if (!shrink)
 		pagecache_isize_extended(inode, old, size);
-	if (shrink)
-		TLFS_I(inode)->disk_size = size;
+	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
 }
@@ -287,6 +286,7 @@ static int insert(struct inode *inode, loff_t offset, loff_t len)
 		loff_t old = i_size_read(inode);
 
 		i_size_write(inode, old + len);
+		TLFS_I(inode)->disk_size = old + len;
 		pagecache_isize_extended(inode, old, old + len);
 		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 		err = tlfs_op_write_inode(&op, inode, false);
