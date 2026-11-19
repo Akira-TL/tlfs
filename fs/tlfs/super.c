@@ -259,6 +259,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	init_rwsem(&fs->main.lock);
 	mutex_init(&fs->alloc_lock);
 	xa_init(&fs->dirty);
+	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	err = tlfs_endio_init(fs);
 	if (err) {

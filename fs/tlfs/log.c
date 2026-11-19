@@ -109,7 +109,9 @@ static int log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 		buf[n].bytenr = ext.bytenr;
 		buf[n].flags = ext.flags;
 		buf[n].first = cpu_to_le64(key.offset + 1 - le64_to_cpu(ext.blocks));
-		bitmap_set(fs->logged, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
+		err = tlfs_mark_logged(fs, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
+		if (err)
+			break;
 		if (++n == EXTENTS_PER_RECORD) {
 			flush_extents(w, ino, buf, n);
 			n = 0;
@@ -261,7 +263,7 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_nblocks = 0;
 	fs->log_seq = 0;
 	fs->log_head = 0;
-	bitmap_zero(fs->logged, fs->total_blocks);
+	tlfs_clear_logged(fs);
 	xa_destroy(&fs->name_changed);
 	fs->names_lost = false;
 }

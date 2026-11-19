@@ -56,12 +56,9 @@ struct tlfs_fs {
 	u64 inode_count;
 	u64 reserve_blocks;
 	u64 alloc_hint;
-	u32 *rc;
-	u8 *rc_slot;
-	unsigned long *rc_dirty;
-	unsigned long *fresh;
-	unsigned long *pinned;
-	unsigned long *reserved;
+	struct xarray rc_cache;
+	u64 pinned_count;
+	u64 reserved_count;
 
 	struct xarray dirty;
 	struct mutex log_lock;
@@ -70,7 +67,6 @@ struct tlfs_fs {
 	u64 *log_blocks;
 	unsigned int log_nblocks;
 	unsigned int log_cap;
-	unsigned long *logged;
 	struct xarray name_changed;
 	bool names_lost;
 
@@ -132,6 +128,19 @@ int tlfs_commit(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
 int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);
+int tlfs_space_load(struct tlfs_fs *fs);
+void tlfs_space_free(struct tlfs_fs *fs);
+int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr);
+int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count);
+bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr);
+void tlfs_forget_dirty(struct tlfs_fs *fs, u64 bnr);
+int tlfs_mark_logged(struct tlfs_fs *fs, u64 start, u64 count);
+void tlfs_clear_logged(struct tlfs_fs *fs);
+u64 tlfs_space_disk_free(struct tlfs_fs *fs);
+int tlfs_space_write_intent(struct tlfs_fs *fs);
+int tlfs_space_write_pages(struct tlfs_fs *fs);
+void tlfs_space_discard(struct tlfs_fs *fs);
+void tlfs_space_finish(struct tlfs_fs *fs);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);

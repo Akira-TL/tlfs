@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/backing-dev.h>
+#include <linux/blkdev.h>
+#include <linux/slab.h>
+
+#include "tlfs.h"
+
+#define PER TLFS_RC_PER_PAGE
+#define DIRTY XA_MARK_0
+
+struct rc_page {
+	u32 count[PER];
+	DECLARE_BITMAP(fresh, PER);
+	DECLARE_BITMAP(pinned, PER);
+	DECLARE_BITMAP(reserved, PER);
+	DECLARE_BITMAP(logged, PER);
+	u8 slot;
+};
+
+static struct rc_page *read_page(struct tlfs_fs *fs, u64 p, bool suspect, int *err)
+{
+	struct buffer_head *s0 = sb_bread(fs->sb, TLFS_RC_START + 2 * p);
+	struct buffer_head *s1 = sb_bread(fs->sb, TLFS_RC_START + 2 * p + 1);
+	struct rc_page *rp = NULL;
+	bool rewrite = false;
+	int best = -EIO;
+	u64 i;
+
+	if (s0 && s1)
+		best = tlfs_rc_choose(s0->b_data, s1->b_data, p, fs->fsid, fs->committed, suspect, fs->committed + 1,
+				      &rewrite);
+	if (best >= 0)
+		rp = kzalloc_obj(struct rc_page, GFP_NOFS);
+	if (rp) {
+		if (best != TLFS_RC_EMPTY)
+			for (i = 0; i < PER; i++)
+				rp->count[i] = le32_to_cpu(((const struct tlfs_rc_page *)(best ? s1 : s0)->b_data)->count[i]);
+		rp->slot = best == 0 ? 0 : 1;
+		if (xa_is_err(xa_store(&fs->rc_cache, p, rp, GFP_NOFS))) {
+			kfree(rp);
+			rp = NULL;
+			best = -ENOMEM;
+		} else if (rewrite) {
+			xa_set_mark(&fs->rc_cache, p, DIRTY);
+		}
+	} else if (best >= 0) {
+		best = -ENOMEM;
+	}
+	brelse(s0);
+	brelse(s1);
+	if (best < 0) {
+		tlfs_err(fs->sb, "refcount page %llu: cannot load (%d)", p, best);
+		*err = best;
+	}
+	return rp;
+}
+
+static struct rc_page *page_of(struct tlfs_fs *fs, u64 b, u32 *i, int *err)
+{
+	struct rc_page *rp = xa_load(&fs->rc_cache, b / PER);
+
+	*i = b % PER;
+	return rp ? rp : read_page(fs, b / PER, false, err);
+}
+
+static void touch(struct tlfs_fs *fs, u64 b)
+{
+	xa_set_mark(&fs->rc_cache, b / PER, DIRTY);
+}
+
+static int load_suspects(struct tlfs_fs *fs)
+{
+	u64 first = 0, count = 0, i, p;
+	bool all = false;
+	int err = 0;
+
+	for (i = 0; i < TLFS_INTENT_BLOCKS && !err; i++) {
+		struct buffer_head *bh = sb_bread(fs->sb, TLFS_INTENT(fs->rc_pages) + i);
+		const struct tlfs_intent *rec;
+		u32 r;
+
+		if (!bh)
+			return -EIO;
+		rec = (const struct tlfs_intent *)bh->b_data;
+		if (tlfs_intent_valid(rec, fs->fsid, fs->committed + 1)) {
+			fs->generation = max(fs->generation, fs->committed + 2);
+			all |= le32_to_cpu(rec->flags) & TLFS_INTENT_ALL;
+			for (r = 0; r < le32_to_cpu(rec->nranges) && !err; r++) {
+				first = le64_to_cpu(rec->range[r].first);
+				count = le64_to_cpu(rec->range[r].count);
+				for (p = first; p < first + count && p < fs->rc_pages && !err; p++)
+					if (!xa_load(&fs->rc_cache, p))
+						read_page(fs, p, true, &err);
+			}
+		}
+		brelse(bh);
+	}
+	for (p = 0; all && p < fs->rc_pages && !err; p++)
+		if (!xa_load(&fs->rc_cache, p))
+			read_page(fs, p, true, &err);
+	return err;
+}
+
+int tlfs_space_load(struct tlfs_fs *fs)
+{
+	fs->free_blocks = le64_to_cpu(fs->super.free_blocks);
+	fs->alloc_hint = fs->data_start;
+	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
+	return load_suspects(fs);
+}
+
+void tlfs_space_free(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+
+	xa_for_each(&fs->rc_cache, p, rp)
+		kfree(rp);
+	xa_destroy(&fs->rc_cache);
+}
+
+static bool usable(const struct rc_page *rp, u32 i)
+{
+	return !rp->count[i] && !test_bit(i, rp->pinned) && !test_bit(i, rp->reserved);
+}
+
+static int find_usable(struct tlfs_fs *fs, u64 *out)
+{
+	u64 span = fs->total_blocks - fs->data_start, done = 0, b;
+	int err = 0;
+
+	if (!fs->free_blocks)
+		return -ENOSPC;
+	b = fs->alloc_hint < fs->data_start || fs->alloc_hint >= fs->total_blocks ? fs->data_start : fs->alloc_hint;
+	while (done < span) {
+		u32 i;
+		struct rc_page *rp = page_of(fs, b, &i, &err);
+
+		if (!rp)
+			return err;
+		for (; i < PER && b < fs->total_blocks && done < span; i++, b++, done++)
+			if (usable(rp, i)) {
+				*out = b;
+				return 0;
+			}
+		if (b >= fs->total_blocks)
+			b = fs->data_start;
+	}
+	return -ENOSPC;
+}
+
+int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
+{
+	struct rc_page *rp;
+	int err;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	err = find_usable(fs, bnr);
+	if (!err) {
+		rp = page_of(fs, *bnr, &i, &err);
+		rp->count[i] = 1;
+		set_bit(i, rp->fresh);
+		touch(fs, *bnr);
+		fs->free_blocks--;
+		fs->alloc_hint = *bnr + 1;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return err;
+}
+
+int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	rp = page_of(fs, bnr, &i, &err);
+	if (rp)
+		*count = rp->count[i];
+	mutex_unlock(&fs->alloc_lock);
+	return err;
+}
+
+bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr)
+{
+	struct rc_page *rp = xa_load(&fs->rc_cache, bnr / PER);
+
+	return rp && test_bit(bnr % PER, rp->fresh);
+}
+
+static void count_up(struct tlfs_fs *fs, struct rc_page *rp, u32 i)
+{
+	if (rp->count[i])
+		return;
+	if (test_and_clear_bit(i, rp->pinned))
+		fs->pinned_count--;
+	else if (test_and_clear_bit(i, rp->reserved))
+		fs->reserved_count--;
+	else
+		fs->free_blocks--;
+}
+
+static bool count_down(struct tlfs_fs *fs, struct rc_page *rp, u32 i)
+{
+	if (test_and_clear_bit(i, rp->fresh) && !test_bit(i, rp->logged)) {
+		fs->free_blocks++;
+		return true;
+	}
+	set_bit(i, rp->pinned);
+	fs->pinned_count++;
+	return false;
+}
+
+int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
+{
+	struct rc_page *rp;
+	u64 b;
+	int err = 0;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = bnr; b < bnr + count && !err; b++) {
+		bool forget;
+
+		rp = b < fs->data_start || b >= fs->total_blocks ? NULL : page_of(fs, b, &i, &err);
+		if (!rp || (delta < 0 && !rp->count[i])) {
+			tlfs_err(fs->sb, "reference count of block %llu out of range", b);
+			err = err ?: -EUCLEAN;
+			break;
+		}
+		if (delta > 0)
+			count_up(fs, rp, i);
+		rp->count[i] += delta;
+		touch(fs, b);
+		if (rp->count[i])
+			continue;
+		forget = count_down(fs, rp, i);
+		if (forget) {
+			mutex_unlock(&fs->alloc_lock);
+			tlfs_forget_dirty(fs, b);
+			mutex_lock(&fs->alloc_lock);
+		}
+	}
+	mutex_unlock(&fs->alloc_lock);
+	if (err)
+		tlfs_abort(fs, err);
+	return err;
+}
+
+int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
+{
+	struct rc_page *rp;
+	u64 b = 0, n = 0;
+	int err;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	err = find_usable(fs, &b);
+	*start = b;
+	while (!err && n < want && b + n < fs->total_blocks) {
+		rp = page_of(fs, b + n, &i, &err);
+		if (!rp || !usable(rp, i))
+			break;
+		set_bit(i, rp->reserved);
+		n++;
+	}
+	fs->free_blocks -= n;
+	fs->reserved_count += n;
+	if (n)
+		fs->alloc_hint = b + n;
+	mutex_unlock(&fs->alloc_lock);
+	*got = n;
+	return n ? 0 : (err ?: -ENOSPC);
+}
+
+void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u64 b;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count; b++) {
+		rp = page_of(fs, b, &i, &err);
+		if (rp && test_and_clear_bit(i, rp->reserved)) {
+			fs->free_blocks++;
+			fs->reserved_count--;
+		}
+	}
+	mutex_unlock(&fs->alloc_lock);
+}
+
+void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u64 b;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count; b++) {
+		rp = page_of(fs, b, &i, &err);
+		if (!rp)
+			continue;
+		if (test_and_clear_bit(i, rp->reserved))
+			fs->reserved_count--;
+		rp->count[i] = 1;
+		set_bit(i, rp->fresh);
+		touch(fs, b);
+	}
+	mutex_unlock(&fs->alloc_lock);
+}
+
+int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u64 b;
+	u32 i;
+
+	if (start < fs->data_start || start + count > fs->total_blocks || start + count < start)
+		return -EUCLEAN;
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count && !err; b++) {
+		rp = page_of(fs, b, &i, &err);
+		if (!rp || rp->count[i] || test_bit(i, rp->pinned) || test_and_set_bit(i, rp->reserved))
+			continue;
+		fs->free_blocks--;
+		fs->reserved_count++;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return err;
+}
+
+int tlfs_mark_logged(struct tlfs_fs *fs, u64 start, u64 count)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u64 b;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (b = start; b < start + count && !err; b++) {
+		rp = page_of(fs, b, &i, &err);
+		if (rp)
+			set_bit(i, rp->logged);
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return err;
+}
+
+void tlfs_clear_logged(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+
+	mutex_lock(&fs->alloc_lock);
+	xa_for_each(&fs->rc_cache, p, rp)
+		bitmap_zero(rp->logged, PER);
+	mutex_unlock(&fs->alloc_lock);
+}
+
+s64 tlfs_avail_blocks(struct tlfs_fs *fs)
+{
+	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
+
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
+}
+
+u64 tlfs_space_disk_free(struct tlfs_fs *fs)
+{
+	return fs->free_blocks + fs->pinned_count + fs->reserved_count;
+}
+
+static struct buffer_head *intent_block(struct tlfs_fs *fs, unsigned int i)
+{
+	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_INTENT(fs->rc_pages) + i);
+
+	if (bh)
+		memset(bh->b_data, 0, TLFS_BLOCK_SIZE);
+	return bh;
+}
+
+static bool intent_add(struct buffer_head **bhs, unsigned int *b, struct tlfs_fs *fs, u64 first, u64 count)
+{
+	struct tlfs_intent *rec = (struct tlfs_intent *)bhs[*b - 1]->b_data;
+	u32 n = le32_to_cpu(rec->nranges);
+
+	if (n == TLFS_INTENT_RANGES) {
+		if (*b == TLFS_INTENT_BLOCKS)
+			return false;
+		bhs[*b] = intent_block(fs, *b);
+		if (!bhs[*b])
+			return false;
+		rec = (struct tlfs_intent *)bhs[(*b)++]->b_data;
+		n = 0;
+	}
+	rec->range[n].first = cpu_to_le64(first);
+	rec->range[n].count = cpu_to_le64(count);
+	rec->nranges = cpu_to_le32(n + 1);
+	return true;
+}
+
+int tlfs_space_write_intent(struct tlfs_fs *fs)
+{
+	struct buffer_head *bhs[TLFS_INTENT_BLOCKS];
+	u64 first = 0, count = 0;
+	unsigned int b = 1, i;
+	bool all = false;
+	struct rc_page *rp;
+	unsigned long p;
+	int err;
+
+	bhs[0] = intent_block(fs, 0);
+	if (!bhs[0])
+		return -ENOMEM;
+	xa_for_each_marked(&fs->rc_cache, p, rp, DIRTY) {
+		if (count && p == first + count) {
+			count++;
+			continue;
+		}
+		if (count && !intent_add(bhs, &b, fs, first, count)) {
+			all = true;
+			break;
+		}
+		first = p;
+		count = 1;
+	}
+	if (!all && count && !intent_add(bhs, &b, fs, first, count))
+		all = true;
+	for (i = 0; i < b; i++) {
+		struct tlfs_intent *rec = (struct tlfs_intent *)bhs[i]->b_data;
+
+		rec->magic = cpu_to_le32(TLFS_INTENT_MAGIC);
+		rec->generation = cpu_to_le64(fs->generation);
+		rec->fsid = cpu_to_le64(fs->fsid);
+		rec->index = cpu_to_le32(i);
+		rec->flags = cpu_to_le32(all ? TLFS_INTENT_ALL : 0);
+		tlfs_block_seal(rec);
+		set_buffer_uptodate(bhs[i]);
+	}
+	err = tlfs_write_bhs(bhs, b);
+	if (!err)
+		err = blkdev_issue_flush(fs->sb->s_bdev);
+	for (i = 0; i < b; i++)
+		brelse(bhs[i]);
+	return err;
+}
+
+int tlfs_space_write_pages(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+	int err = 0;
+
+	xa_for_each_marked(&fs->rc_cache, p, rp, DIRTY) {
+		struct buffer_head *bh = sb_getblk(fs->sb, TLFS_RC_START + 2 * p + !rp->slot);
+		struct tlfs_rc_page *page;
+		u32 i;
+
+		if (!bh)
+			return -ENOMEM;
+		lock_buffer(bh);
+		page = (struct tlfs_rc_page *)bh->b_data;
+		memset(page, 0, TLFS_BLOCK_SIZE);
+		page->magic = cpu_to_le32(TLFS_RC_MAGIC);
+		page->generation = cpu_to_le64(fs->generation);
+		page->index = cpu_to_le64(p);
+		page->fsid = cpu_to_le64(fs->fsid);
+		for (i = 0; i < PER; i++)
+			page->count[i] = cpu_to_le32(rp->count[i]);
+		tlfs_block_seal(page);
+		set_buffer_uptodate(bh);
+		unlock_buffer(bh);
+		err = err ?: tlfs_write_bhs(&bh, 1);
+		brelse(bh);
+	}
+	return err;
+}
+
+void tlfs_space_discard(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+
+	xa_for_each(&fs->rc_cache, p, rp) {
+		unsigned long start = 0, end;
+
+		while ((start = find_next_bit(rp->pinned, PER, start)) < PER) {
+			end = find_next_zero_bit(rp->pinned, PER, start);
+			blkdev_issue_discard(fs->sb->s_bdev,
+					     (sector_t)(p * PER + start) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+					     (sector_t)(end - start) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS);
+			start = end;
+		}
+	}
+}
+
+void tlfs_space_finish(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+
+	mutex_lock(&fs->alloc_lock);
+	xa_for_each(&fs->rc_cache, p, rp) {
+		if (xa_get_mark(&fs->rc_cache, p, DIRTY)) {
+			rp->slot = !rp->slot;
+			xa_clear_mark(&fs->rc_cache, p, DIRTY);
+		}
+		bitmap_zero(rp->fresh, PER);
+		bitmap_zero(rp->pinned, PER);
+	}
+	fs->free_blocks += fs->pinned_count;
+	fs->pinned_count = 0;
+	mutex_unlock(&fs->alloc_lock);
+}
