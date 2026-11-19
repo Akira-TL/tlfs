@@ -14,7 +14,7 @@ $(OUT):
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(OUT)/fsck.tlfs: fsck.c $(COMMON) | $(OUT)
+$(OUT)/fsck.tlfs: fsck.c space.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(OUT)/test-core: test-core.c $(COMMON) | $(OUT)

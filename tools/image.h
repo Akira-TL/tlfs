@@ -10,6 +10,7 @@ struct image {
 	u64 total;
 	u64 data_start;
 	u64 generation;
+	u64 fsid;
 	u32 *rc;
 	u8 *rc_slot;
 	bool *fresh;

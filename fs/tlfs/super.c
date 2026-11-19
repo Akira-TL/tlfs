@@ -43,6 +43,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	}
 	fs->super = best;
 	fs->committed = le64_to_cpu(best.generation);
+	fs->fsid = tlfs_fsid(&best);
 	fs->generation = fs->committed + 1;
 	fs->total_blocks = le64_to_cpu(best.total_blocks);
 	fs->rc_pages = le64_to_cpu(best.rc_pages);

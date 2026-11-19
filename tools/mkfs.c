@@ -18,6 +18,8 @@ struct layout {
 	u64 data_start;
 	u64 root_tree;
 	u64 main_tree;
+	u8 uuid[16];
+	u64 fsid;
 };
 
 static int device_size(int fd, u64 *bytes)
@@ -34,6 +36,17 @@ static int device_size(int fd, u64 *bytes)
 
 static void plan(struct layout *l, u64 bytes)
 {
+	struct tlfs_super sb;
+	int urandom = open("/dev/urandom", O_RDONLY);
+
+	memset(l->uuid, 0, sizeof(l->uuid));
+	if (urandom >= 0) {
+		if (read(urandom, l->uuid, sizeof(l->uuid)) != sizeof(l->uuid))
+			memset(l->uuid, 0, sizeof(l->uuid));
+		close(urandom);
+	}
+	memcpy(sb.uuid, l->uuid, sizeof(sb.uuid));
+	l->fsid = tlfs_fsid(&sb);
 	l->total = bytes / TLFS_BLOCK_SIZE;
 	l->rc_pages = (l->total + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE;
 	l->data_start = TLFS_DATA_START(l->rc_pages);
@@ -54,12 +67,13 @@ static int write_refcounts(int fd, const struct layout *l)
 {
 	static u8 zero[TLFS_BLOCK_SIZE];
 
-	for (u64 p = 0; p < l->rc_pages; p++) {
+	for (u64 p = 0; p * TLFS_RC_PER_PAGE <= l->main_tree; p++) {
 		struct tlfs_rc_page page;
 		int err;
 
 		memset(&page, 0, sizeof(page));
 		page.magic = cpu_to_le32(TLFS_RC_MAGIC);
+		page.fsid = cpu_to_le64(l->fsid);
 		page.generation = cpu_to_le64(1);
 		page.index = cpu_to_le64(p);
 		for (u32 i = 0; i < TLFS_RC_PER_PAGE; i++) {
@@ -77,6 +91,9 @@ static int write_refcounts(int fd, const struct layout *l)
 	}
 	for (u64 a = 0; a < TLFS_LOG_ANCHORS; a++)
 		if (write_block(fd, TLFS_LOG_ANCHOR(l->rc_pages) + a, zero))
+			return -EIO;
+	for (u64 i = 0; i < TLFS_INTENT_BLOCKS; i++)
+		if (write_block(fd, TLFS_INTENT(l->rc_pages) + i, zero))
 			return -EIO;
 	return 0;
 }
@@ -127,7 +144,7 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	static u8 zero[TLFS_BLOCK_SIZE];
 	u8 block[TLFS_BLOCK_SIZE];
 	struct tlfs_super *sb = (struct tlfs_super *)block;
-	int urandom, err;
+	int err;
 
 	memset(block, 0, sizeof(block));
 	sb->magic = cpu_to_le32(TLFS_SUPER_MAGIC);
@@ -142,12 +159,7 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	sb->inode_count = cpu_to_le64(1);
 	sb->next_branch = cpu_to_le64(TLFS_MAIN_BRANCH + 1);
 	sb->free_blocks = cpu_to_le64(l->total - l->data_start - 2);
-	urandom = open("/dev/urandom", O_RDONLY);
-	if (urandom >= 0) {
-		if (read(urandom, sb->uuid, sizeof(sb->uuid)) != sizeof(sb->uuid))
-			memset(sb->uuid, 0, sizeof(sb->uuid));
-		close(urandom);
-	}
+	memcpy(sb->uuid, l->uuid, sizeof(sb->uuid));
 	if (label)
 		strncpy(sb->label, label, sizeof(sb->label) - 1);
 	tlfs_block_seal(block);

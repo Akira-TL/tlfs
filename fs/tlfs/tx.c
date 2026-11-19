@@ -222,53 +222,142 @@ void tlfs_abort(struct tlfs_fs *fs, int err)
 	tlfs_err(fs->sb, "transaction aborted (%d); remount to continue from the last commit", err);
 }
 
-static int load_page(struct tlfs_fs *fs, u64 p)
+struct intent {
+	struct tlfs_intent_range *ranges;
+	u32 n;
+	bool all;
+};
+
+static int read_intent(struct tlfs_fs *fs, struct intent *in)
 {
-	struct buffer_head *slots[2];
-	int best = -1, slot;
-	u64 best_gen = 0, i, first = p * TLFS_RC_PER_PAGE;
+	u64 i;
 
-	for (slot = 0; slot < 2; slot++) {
-		const struct tlfs_rc_page *page;
-		u64 gen;
+	memset(in, 0, sizeof(*in));
+	for (i = 0; i < TLFS_INTENT_BLOCKS; i++) {
+		struct buffer_head *bh = sb_bread(fs->sb, TLFS_INTENT(fs->rc_pages) + i);
+		const struct tlfs_intent *rec;
+		struct tlfs_intent_range *more;
+		u32 n;
 
-		slots[slot] = sb_bread(fs->sb, TLFS_RC_START + 2 * p + slot);
-		if (!slots[slot])
-			continue;
-		page = (const struct tlfs_rc_page *)slots[slot]->b_data;
-		gen = le64_to_cpu(page->generation);
-		if (le32_to_cpu(page->magic) != TLFS_RC_MAGIC || !tlfs_block_csum_ok(page) ||
-		    le64_to_cpu(page->index) != p)
-			continue;
-		if (gen > fs->committed) {
-			set_bit(p, fs->rc_dirty);
-			fs->generation = max(fs->generation, gen + 1);
+		if (!bh)
+			return -EIO;
+		rec = (const struct tlfs_intent *)bh->b_data;
+		if (!tlfs_intent_valid(rec, fs->fsid, fs->committed + 1)) {
+			brelse(bh);
 			continue;
 		}
-		if (best < 0 || gen > best_gen) {
-			best = slot;
-			best_gen = gen;
+		in->all |= le32_to_cpu(rec->flags) & TLFS_INTENT_ALL;
+		n = le32_to_cpu(rec->nranges);
+		more = krealloc(in->ranges, (in->n + n) * sizeof(*more), GFP_KERNEL);
+		if (!more && n) {
+			brelse(bh);
+			return -ENOMEM;
 		}
+		in->ranges = more;
+		memcpy(in->ranges + in->n, rec->range, n * sizeof(*more));
+		in->n += n;
+		brelse(bh);
 	}
-	if (best >= 0) {
-		const struct tlfs_rc_page *page = (const struct tlfs_rc_page *)slots[best]->b_data;
+	if (in->n || in->all)
+		fs->generation = max(fs->generation, fs->committed + 2);
+	return 0;
+}
+
+static struct buffer_head *intent_block(struct tlfs_fs *fs, unsigned int i)
+{
+	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_INTENT(fs->rc_pages) + i);
+
+	if (bh)
+		memset(bh->b_data, 0, TLFS_BLOCK_SIZE);
+	return bh;
+}
+
+static int write_intent(struct tlfs_fs *fs)
+{
+	struct buffer_head *bhs[TLFS_INTENT_BLOCKS];
+	unsigned long p = 0, end;
+	unsigned int b = 1, i;
+	bool all = false;
+	int err = 0;
+
+	bhs[0] = intent_block(fs, 0);
+	if (!bhs[0])
+		return -ENOMEM;
+	while ((p = find_next_bit(fs->rc_dirty, fs->rc_pages, p)) < fs->rc_pages) {
+		struct tlfs_intent *rec = (struct tlfs_intent *)bhs[b - 1]->b_data;
+		u32 n = le32_to_cpu(rec->nranges);
+
+		if (n == TLFS_INTENT_RANGES) {
+			if (b == TLFS_INTENT_BLOCKS) {
+				all = true;
+				break;
+			}
+			bhs[b] = intent_block(fs, b);
+			if (!bhs[b]) {
+				err = -ENOMEM;
+				goto out;
+			}
+			rec = (struct tlfs_intent *)bhs[b++]->b_data;
+			n = 0;
+		}
+		end = find_next_zero_bit(fs->rc_dirty, fs->rc_pages, p);
+		rec->range[n].first = cpu_to_le64(p);
+		rec->range[n].count = cpu_to_le64(end - p);
+		rec->nranges = cpu_to_le32(n + 1);
+		p = end;
+	}
+	for (i = 0; i < b; i++) {
+		struct tlfs_intent *rec = (struct tlfs_intent *)bhs[i]->b_data;
+
+		rec->magic = cpu_to_le32(TLFS_INTENT_MAGIC);
+		rec->generation = cpu_to_le64(fs->generation);
+		rec->fsid = cpu_to_le64(fs->fsid);
+		rec->index = cpu_to_le32(i);
+		rec->flags = cpu_to_le32(all ? TLFS_INTENT_ALL : 0);
+		tlfs_block_seal(rec);
+		set_buffer_uptodate(bhs[i]);
+	}
+	err = tlfs_write_bhs(bhs, b);
+	if (!err)
+		err = blkdev_issue_flush(fs->sb->s_bdev);
+out:
+	for (i = 0; i < b; i++)
+		brelse(bhs[i]);
+	return err;
+}
+
+static int load_page(struct tlfs_fs *fs, u64 p, const struct intent *in)
+{
+	struct buffer_head *s0 = sb_bread(fs->sb, TLFS_RC_START + 2 * p);
+	struct buffer_head *s1 = sb_bread(fs->sb, TLFS_RC_START + 2 * p + 1);
+	bool suspect = in->all || tlfs_ranges_have(in->ranges, in->n, p);
+	u64 i, first = p * TLFS_RC_PER_PAGE;
+	bool rewrite = false;
+	int best = -EIO;
+
+	if (s0 && s1)
+		best = tlfs_rc_choose(s0->b_data, s1->b_data, p, fs->fsid, fs->committed, suspect, fs->committed + 1,
+				      &rewrite);
+	if (rewrite)
+		set_bit(p, fs->rc_dirty);
+	if (best >= 0 && best != TLFS_RC_EMPTY) {
+		const struct tlfs_rc_page *page = (const struct tlfs_rc_page *)(best ? s1 : s0)->b_data;
 
 		for (i = 0; i < TLFS_RC_PER_PAGE && first + i < fs->total_blocks; i++)
 			fs->rc[first + i] = le32_to_cpu(page->count[i]);
-		fs->rc_slot[p] = best;
 	}
-	brelse(slots[0]);
-	brelse(slots[1]);
-	if (best < 0) {
-		tlfs_err(fs->sb, "refcount page %llu has no valid copy", p);
-		return -EUCLEAN;
-	}
-	return 0;
+	fs->rc_slot[p] = best == 0 ? 0 : 1;
+	brelse(s0);
+	brelse(s1);
+	if (best < 0)
+		tlfs_err(fs->sb, "refcount page %llu has no valid copy (%d)", p, best);
+	return best < 0 ? best : 0;
 }
 
 int tlfs_tx_load(struct tlfs_fs *fs)
 {
 	u64 p, b, longs = BITS_TO_LONGS(fs->total_blocks);
+	struct intent in;
 	int err;
 
 	fs->rc = kvcalloc(fs->total_blocks, sizeof(u32), GFP_KERNEL);
@@ -281,14 +370,18 @@ int tlfs_tx_load(struct tlfs_fs *fs)
 	if (!fs->rc || !fs->rc_slot || !fs->rc_dirty || !fs->fresh || !fs->pinned || !fs->reserved ||
 	    !fs->logged)
 		return -ENOMEM;
-	for (p = 0; p < fs->rc_pages; p++) {
-		err = load_page(fs, p);
-		if (err)
-			return err;
-	}
+	err = read_intent(fs, &in);
+	for (p = 0; !err && p < fs->rc_pages; p++)
+		err = load_page(fs, p, &in);
+	kfree(in.ranges);
+	if (err)
+		return err;
 	fs->free_blocks = 0;
 	for (b = fs->data_start; b < fs->total_blocks; b++)
 		fs->free_blocks += !fs->rc[b];
+	if (fs->free_blocks != le64_to_cpu(fs->super.free_blocks))
+		tlfs_err(fs->sb, "superblock counts %llu free blocks, refcounts say %llu",
+			 le64_to_cpu(fs->super.free_blocks), fs->free_blocks);
 	fs->alloc_hint = fs->data_start;
 	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
 	return 0;
@@ -408,6 +501,7 @@ static int write_refcounts(struct tlfs_fs *fs)
 		page->magic = cpu_to_le32(TLFS_RC_MAGIC);
 		page->generation = cpu_to_le64(fs->generation);
 		page->index = cpu_to_le64(p);
+		page->fsid = cpu_to_le64(fs->fsid);
 		for (i = 0; i < TLFS_RC_PER_PAGE && first + i < fs->total_blocks; i++)
 			page->count[i] = cpu_to_le32(fs->rc[first + i]);
 		tlfs_block_seal(page);
@@ -435,7 +529,8 @@ static int write_super(struct tlfs_fs *fs)
 	sb->root_level = fs->roots.root.level;
 	sb->next_ino = cpu_to_le64(fs->next_ino);
 	sb->inode_count = cpu_to_le64(fs->inode_count);
-	sb->free_blocks = cpu_to_le64(fs->free_blocks);
+	sb->free_blocks = cpu_to_le64(fs->free_blocks + bitmap_weight(fs->pinned, fs->total_blocks) +
+				       bitmap_weight(fs->reserved, fs->total_blocks));
 	tlfs_block_seal(sb);
 	set_buffer_uptodate(bh);
 	mark_buffer_dirty(bh);
@@ -506,6 +601,8 @@ int tlfs_commit(struct tlfs_fs *fs)
 		err = sync_blockdev(fs->sb->s_bdev);
 	if (!err)
 		err = write_nodes(fs);
+	if (!err)
+		err = write_intent(fs);
 	if (!err)
 		err = write_refcounts(fs);
 	if (!err)

@@ -34,6 +34,7 @@ struct tlfs_fs {
 
 	struct rw_semaphore commit_lock;
 	u64 committed;
+	u64 fsid;
 	u64 generation;
 	bool changed;
 	int error;

@@ -9,6 +9,7 @@
 #define TLFS_RC_MAGIC		0x43524c54
 #define TLFS_ANCHOR_MAGIC	0x41474c54
 #define TLFS_LOG_MAGIC		0x474c4c54
+#define TLFS_INTENT_MAGIC	0x4e494c54
 #define TLFS_VERSION		1
 
 #define TLFS_BLOCK_SHIFT	12
@@ -20,7 +21,9 @@
 #define TLFS_RC_PER_PAGE	((TLFS_BLOCK_SIZE - TLFS_RC_HEADER) / 4)
 #define TLFS_LOG_ANCHORS	2
 #define TLFS_LOG_ANCHOR(rc_pages)	(TLFS_RC_START + 2 * (rc_pages))
-#define TLFS_DATA_START(rc_pages)	(TLFS_LOG_ANCHOR(rc_pages) + TLFS_LOG_ANCHORS)
+#define TLFS_INTENT_BLOCKS	16
+#define TLFS_INTENT(rc_pages)		(TLFS_LOG_ANCHOR(rc_pages) + TLFS_LOG_ANCHORS)
+#define TLFS_DATA_START(rc_pages)	(TLFS_INTENT(rc_pages) + TLFS_INTENT_BLOCKS)
 
 #define TLFS_ROOT_INO		256
 #define TLFS_FIRST_INO		257
@@ -79,8 +82,28 @@ struct tlfs_rc_page {
 	__le32 magic;
 	__le64 generation;
 	__le64 index;
-	__le64 reserved;
+	__le64 fsid;
 	__le32 count[TLFS_RC_PER_PAGE];
+};
+
+#define TLFS_INTENT_ALL		1
+#define TLFS_INTENT_RANGES	((TLFS_BLOCK_SIZE - 40) / sizeof(struct tlfs_intent_range))
+
+struct tlfs_intent_range {
+	__le64 first;
+	__le64 count;
+};
+
+struct tlfs_intent {
+	__le32 csum;
+	__le32 magic;
+	__le64 generation;
+	__le64 fsid;
+	__le32 index;
+	__le32 nranges;
+	__le32 flags;
+	__le32 reserved;
+	struct tlfs_intent_range range[];
 };
 
 struct tlfs_log_anchor {

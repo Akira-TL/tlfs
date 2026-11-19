@@ -107,34 +107,35 @@ const struct tlfs_tx_ops image_tx_ops = {
 
 const struct tlfs_block_ops image_block_ops = { .get = img_ro_get, .put = img_put };
 
+static int load_page(struct image *img, u64 p)
+{
+	u8 slots[2 * TLFS_BLOCK_SIZE];
+	const struct tlfs_rc_page *page;
+	bool rewrite;
+	int best;
+
+	if (read_block(img->fd, TLFS_RC_START + 2 * p, slots) ||
+	    read_block(img->fd, TLFS_RC_START + 2 * p + 1, slots + TLFS_BLOCK_SIZE))
+		return -EIO;
+	best = tlfs_rc_choose(slots, slots + TLFS_BLOCK_SIZE, p, img->fsid, img->generation, false, 0, &rewrite);
+	if (best < 0)
+		return best;
+	img->rc_slot[p] = best == TLFS_RC_EMPTY ? 1 : (u8)best;
+	if (best == TLFS_RC_EMPTY)
+		return 0;
+	page = (const struct tlfs_rc_page *)(slots + best * TLFS_BLOCK_SIZE);
+	for (u64 i = 0; i < TLFS_RC_PER_PAGE && p * TLFS_RC_PER_PAGE + i < img->total; i++)
+		img->rc[p * TLFS_RC_PER_PAGE + i] = le32_to_cpu(page->count[i]);
+	return 0;
+}
+
 static int load_refcounts(struct image *img)
 {
-	u8 block[TLFS_BLOCK_SIZE];
-	u64 pages = le64_to_cpu(img->sb.rc_pages);
+	for (u64 p = 0; p < le64_to_cpu(img->sb.rc_pages); p++) {
+		int err = load_page(img, p);
 
-	for (u64 p = 0; p < pages; p++) {
-		u64 best_gen = 0;
-		int best = -1;
-
-		for (int slot = 0; slot < 2; slot++) {
-			const struct tlfs_rc_page *page = (const struct tlfs_rc_page *)block;
-			u64 gen;
-
-			if (read_block(img->fd, TLFS_RC_START + 2 * p + slot, block) ||
-			    le32_to_cpu(page->magic) != TLFS_RC_MAGIC || !tlfs_block_csum_ok(block))
-				continue;
-			gen = le64_to_cpu(page->generation);
-			if (gen <= img->generation && (best < 0 || gen > best_gen)) {
-				best = slot;
-				best_gen = gen;
-			}
-		}
-		if (best < 0)
-			return -EUCLEAN;
-		read_block(img->fd, TLFS_RC_START + 2 * p + best, block);
-		img->rc_slot[p] = (u8)best;
-		for (u64 i = 0; i < TLFS_RC_PER_PAGE && p * TLFS_RC_PER_PAGE + i < img->total; i++)
-			img->rc[p * TLFS_RC_PER_PAGE + i] = le32_to_cpu(((struct tlfs_rc_page *)block)->count[i]);
+		if (err)
+			return err;
 	}
 	return 0;
 }
@@ -165,6 +166,7 @@ int image_open(struct image *img, const char *path)
 		return -EUCLEAN;
 	img->total = le64_to_cpu(img->sb.total_blocks);
 	img->generation = le64_to_cpu(img->sb.generation);
+	img->fsid = tlfs_fsid(&img->sb);
 	img->data_start = TLFS_DATA_START(le64_to_cpu(img->sb.rc_pages));
 	img->rc = calloc(img->total, sizeof(u32));
 	img->rc_slot = calloc(le64_to_cpu(img->sb.rc_pages), 1);
@@ -182,6 +184,15 @@ int image_open(struct image *img, const char *path)
 	img->main = (struct tlfs_root){ le64_to_cpu(branch.root), branch.level, TLFS_MAIN_BRANCH };
 	img->generation++;
 	return 0;
+}
+
+static u64 count_free(const struct image *img)
+{
+	u64 n = 0;
+
+	for (u64 b = img->data_start; b < img->total; b++)
+		n += !img->rc[b];
+	return n;
 }
 
 int image_commit(struct image *img)
@@ -219,6 +230,7 @@ int image_commit(struct image *img)
 		page->magic = cpu_to_le32(TLFS_RC_MAGIC);
 		page->generation = cpu_to_le64(img->generation);
 		page->index = cpu_to_le64(p);
+		page->fsid = cpu_to_le64(img->fsid);
 		for (u64 i = 0; i < TLFS_RC_PER_PAGE && p * TLFS_RC_PER_PAGE + i < img->total; i++)
 			page->count[i] = cpu_to_le32(img->rc[p * TLFS_RC_PER_PAGE + i]);
 		tlfs_block_seal(block);
@@ -234,6 +246,7 @@ int image_commit(struct image *img)
 	((struct tlfs_super *)block)->generation = cpu_to_le64(img->generation);
 	((struct tlfs_super *)block)->root_tree = cpu_to_le64(img->roots.bnr);
 	((struct tlfs_super *)block)->root_level = img->roots.level;
+	((struct tlfs_super *)block)->free_blocks = cpu_to_le64(count_free(img));
 	tlfs_block_seal(block);
 	err = write_block(img->fd, TLFS_SB_FIRST + img->generation % TLFS_SB_SLOTS, block);
 	if (!err && fsync(img->fd))

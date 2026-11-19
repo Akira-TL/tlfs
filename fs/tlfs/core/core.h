@@ -24,6 +24,14 @@ void tlfs_block_seal(void *block);
 bool tlfs_block_csum_ok(const void *block);
 
 const char *tlfs_super_problem(const struct tlfs_super *sb);
+u64 tlfs_fsid(const struct tlfs_super *sb);
+
+#define TLFS_RC_EMPTY 2
+
+int tlfs_rc_choose(const void *slot0, const void *slot1, u64 page, u64 fsid, u64 committed, bool suspect,
+		   u64 stale_gen, bool *rewrite);
+bool tlfs_intent_valid(const void *block, u64 fsid, u64 generation);
+bool tlfs_ranges_have(const struct tlfs_intent_range *r, u32 n, u64 page);
 const char *tlfs_node_problem(const void *block, u64 bnr, int level);
 
 unsigned int tlfs_node_nritems(const void *block);

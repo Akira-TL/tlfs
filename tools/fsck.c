@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "disk.h"
+#include "space.h"
 
 struct checker {
 	int fd;
@@ -13,9 +14,7 @@ struct checker {
 	u64 total;
 	u64 data_start;
 	u64 generation;
-	u32 *stored;
-	u32 *found;
-	unsigned char *seen;
+	struct space sp;
 	unsigned int problems;
 };
 
@@ -50,42 +49,6 @@ static int pick_super(struct checker *c)
 	return found ? 0 : -ENOENT;
 }
 
-static void load_refcounts(struct checker *c)
-{
-	u8 block[TLFS_BLOCK_SIZE], best[TLFS_BLOCK_SIZE];
-	u64 pages = le64_to_cpu(c->sb.rc_pages);
-
-	for (u64 p = 0; p < pages; p++) {
-		u64 best_gen = 0;
-		int good = 0;
-
-		for (u64 slot = 0; slot < 2; slot++) {
-			const struct tlfs_rc_page *page = (const struct tlfs_rc_page *)block;
-			u64 bnr = TLFS_RC_START + 2 * p + slot, gen;
-
-			if (read_block(c->fd, bnr, block) || le32_to_cpu(page->magic) != TLFS_RC_MAGIC)
-				continue;
-			gen = le64_to_cpu(page->generation);
-			if (!tlfs_block_csum_ok(block) || le64_to_cpu(page->index) != p) {
-				if (gen <= c->generation)
-					report(c, bnr, "damaged refcount page");
-				continue;
-			}
-			if (gen <= c->generation && (!good || gen > best_gen)) {
-				memcpy(best, block, sizeof(best));
-				best_gen = gen;
-				good = 1;
-			}
-		}
-		if (!good) {
-			report(c, TLFS_RC_START + 2 * p, "no valid copy of refcount page");
-			continue;
-		}
-		for (u64 i = 0; i < TLFS_RC_PER_PAGE && p * TLFS_RC_PER_PAGE + i < c->total; i++)
-			c->stored[p * TLFS_RC_PER_PAGE + i] = le32_to_cpu(((struct tlfs_rc_page *)best)->count[i]);
-	}
-}
-
 static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 {
 	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
@@ -110,8 +73,7 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 			report(c, bnr, "extent outside the data area");
 			continue;
 		}
-		for (u64 b = first; b < first + count; b++)
-			c->found[b]++;
+		space_add(&c->sp, first, count);
 	}
 }
 
@@ -126,10 +88,9 @@ static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 		report(c, bnr, "pointer outside the data area");
 		return;
 	}
-	c->found[bnr]++;
-	if (c->seen[bnr])
+	space_add(&c->sp, bnr, 1);
+	if (!space_first_visit(&c->sp, bnr))
 		return;
-	c->seen[bnr] = 1;
 	block = malloc(TLFS_BLOCK_SIZE);
 	if (!block)
 		return report(c, bnr, "out of memory");
@@ -546,19 +507,24 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 	}
 }
 
+static void report_cb(void *ctx, u64 bnr, const char *what)
+{
+	report(ctx, bnr, what);
+}
+
 static void compare_refcounts(struct checker *c)
 {
+	u64 free_blocks = space_compare(&c->sp, report_cb, c);
 	char what[96];
 
-	for (u64 b = 0; b < c->total; b++) {
-		u32 want = b < c->data_start ? 1 : c->found[b];
-
-		if (c->stored[b] == want)
-			continue;
-		snprintf(what, sizeof(what), "refcount %u but %u reference(s)%s", c->stored[b], want,
-			 want ? "" : " (leaked)");
-		report(c, b, what);
+	if (free_blocks != le64_to_cpu(c->sb.free_blocks)) {
+		snprintf(what, sizeof(what), "superblock counts %llu free block(s), found %llu",
+			 (unsigned long long)le64_to_cpu(c->sb.free_blocks), (unsigned long long)free_blocks);
+		report(c, TLFS_SB_FIRST, what);
 	}
+	if (c->sp.nsuspect || c->sp.all_suspect)
+		printf("unfinished commit %llu: %s refcount page(s) to be rewritten\n",
+		       (unsigned long long)c->generation + 1, c->sp.all_suspect ? "all" : "some");
 }
 
 static bool log_records_ok(const u8 *block, unsigned int *records)
@@ -589,6 +555,7 @@ static bool log_records_ok(const u8 *block, unsigned int *records)
 static void check_log(struct checker *c)
 {
 	u8 block[TLFS_BLOCK_SIZE];
+	u32 count = 0;
 	u64 anchor = TLFS_LOG_ANCHOR(le64_to_cpu(c->sb.rc_pages)), seq = 0, bnr = 0, blocks = 0;
 	unsigned int records = 0;
 	bool found = false;
@@ -615,7 +582,7 @@ static void check_log(struct checker *c)
 			report(c, bnr, "damaged log block");
 			return;
 		}
-		if (c->found[bnr] || c->stored[bnr])
+		if (space_referenced(&c->sp, bnr) || space_stored(&c->sp, bnr, &count) || count)
 			report(c, bnr, "log block is also in use");
 		blocks++;
 		bnr = le64_to_cpu(lb->prev);
@@ -652,17 +619,11 @@ int main(int argc, char **argv)
 	c.total = le64_to_cpu(c.sb.total_blocks);
 	c.generation = le64_to_cpu(c.sb.generation);
 	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
-	c.stored = calloc(c.total, sizeof(u32));
-	c.found = calloc(c.total, sizeof(u32));
-	c.seen = calloc(c.total, 1);
-	if (!c.stored || !c.found || !c.seen) {
-		printf("out of memory\n");
-		return 2;
-	}
-	load_refcounts(&c);
+	space_init(&c.sp, c.fd, &c.sb);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
 	compare_refcounts(&c);
 	check_log(&c);
+	space_free(&c.sp);
 	printf("%s: %u problem(s), generation %llu\n", path, c.problems, (unsigned long long)c.generation);
 	return c.problems ? 1 : 0;
 }

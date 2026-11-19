@@ -225,3 +225,77 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 		ops->put(ctx, handle);
 	}
 }
+
+u64 tlfs_fsid(const struct tlfs_super *sb)
+{
+	u64 a, b;
+
+	memcpy(&a, sb->uuid, sizeof(a));
+	memcpy(&b, sb->uuid + sizeof(a), sizeof(b));
+	return a ^ b ^ TLFS_SUPER_MAGIC;
+}
+
+int tlfs_rc_choose(const void *slot0, const void *slot1, u64 page, u64 fsid, u64 committed, bool suspect,
+		   u64 stale_gen, bool *rewrite)
+{
+	const struct tlfs_rc_page *slots[2] = { slot0, slot1 };
+	bool damaged = false;
+	u64 best_gen = 0;
+	int best = -1, s;
+
+	*rewrite = false;
+	for (s = 0; s < 2; s++) {
+		const struct tlfs_rc_page *rp = slots[s];
+		u64 gen;
+
+		if (le32_to_cpu(rp->magic) != TLFS_RC_MAGIC || le64_to_cpu(rp->fsid) != fsid ||
+		    le64_to_cpu(rp->index) != page)
+			continue;
+		if (!tlfs_block_csum_ok(rp)) {
+			if (suspect)
+				*rewrite = true;
+			else
+				damaged = true;
+			continue;
+		}
+		gen = le64_to_cpu(rp->generation);
+		if (gen > committed || (suspect && gen == stale_gen)) {
+			*rewrite = true;
+			continue;
+		}
+		if (best < 0 || gen > best_gen) {
+			best = s;
+			best_gen = gen;
+		}
+	}
+	if (best >= 0)
+		return best;
+	return damaged ? -EUCLEAN : TLFS_RC_EMPTY;
+}
+
+bool tlfs_intent_valid(const void *block, u64 fsid, u64 generation)
+{
+	const struct tlfs_intent *in = block;
+
+	return le32_to_cpu(in->magic) == TLFS_INTENT_MAGIC && tlfs_block_csum_ok(block) &&
+	       le64_to_cpu(in->fsid) == fsid && le64_to_cpu(in->generation) == generation &&
+	       le32_to_cpu(in->nranges) <= TLFS_INTENT_RANGES;
+}
+
+bool tlfs_ranges_have(const struct tlfs_intent_range *r, u32 n, u64 page)
+{
+	u32 lo = 0, hi = n;
+
+	while (lo < hi) {
+		u32 mid = lo + (hi - lo) / 2;
+		u64 first = le64_to_cpu(r[mid].first);
+
+		if (page < first)
+			hi = mid;
+		else if (page >= first + le64_to_cpu(r[mid].count))
+			lo = mid + 1;
+		else
+			return true;
+	}
+	return false;
+}

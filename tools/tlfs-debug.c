@@ -6,37 +6,64 @@
 
 #include "disk.h"
 
-static int stale_refcount(int fd, u64 page)
+static int read_super(int fd, struct tlfs_super *out)
 {
-	u8 block[TLFS_BLOCK_SIZE], sb[TLFS_BLOCK_SIZE];
-	u64 generation = 0, best_gen = 0;
-	int best = -1;
+	u8 block[TLFS_BLOCK_SIZE];
+	int found = 0;
 
-	for (int slot = 0; slot < TLFS_SB_SLOTS; slot++)
-		if (!read_block(fd, TLFS_SB_FIRST + slot, sb) && !tlfs_super_problem((struct tlfs_super *)sb) &&
-		    le64_to_cpu(((struct tlfs_super *)sb)->generation) > generation)
-			generation = le64_to_cpu(((struct tlfs_super *)sb)->generation);
-	for (int slot = 0; slot < 2; slot++) {
-		struct tlfs_rc_page *p = (struct tlfs_rc_page *)block;
-		u64 gen;
+	for (int slot = 0; slot < TLFS_SB_SLOTS; slot++) {
+		const struct tlfs_super *sb = (const struct tlfs_super *)block;
 
-		if (read_block(fd, TLFS_RC_START + 2 * page + slot, block) || !tlfs_block_csum_ok(block) ||
-		    le32_to_cpu(p->magic) != TLFS_RC_MAGIC)
+		if (read_block(fd, TLFS_SB_FIRST + slot, block) || tlfs_super_problem(sb))
 			continue;
-		gen = le64_to_cpu(p->generation);
-		if (gen <= generation && (best < 0 || gen > best_gen)) {
-			best = slot;
-			best_gen = gen;
+		if (!found || le64_to_cpu(sb->generation) > le64_to_cpu(out->generation)) {
+			memcpy(out, block, sizeof(*out));
+			found = 1;
 		}
 	}
-	if (!generation || best < 0)
+	return found ? 0 : -1;
+}
+
+static int write_intent(int fd, const struct tlfs_super *sb, u64 page)
+{
+	u8 block[TLFS_BLOCK_SIZE];
+	struct tlfs_intent *in = (struct tlfs_intent *)block;
+
+	memset(block, 0, sizeof(block));
+	in->magic = cpu_to_le32(TLFS_INTENT_MAGIC);
+	in->generation = cpu_to_le64(le64_to_cpu(sb->generation) + 1);
+	in->fsid = cpu_to_le64(tlfs_fsid(sb));
+	in->nranges = cpu_to_le32(1);
+	in->range[0].first = cpu_to_le64(page);
+	in->range[0].count = cpu_to_le64(1);
+	tlfs_block_seal(block);
+	return write_block(fd, TLFS_INTENT(le64_to_cpu(sb->rc_pages)), block);
+}
+
+static int stale_refcount(int fd, u64 page)
+{
+	u8 slots[2 * TLFS_BLOCK_SIZE], block[TLFS_BLOCK_SIZE];
+	struct tlfs_rc_page *rp = (struct tlfs_rc_page *)block;
+	struct tlfs_super sb;
+	bool rewrite;
+	int best;
+
+	if (read_super(fd, &sb) || read_block(fd, TLFS_RC_START + 2 * page, slots) ||
+	    read_block(fd, TLFS_RC_START + 2 * page + 1, slots + TLFS_BLOCK_SIZE))
+		return 1;
+	best = tlfs_rc_choose(slots, slots + TLFS_BLOCK_SIZE, page, tlfs_fsid(&sb), le64_to_cpu(sb.generation),
+			      false, 0, &rewrite);
+	if (best < 0)
+		return 1;
+	if (write_intent(fd, &sb, page))
 		return 1;
 	memset(block, 0, sizeof(block));
-	((struct tlfs_rc_page *)block)->magic = cpu_to_le32(TLFS_RC_MAGIC);
-	((struct tlfs_rc_page *)block)->generation = cpu_to_le64(generation + 1);
-	((struct tlfs_rc_page *)block)->index = cpu_to_le64(page);
+	rp->magic = cpu_to_le32(TLFS_RC_MAGIC);
+	rp->generation = cpu_to_le64(le64_to_cpu(sb.generation) + 1);
+	rp->index = cpu_to_le64(page);
+	rp->fsid = cpu_to_le64(tlfs_fsid(&sb));
 	tlfs_block_seal(block);
-	return write_block(fd, TLFS_RC_START + 2 * page + !best, block) ? 1 : 0;
+	return write_block(fd, TLFS_RC_START + 2 * page + (best == 0 ? 1 : 0), block) ? 1 : 0;
 }
 
 int main(int argc, char **argv)
