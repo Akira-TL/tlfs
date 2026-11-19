@@ -347,6 +347,7 @@ int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto)
 int tlfs_truncate(struct inode *inode, loff_t size)
 {
 	struct tlfs_op op;
+	bool shrink = size <= inode->i_size;
 	u64 keep;
 	int err;
 
@@ -362,7 +363,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	if (err)
 		return err;
 	op.changed = true;
-	err = tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0);
+	err = shrink ? tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0) : 0;
 	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)

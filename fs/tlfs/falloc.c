@@ -311,8 +311,8 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	inode_lock(inode);
 	inode_dio_wait(inode);
 	err = file_modified(file);
-	if (!err && !keep && offset + len > inode->i_sb->s_maxbytes)
-		err = -EFBIG;
+	if (!err && !keep && offset + len > i_size_read(inode))
+		err = inode_newsize_ok(inode, offset + len);
 	if (err)
 		goto out;
 	filemap_invalidate_lock(inode->i_mapping);

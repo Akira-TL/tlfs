@@ -352,7 +352,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 
 	if (err)
 		return err;
-	if ((attr->ia_valid & ATTR_SIZE) && attr->ia_size != inode->i_size) {
+	if (attr->ia_valid & ATTR_SIZE) {
 		inode_dio_wait(inode);
 		filemap_invalidate_lock(inode->i_mapping);
 		err = tlfs_truncate(inode, attr->ia_size);
