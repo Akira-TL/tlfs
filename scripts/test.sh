@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 kbuild=${TLFS_KBUILD:-$root/../logs/kbuild-tlfs}
 kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 busybox=${BUSYBOX:-$(command -v busybox)}
-work="$root/logs/test"
+work="${TLFS_TEST_RUN:-$root/logs/test}"
 rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases}
 cd "$work/initramfs"
 cp "$busybox" bin/busybox
