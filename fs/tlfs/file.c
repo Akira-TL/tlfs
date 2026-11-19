@@ -36,11 +36,41 @@ int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block,
 	return 0;
 }
 
+static int absorb(struct tlfs_op *op, struct tlfs_ext *x)
+{
+	int err = tlfs_ref_range(op->fs, x->bytenr, x->count, 1);
+
+	return err ? err : tlfs_op_delete(op, &x->key);
+}
+
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags)
 {
-	struct tlfs_key key = { ino, TLFS_EXTENT_KEY, first + count - 1 };
-	struct tlfs_extent ext = { cpu_to_le64(bytenr), cpu_to_le64(count), cpu_to_le64(flags) };
+	struct tlfs_key key;
+	struct tlfs_extent ext;
+	struct tlfs_ext x;
+	int err = first ? tlfs_find_extent(op->fs, op, ino, first - 1, &x) : -ENOENT;
 
+	if (!err && x.first + x.count == first && x.bytenr + x.count == bytenr && x.flags == flags) {
+		err = absorb(op, &x);
+		if (err)
+			return err;
+		first = x.first;
+		bytenr = x.bytenr;
+		count += x.count;
+	} else if (err && err != -ENOENT) {
+		return err;
+	}
+	err = tlfs_find_extent(op->fs, op, ino, first + count, &x);
+	if (!err && x.first == first + count && x.bytenr == bytenr + count && x.flags == flags) {
+		err = absorb(op, &x);
+		if (err)
+			return err;
+		count += x.count;
+	} else if (err && err != -ENOENT) {
+		return err;
+	}
+	key = (struct tlfs_key){ ino, TLFS_EXTENT_KEY, first + count - 1 };
+	ext = (struct tlfs_extent){ cpu_to_le64(bytenr), cpu_to_le64(count), cpu_to_le64(flags) };
 	return tlfs_op_put(op, &key, &ext, sizeof(ext), false);
 }
 
