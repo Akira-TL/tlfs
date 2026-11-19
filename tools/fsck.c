@@ -157,6 +157,8 @@ struct ns_inode {
 	u64 versions;
 	u64 history;
 	u64 lineage;
+	u64 changes;
+	u64 last_change;
 };
 
 struct ns_lineage {
@@ -267,6 +269,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->history = le64_to_cpu(it->history);
 	n->lineage = le64_to_cpu(it->lineage);
 	n->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
+	n->changes = le64_to_cpu(it->changes);
 }
 
 static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,
@@ -383,6 +386,25 @@ static void add_head(struct ns *ns, const struct tlfs_key *key, const u8 *data, 
 	}
 	l->head = true;
 	l->owner = le64_to_cpu(li->owner);
+}
+
+static void add_dirlog(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_dir_change *c = (const struct tlfs_dir_change *)data;
+	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
+
+	if (size < sizeof(*c) || size != sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2) ||
+	    c->op < TLFS_DIR_ADD || c->op > TLFS_DIR_MOVE_IN || !le16_to_cpu(c->len1) ||
+	    le16_to_cpu(c->len1) > TLFS_NAME_LEN || le16_to_cpu(c->len2) > TLFS_NAME_LEN ||
+	    (c->op == TLFS_DIR_RENAME || c->op == TLFS_DIR_EXCHANGE) != (le16_to_cpu(c->len2) != 0)) {
+		report_ino(ns->c, key->objectid, "directory change record is malformed");
+		return;
+	}
+	if ((n->mode & S_IFMT) != S_IFDIR)
+		report_ino(ns->c, key->objectid, "directory change record on something that is not a directory");
+	if (key->offset <= n->last_change || key->offset > n->changes)
+		report_ino(ns->c, key->objectid, "directory change numbers out of order or past the counter");
+	n->last_change = key->offset;
 }
 
 static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -522,6 +544,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_extent(ns, &key, data, size);
 		else if (key.type == TLFS_GRAVE_KEY)
 			add_grave(ns, &key, data, size);
+		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			add_dirlog(ns, &key, data, size);
 		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			ns->inodes[ns->ninodes - 1].inline_bytes += size;
 	}

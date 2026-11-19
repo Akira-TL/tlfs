@@ -104,6 +104,7 @@ struct tlfs_inode {
 	u64 history;
 	u64 lineage;
 	bool retired;
+	u64 changes;
 };
 
 struct tlfs_heir {
@@ -211,6 +212,11 @@ int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count,
 int tlfs_version_seal(struct inode *inode);
 int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks);
 long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+struct tlfs_read_version_arg;
+long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg);
+long tlfs_dir_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struct qstr *n1, struct inode *i1,
+		     const struct qstr *n2, struct inode *i2, struct inode *removed);
 void tlfs_history_check(struct tlfs_fs *fs);
 u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
 void tlfs_history_work(struct work_struct *work);

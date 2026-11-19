@@ -22,6 +22,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->history = 0;
 	ti->lineage = 0;
 	ti->retired = false;
+	ti->changes = 0;
 	return &ti->vfs;
 }
 
@@ -129,6 +130,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->history = le64_to_cpu(it->history);
 	ti->lineage = le64_to_cpu(it->lineage);
 	ti->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
+	ti->changes = le64_to_cpu(it->changes);
 }
 
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
@@ -148,6 +150,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);
 	item->state = cpu_to_le64(ti->retired ? TLFS_INODE_RETIRED : 0);
+	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
 	item->gid = cpu_to_le32(i_gid_read(inode));

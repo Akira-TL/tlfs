@@ -33,7 +33,46 @@ struct tlfs_read_version_arg {
 	__u64 buf;
 };
 
+struct tlfs_dir_change_info {
+	__u64 change;
+	__s64 time_sec;
+	__u32 time_nsec;
+	__u32 uid;
+	__u32 pid;
+	__u8 op;
+	__u8 type1;
+	__u8 type2;
+	__u8 reserved0;
+	char comm[TLFS_COMM_LEN];
+	__u64 ino1;
+	__u64 ino2;
+	__u64 lineage;
+	__u64 version;
+	__u16 len1;
+	__u16 len2;
+	__u32 reserved1;
+	char name1[256];
+	char name2[256];
+};
+
+struct tlfs_dir_changes_arg {
+	__u64 start;
+	__u64 buf;
+	__u32 count;
+	__u32 filled;
+	__u64 latest;
+};
+
+struct tlfs_read_removed_arg {
+	__u64 change;
+	__u64 offset;
+	__u64 len;
+	__u64 buf;
+};
+
 #define TLFS_IOC_VERSIONS	_IOWR('T', 0xe0, struct tlfs_versions_arg)
 #define TLFS_IOC_READ_VERSION	_IOW('T', 0xe1, struct tlfs_read_version_arg)
+#define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
+#define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 
 #endif

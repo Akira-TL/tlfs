@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <linux/fs.h>
+#include <sys/stat.h>
+#include <dirent.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
 #define BATCH 64
@@ -18,7 +22,9 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs versions [on|off] <file or directory>\n");
+			"       tlfs versions [on|off] <file or directory>\n"
+			"       tlfs ls [-c change | -t seconds] <directory>\n"
+			"       tlfs cat -r change <directory>\n");
 	return 2;
 }
 
@@ -42,14 +48,227 @@ static void print_version(const struct tlfs_version_info *v)
 	       (unsigned long long)v->size, when, v->time_nsec, v->uid, v->gid, v->pid, TLFS_COMM_LEN, v->comm);
 }
 
+static const char *const op_names[] = { "?", "add", "remove", "rename", "replace", "exchange", "move-out", "move-in" };
+
+static int load_changes(int fd, struct tlfs_dir_change_info **out, size_t *n)
+{
+	struct tlfs_dir_changes_arg arg = { .start = 1, .count = BATCH };
+	size_t cap = 0;
+
+	*out = NULL;
+	*n = 0;
+	for (;;) {
+		if (*n + BATCH > cap) {
+			cap = cap ? cap * 2 : BATCH * 4;
+			*out = realloc(*out, cap * sizeof(**out));
+			if (!*out)
+				return -1;
+		}
+		arg.buf = (uintptr_t)(*out + *n);
+		if (ioctl(fd, TLFS_IOC_DIR_CHANGES, &arg))
+			return -1;
+		*n += arg.filled;
+		if (arg.filled < BATCH)
+			return 0;
+		arg.start = (*out)[*n - 1].change + 1;
+	}
+}
+
+static void print_change(const struct tlfs_dir_change_info *c)
+{
+	const char *op = c->op < sizeof(op_names) / sizeof(op_names[0]) ? op_names[c->op] : "?";
+	char when[32];
+	time_t sec = (time_t)c->time_sec;
+	struct tm tm;
+
+	strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
+	printf("change %llu  %s.%09u  %s  %.*s", (unsigned long long)c->change, when, c->time_nsec, op, c->len1,
+	       c->name1);
+	if (c->len2)
+		printf(" -> %.*s", c->len2, c->name2);
+	printf("  ino %llu", (unsigned long long)c->ino1);
+	if (c->ino2)
+		printf(" replaced %llu", (unsigned long long)c->ino2);
+	printf("  uid %u  pid %u  %.*s", c->uid, c->pid, TLFS_COMM_LEN, c->comm);
+	if (c->lineage && c->version)
+		printf("  removed version %llu", (unsigned long long)c->version);
+	printf("\n");
+}
+
+static int cmd_dir_log(const char *path, int fd)
+{
+	struct tlfs_dir_change_info *list;
+	size_t n;
+
+	if (load_changes(fd, &list, &n)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		free(list);
+		return 1;
+	}
+	for (size_t i = 0; i < n; i++)
+		print_change(&list[i]);
+	free(list);
+	return 0;
+}
+
+struct entry {
+	char name[256];
+	unsigned long long ino;
+	unsigned char type;
+	bool used;
+};
+
+struct listing {
+	struct entry *e;
+	size_t n, cap;
+};
+
+static struct entry *find(struct listing *l, const char *name, unsigned int len)
+{
+	for (size_t i = 0; i < l->n; i++)
+		if (l->e[i].used && strlen(l->e[i].name) == len && !memcmp(l->e[i].name, name, len))
+			return &l->e[i];
+	return NULL;
+}
+
+static void forget(struct listing *l, const char *name, unsigned int len)
+{
+	struct entry *e = find(l, name, len);
+
+	if (e)
+		e->used = false;
+}
+
+static void put(struct listing *l, const char *name, unsigned int len, unsigned long long ino, unsigned char type)
+{
+	struct entry *e = find(l, name, len);
+
+	if (!ino) {
+		forget(l, name, len);
+		return;
+	}
+	if (!e) {
+		if (l->n == l->cap) {
+			l->cap = l->cap ? l->cap * 2 : 64;
+			l->e = realloc(l->e, l->cap * sizeof(*l->e));
+			if (!l->e)
+				exit(1);
+		}
+		e = &l->e[l->n++];
+		memcpy(e->name, name, len);
+		e->name[len] = 0;
+	}
+	e->ino = ino;
+	e->type = type;
+	e->used = true;
+}
+
+static void undo(struct listing *l, const struct tlfs_dir_change_info *c)
+{
+	switch (c->op) {
+	case TLFS_DIR_ADD:
+		forget(l, c->name1, c->len1);
+		break;
+	case TLFS_DIR_REMOVE:
+	case TLFS_DIR_MOVE_OUT:
+		put(l, c->name1, c->len1, c->ino1, c->type1);
+		break;
+	case TLFS_DIR_REPLACE:
+	case TLFS_DIR_MOVE_IN:
+		put(l, c->name1, c->len1, c->ino2, c->type2);
+		break;
+	case TLFS_DIR_RENAME:
+		put(l, c->name2, c->len2, c->ino2, c->type2);
+		put(l, c->name1, c->len1, c->ino1, c->type1);
+		break;
+	case TLFS_DIR_EXCHANGE:
+		put(l, c->name1, c->len1, c->ino2, c->type2);
+		put(l, c->name2, c->len2, c->ino1, c->type1);
+		break;
+	}
+}
+
+static int by_name(const void *a, const void *b)
+{
+	return strcmp(((const struct entry *)a)->name, ((const struct entry *)b)->name);
+}
+
+static int cmd_ls(const char *path, int mode, unsigned long long at)
+{
+	static const char types[] = "?pc?d?b?-?l?s?w";
+	struct listing l = { 0 };
+	struct tlfs_dir_change_info *list;
+	struct dirent *d;
+	size_t n;
+	DIR *dir = opendir(path);
+
+	if (!dir || load_changes(dirfd(dir), &list, &n)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	while ((d = readdir(dir)))
+		if (strcmp(d->d_name, ".") && strcmp(d->d_name, ".."))
+			put(&l, d->d_name, strlen(d->d_name), d->d_ino, d->d_type);
+	for (size_t i = n; i > 0; i--) {
+		const struct tlfs_dir_change_info *c = &list[i - 1];
+
+		if (mode == 'c' ? c->change <= at : (unsigned long long)c->time_sec <= at)
+			break;
+		undo(&l, c);
+	}
+	qsort(l.e, l.n, sizeof(*l.e), by_name);
+	for (size_t i = 0; i < l.n; i++)
+		if (l.e[i].used)
+			printf("%c %llu %s\n", l.e[i].type < 15 ? types[l.e[i].type] : '?', l.e[i].ino, l.e[i].name);
+	free(l.e);
+	free(list);
+	closedir(dir);
+	return 0;
+}
+
+static int cmd_cat_removed(const char *path, const char *change)
+{
+	struct tlfs_read_removed_arg arg = { .change = strtoull(change, NULL, 0), .len = CHUNK };
+	char *buf = malloc(CHUNK);
+	int fd = open_file(path), rc = 0;
+
+	if (fd < 0 || !buf) {
+		free(buf);
+		return 1;
+	}
+	arg.buf = (uintptr_t)buf;
+	for (;;) {
+		long got = ioctl(fd, TLFS_IOC_READ_REMOVED, &arg);
+
+		if (got < 0) {
+			fprintf(stderr, "tlfs: %s: change %s: %s\n", path, change, strerror(errno));
+			rc = 1;
+			break;
+		}
+		if (got == 0 || fwrite(buf, 1, (size_t)got, stdout) != (size_t)got)
+			break;
+		arg.offset += (unsigned long long)got;
+	}
+	free(buf);
+	close(fd);
+	return rc;
+}
+
 static int cmd_log(const char *path)
 {
 	struct tlfs_version_info buf[BATCH];
 	struct tlfs_versions_arg arg = { .start = 1, .buf = (uintptr_t)buf, .count = BATCH };
 	int fd = open_file(path);
+	struct stat st;
 
 	if (fd < 0)
 		return 1;
+	if (!fstat(fd, &st) && S_ISDIR(st.st_mode)) {
+		int rc = cmd_dir_log(path, fd);
+
+		close(fd);
+		return rc;
+	}
 	for (;;) {
 		if (ioctl(fd, TLFS_IOC_VERSIONS, &arg)) {
 			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
@@ -145,6 +364,12 @@ int main(int argc, char **argv)
 		return cmd_cat(argv[2], NULL);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-v"))
 		return cmd_cat(argv[4], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "ls"))
+		return cmd_ls(argv[2], 'c', ~0ULL);
+	if (argc == 5 && !strcmp(argv[1], "ls") && (!strcmp(argv[2], "-c") || !strcmp(argv[2], "-t")))
+		return cmd_ls(argv[4], argv[2][1], strtoull(argv[3], NULL, 0));
+	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-r"))
+		return cmd_cat_removed(argv[4], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "versions"))
 		return cmd_versions(argv[2], NULL);
 	if (argc == 4 && !strcmp(argv[1], "versions") && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")))

@@ -573,41 +573,36 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 	return err ? err : read_disk_block(inode->i_sb->s_bdev, x.bytenr + block - x.first, page);
 }
 
-static long read_version(struct file *file, struct tlfs_read_version_arg __user *uarg)
+long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg)
 {
-	struct inode *inode = file_inode(file);
-	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage) };
-	struct tlfs_read_version_arg arg;
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(ti->lineage) };
 	struct tlfs_version_item item;
 	struct page *page = NULL;
 	u64 size, pos, end;
 	long done = 0;
 	int err;
 
-	if (!(file->f_mode & FMODE_READ))
-		return -EBADF;
-	if (copy_from_user(&arg, uarg, sizeof(arg)))
-		return -EFAULT;
-	if (!arg.version || arg.version > READ_ONCE(TLFS_I(inode)->versions))
+	if (!arg->version || arg->version > READ_ONCE(ti->versions))
 		return -ENOENT;
-	err = lookup_version(v.fs, v.lineage, arg.version, &item);
+	err = lookup_version(v.fs, v.lineage, arg->version, &item);
 	if (err)
 		return err;
 	size = le64_to_cpu(item.size);
-	if (arg.offset >= size)
+	if (arg->offset >= size)
 		return 0;
-	end = arg.offset + min3(arg.len, size - arg.offset, (u64)READ_LIMIT);
-	v.version = arg.version;
+	end = arg->offset + min3(arg->len, size - arg->offset, (u64)READ_LIMIT);
+	v.version = arg->version;
 	err = load_view(&v, inode);
 	if (!err) {
 		page = alloc_page(GFP_KERNEL);
 		err = page ? 0 : -ENOMEM;
 	}
-	for (pos = arg.offset; !err && pos < end;) {
+	for (pos = arg->offset; !err && pos < end;) {
 		u64 in = pos & (TLFS_BLOCK_SIZE - 1), n = min_t(u64, TLFS_BLOCK_SIZE - in, end - pos);
 
 		err = fetch_block(&v, inode, pos >> TLFS_BLOCK_SHIFT, page);
-		if (!err && copy_to_user(u64_to_user_ptr(arg.buf + (pos - arg.offset)), page_address(page) + in, n))
+		if (!err && copy_to_user(u64_to_user_ptr(arg->buf + (pos - arg->offset)), page_address(page) + in, n))
 			err = -EFAULT;
 		if (!err) {
 			pos += n;
@@ -618,6 +613,17 @@ static long read_version(struct file *file, struct tlfs_read_version_arg __user 
 		__free_page(page);
 	kvfree(v.history);
 	return done ? done : err;
+}
+
+static long read_version(struct file *file, struct tlfs_read_version_arg __user *uarg)
+{
+	struct tlfs_read_version_arg arg;
+
+	if (!(file->f_mode & FMODE_READ))
+		return -EBADF;
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	return tlfs_read_inode_version(file_inode(file), &arg);
 }
 
 long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg)

@@ -48,6 +48,7 @@
 #define TLFS_HISTORY_KEY	9
 #define TLFS_GRAVE_KEY		10
 #define TLFS_LINEAGE_KEY	11
+#define TLFS_DIRLOG_KEY		12
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -198,7 +199,8 @@ struct tlfs_inode_item {
 	__le64 history;
 	__le64 lineage;
 	__le64 state;
-	__le64 reserved[4];
+	__le64 changes;
+	__le64 reserved[3];
 };
 
 struct tlfs_dirent {
@@ -247,6 +249,32 @@ struct tlfs_grave {
 	__le64 ino;
 	__le16 name_len;
 	__u8 reserved[6];
+};
+
+#define TLFS_DIR_ADD		1
+#define TLFS_DIR_REMOVE		2
+#define TLFS_DIR_RENAME		3
+#define TLFS_DIR_REPLACE	4
+#define TLFS_DIR_EXCHANGE	5
+#define TLFS_DIR_MOVE_OUT	6
+#define TLFS_DIR_MOVE_IN	7
+#define TLFS_DIR_CHANGES_KEPT	4096
+
+struct tlfs_dir_change {
+	__u8 op;
+	__u8 type1;
+	__u8 type2;
+	__u8 reserved0;
+	__le32 uid;
+	__le32 pid;
+	__le16 len1;
+	__le16 len2;
+	struct tlfs_timespec time;
+	char comm[16];
+	__le64 ino1;
+	__le64 ino2;
+	__le64 lineage;
+	__le64 version;
 };
 
 struct tlfs_log_version {

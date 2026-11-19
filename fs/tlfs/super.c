@@ -172,6 +172,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		return shutdown_fs(sb, flags);
 	default:
+		if (S_ISDIR(file_inode(file)->i_mode))
+			return tlfs_dir_ioctl(file, cmd, arg);
 		return tlfs_version_ioctl(file, cmd, arg);
 	}
 }

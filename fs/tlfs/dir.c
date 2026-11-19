@@ -272,6 +272,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		err = tlfs_op_write_symlink(&op, inode, symname, len);
 	if (!err)
 		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+	if (!err)
+		err = tlfs_op_note_dir(&op, dir, TLFS_DIR_ADD, &dentry->d_name, inode, NULL, NULL, NULL);
 	if (!err && S_ISREG(mode))
 		err = inherit(&op, dir, &dentry->d_name, src, inode);
 	if (!err) {
@@ -362,6 +364,8 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
 	if (!err) {
 		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+		if (!err)
+			err = tlfs_op_note_dir(&op, dir, TLFS_DIR_ADD, &dentry->d_name, inode, NULL, NULL, NULL);
 		if (!err && !inode->i_nlink)
 			err = tlfs_op_drop_orphan(&op, inode->i_ino);
 		if (!err) {
@@ -397,6 +401,8 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
 	if (!err) {
 		err = remove_entry(&op, dir, &dentry->d_name, buf);
+		if (!err)
+			err = tlfs_op_note_dir(&op, dir, TLFS_DIR_REMOVE, &dentry->d_name, inode, NULL, NULL, inode);
 		if (!err) {
 			if (is_dir) {
 				clear_nlink(inode);
@@ -464,6 +470,22 @@ static int write_all(struct tlfs_op *op, struct inode **inodes, int n)
 	return 0;
 }
 
+static int note_rename(struct tlfs_op *op, struct inode *old_dir, const struct qstr *old_name, struct inode *old,
+		       struct inode *new_dir, const struct qstr *new_name, struct inode *new, unsigned int flags)
+{
+	int err;
+
+	if (old_dir == new_dir)
+		return tlfs_op_note_dir(op, old_dir, (flags & RENAME_EXCHANGE) ? TLFS_DIR_EXCHANGE : TLFS_DIR_RENAME,
+					old_name, old, new_name, new, (flags & RENAME_EXCHANGE) ? NULL : new);
+	if (flags & RENAME_EXCHANGE) {
+		err = tlfs_op_note_dir(op, old_dir, TLFS_DIR_REPLACE, old_name, new, NULL, old, NULL);
+		return err ? err : tlfs_op_note_dir(op, new_dir, TLFS_DIR_REPLACE, new_name, old, NULL, new, NULL);
+	}
+	err = tlfs_op_note_dir(op, old_dir, TLFS_DIR_MOVE_OUT, old_name, old, NULL, NULL, NULL);
+	return err ? err : tlfs_op_note_dir(op, new_dir, TLFS_DIR_MOVE_IN, new_name, old, NULL, new, new);
+}
+
 static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *old_dentry, struct inode *new_dir,
 		     struct dentry *new_dentry, unsigned int flags, u8 *buf)
 {
@@ -504,7 +526,8 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *o
 		if (err)
 			return err;
 	}
-	return write_all(op, (struct inode *[]){ old, new, old_dir, new_dir }, 4);
+	err = note_rename(op, old_dir, old_name, old, new_dir, new_name, new, flags);
+	return err ? err : write_all(op, (struct inode *[]){ old, new, old_dir, new_dir }, 4);
 }
 
 static int follow_save(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *old,
