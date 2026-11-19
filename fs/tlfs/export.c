@@ -3,6 +3,16 @@
 
 #include "tlfs.h"
 
+static bool reclaimed(struct inode *inode)
+{
+	struct tlfs_key key = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, inode->i_ino };
+	__le64 value;
+	u16 size;
+
+	return TLFS_I(inode)->retired &&
+	       tlfs_main_lookup(TLFS_FS(inode->i_sb), &key, &value, sizeof(value), &size) == -ENOENT;
+}
+
 static struct inode *get_inode(struct super_block *sb, u64 ino, u32 generation)
 {
 	struct inode *inode;
@@ -12,7 +22,7 @@ static struct inode *get_inode(struct super_block *sb, u64 ino, u32 generation)
 	inode = tlfs_iget(sb, ino);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode) == -ENOENT ? ERR_PTR(-ESTALE) : inode;
-	if (generation && inode->i_generation != generation) {
+	if (reclaimed(inode) || (generation && inode->i_generation != generation)) {
 		iput(inode);
 		return ERR_PTR(-ESTALE);
 	}
