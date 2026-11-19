@@ -29,7 +29,7 @@ setup() {
 }
 
 run() {
-  local run="$work/run" args="${*:--g quick}"
+  local run="${TLFS_RUN:-$work/run}" args="${*:--g quick}"
   [ -f "$image" ] || { echo "missing $image; run $0 setup"; exit 1; }
   rm -rf "$run" && mkdir -p "$run/payload/opt/tlfs" "$run/payload/sbin"
   cp "$root/fs/tlfs/tlfs.ko" "$run/payload/opt/tlfs/"

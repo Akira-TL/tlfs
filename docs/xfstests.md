@@ -26,6 +26,8 @@ scripts/xfstests.sh generic/001 generic/002
 
 测试机的盘：`vda` 根镜像，`vdb` 测试设备（4G，`TEST_DEV`），`vdc` 临时设备（4G，`SCRATCH_DEV`），`vdd` 本次运行的文件，`vde` 结果，`vdf` 记录写入用的设备（4G，`LOGWRITES_DEV`）。
 
+同时跑多台测试机时，用 `TLFS_RUN=目录` 给每次运行指定各自的工作目录（默认 `logs/xfstests/run`）。
+
 结果：控制台中以 `tlfsxfs:` 开头的行就是 `check` 的输出；详细结果（每个用例的 `.full`、`.out.bad`、`.dmesg`）在 `logs/xfstests/run/results/`。xfstests 在每个用例后对测试与临时设备跑 `fsck.tlfs`，并检查内核日志里的警告。
 
 ## 补丁
