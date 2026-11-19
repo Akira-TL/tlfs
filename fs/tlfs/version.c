@@ -386,8 +386,8 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 		u16 size;
 
 		err = tlfs_op_next(&op, &after, &key, &hi, sizeof(hi), &size);
-		if (err == -ENOENT ||
-		    (!err && (key.objectid != TLFS_HISTORY_OBJECTID || key.type != TLFS_HISTORY_KEY))) {
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != TLFS_HISTORY_OBJECTID || key.type != TLFS_HISTORY_KEY))) {
 			err = 0;
 			break;
 		}
