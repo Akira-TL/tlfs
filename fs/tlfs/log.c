@@ -268,13 +268,14 @@ int tlfs_log_inode(struct inode *inode)
 	if (err)
 		return err;
 	mutex_lock(&fs->log_lock);
+	down_read(&fs->main.lock);
 	if (fs->names_lost || xa_load(&fs->name_changed, inode->i_ino)) {
+		up_read(&fs->main.lock);
 		mutex_unlock(&fs->log_lock);
 		tlfs_tx_end(fs);
 		return tlfs_commit(fs);
 	}
 	item = add_record(&w, TLFS_LOG_INODE, inode->i_ino, sizeof(*item));
-	down_read(&fs->main.lock);
 	if (item)
 		tlfs_fill_item(item, inode);
 	changed = xa_load(&fs->vers_changed, inode->i_ino);
