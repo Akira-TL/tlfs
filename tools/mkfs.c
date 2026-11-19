@@ -223,48 +223,67 @@ static int wipe_signatures(int fd)
 	return 0;
 }
 
-static int parse_args(int argc, char **argv, const char **label, const char **path, u64 *size, bool *force)
+struct options {
+	const char *label;
+	const char *path;
+	u64 size;
+	bool force;
+	bool keep;
+};
+
+static int parse_args(int argc, char **argv, struct options *o)
 {
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
 
 		if (!strcmp(a, "-L") && i + 1 < argc)
-			*label = argv[++i];
+			o->label = argv[++i];
 		else if (!strcmp(a, "-s") && i + 1 < argc)
-			*size = strtoull(argv[++i], NULL, 0);
+			o->size = strtoull(argv[++i], NULL, 0);
 		else if (!strcmp(a, "-b") && i + 1 < argc && strtoul(argv[++i], NULL, 0) != TLFS_BLOCK_SIZE)
 			return -1;
 		else if (!strcmp(a, "-f") || !strcmp(a, "-F"))
-			*force = true;
+			o->force = true;
+		else if (!strcmp(a, "-K"))
+			o->keep = true;
 		else if (a[0] == '-')
 			continue;
-		else if (!*path)
-			*path = a;
+		else if (!o->path)
+			o->path = a;
 		else
 			return -1;
 	}
-	return *path ? 0 : -1;
+	return o->path ? 0 : -1;
+}
+
+static void discard_device(int fd, u64 bytes)
+{
+	struct stat st;
+	u64 range[2] = { 0, bytes };
+
+	if (!fstat(fd, &st) && S_ISBLK(st.st_mode))
+		ioctl(fd, BLKDISCARD, range);
 }
 
 int main(int argc, char **argv)
 {
-	const char *label = NULL, *path = NULL;
-	u64 bytes, size = 0;
-	bool force = false;
-	const char *other;
+	struct options o = { 0 };
+	const char *other, *path;
+	u64 bytes;
 	struct layout l;
 	int fd, err;
 
-	if (parse_args(argc, argv, &label, &path, &size, &force)) {
-		fprintf(stderr, "usage: mkfs.tlfs [-f] [-q] [-b 4096] [-s bytes] [-L label] <device>\n");
+	if (parse_args(argc, argv, &o)) {
+		fprintf(stderr, "usage: mkfs.tlfs [-f] [-K] [-q] [-b 4096] [-s bytes] [-L label] <device>\n");
 		return 2;
 	}
+	path = o.path;
 	fd = open(path, O_RDWR);
 	if (fd < 0) {
 		perror(path);
 		return 1;
 	}
-	other = force ? NULL : existing_fs(fd);
+	other = o.force ? NULL : existing_fs(fd);
 	if (other) {
 		fprintf(stderr, "mkfs.tlfs: %s holds an existing %s filesystem; use -f to overwrite it\n", path, other);
 		return 1;
@@ -274,12 +293,14 @@ int main(int argc, char **argv)
 		fprintf(stderr, "mkfs.tlfs: %s: %s\n", path, strerror(-err));
 		return 1;
 	}
-	if (size && size > bytes) {
-		fprintf(stderr, "mkfs.tlfs: %s is smaller than %llu bytes\n", path, (unsigned long long)size);
+	if (o.size && o.size > bytes) {
+		fprintf(stderr, "mkfs.tlfs: %s is smaller than %llu bytes\n", path, (unsigned long long)o.size);
 		return 1;
 	}
-	if (size)
-		bytes = size;
+	if (o.size)
+		bytes = o.size;
+	if (!o.keep)
+		discard_device(fd, bytes);
 	plan(&l, bytes);
 	if (l.total < MIN_BLOCKS || l.data_start + 2 > l.total) {
 		fprintf(stderr, "mkfs.tlfs: %s is too small\n", path);
@@ -293,7 +314,7 @@ int main(int argc, char **argv)
 	if (!err && fsync(fd))
 		err = -errno;
 	if (!err)
-		err = write_super(fd, &l, label);
+		err = write_super(fd, &l, o.label);
 	if (!err && fsync(fd))
 		err = -errno;
 	if (err) {
