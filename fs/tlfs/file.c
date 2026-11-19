@@ -119,6 +119,28 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 	return 0;
 }
 
+static void pend(struct inode *inode, u64 first, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	for (; first < end; first++)
+		if (!xa_insert(&ti->pending, first, xa_mk_value(1), GFP_NOFS))
+			atomic_long_inc(&ti->npending);
+}
+
+void tlfs_unpend(struct inode *inode, u64 first, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	unsigned long index;
+	void *entry;
+
+	if (end <= first)
+		return;
+	xa_for_each_range(&ti->pending, index, entry, first, min_t(u64, end - 1, ULONG_MAX))
+		if (xa_erase(&ti->pending, index))
+			atomic_long_dec(&ti->npending);
+}
+
 static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
 			    struct iomap *iomap, struct iomap *srcmap)
 {
@@ -152,6 +174,8 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			end = min(end, x.first);
 	}
 	map->length = (end - block) << TLFS_BLOCK_SHIFT;
+	if ((flags & IOMAP_WRITE) && map->type == IOMAP_HOLE)
+		pend(inode, block, end);
 	if (write) {
 		*iomap = *srcmap;
 		iomap->type = IOMAP_DELALLOC;
@@ -168,6 +192,8 @@ const struct iomap_ops tlfs_iomap_ops = {
 
 static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 {
+	tlfs_unpend(ioend->io_inode, ioend->io_offset >> TLFS_BLOCK_SHIFT,
+		    DIV_ROUND_UP(ioend->io_offset + ioend->io_size, TLFS_BLOCK_SIZE));
 	tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
 		       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
 }
@@ -180,6 +206,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
 	int err;
 
+	tlfs_unpend(inode, first, first + count);
 	tlfs_claim(op->fs, bytenr, count);
 	op->changed = true;
 	err = tlfs_set_range(op, inode, first, first + count, bytenr, 0);
@@ -364,6 +391,8 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 		return err;
 	op.changed = true;
 	err = shrink ? tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0) : 0;
+	if (shrink)
+		tlfs_unpend(inode, keep, U64_MAX);
 	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)

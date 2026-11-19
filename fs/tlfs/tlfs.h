@@ -84,6 +84,8 @@ struct tlfs_inode {
 	struct timespec64 btime;
 	u64 parent;
 	u64 dir_seq;
+	struct xarray pending;
+	atomic_long_t npending;
 };
 
 struct tlfs_ext {
@@ -173,6 +175,7 @@ int tlfs_truncate(struct inode *inode, loff_t size);
 int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
 int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
+void tlfs_unpend(struct inode *inode, u64 first, u64 end);
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
 long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);

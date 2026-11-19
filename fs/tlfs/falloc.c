@@ -126,6 +126,7 @@ static int drop_blocks(struct inode *inode, u64 first, u64 end)
 	if (err)
 		return err;
 	op.changed = true;
+	tlfs_unpend(inode, first, end);
 	err = tlfs_set_range(&op, inode, first, end, 0, 0);
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)

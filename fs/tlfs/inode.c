@@ -13,7 +13,11 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 {
 	struct tlfs_inode *ti = alloc_inode_sb(sb, tlfs_inode_cache, GFP_KERNEL);
 
-	return ti ? &ti->vfs : NULL;
+	if (!ti)
+		return NULL;
+	xa_init(&ti->pending);
+	atomic_long_set(&ti->npending, 0);
+	return &ti->vfs;
 }
 
 void tlfs_free_inode(struct inode *inode)
@@ -335,6 +339,8 @@ out:
 void tlfs_evict_inode(struct inode *inode)
 {
 	truncate_inode_pages_final(&inode->i_data);
+	tlfs_unpend(inode, 0, U64_MAX);
+	xa_destroy(&TLFS_I(inode)->pending);
 	if (!inode->i_nlink && !is_bad_inode(inode)) {
 		int err = delete_items(inode);
 
@@ -384,6 +390,7 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 	u32 fl = TLFS_I(inode)->flags;
 
 	generic_fillattr(idmap, request_mask, inode, stat);
+	stat->blocks += (u64)atomic_long_read(&TLFS_I(inode)->npending) << (TLFS_BLOCK_SHIFT - 9);
 	if (fl & FS_APPEND_FL)
 		stat->attributes |= STATX_ATTR_APPEND;
 	if (fl & FS_IMMUTABLE_FL)
