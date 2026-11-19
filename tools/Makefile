@@ -6,7 +6,7 @@ CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c
 COMMON := disk.c crc32c.c $(CORE)
 
 all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck \
-	$(OUT)/tlfs-test $(OUT)/tlfs-debug
+	$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs
 
 $(OUT):
 	mkdir -p $@
@@ -30,6 +30,9 @@ $(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+$(OUT)/tlfs: tlfs.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 .PHONY: all

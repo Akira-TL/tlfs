@@ -17,6 +17,9 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 		return NULL;
 	xa_init(&ti->pending);
 	atomic_long_set(&ti->npending, 0);
+	ti->state = 0;
+	ti->versions = 0;
+	ti->history = 0;
 	return &ti->vfs;
 }
 
@@ -120,6 +123,8 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->flags = (u32)le64_to_cpu(it->flags) & TLFS_FL_MASK;
 	ti->parent = le64_to_cpu(it->parent);
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
+	ti->versions = le64_to_cpu(it->versions);
+	ti->history = le64_to_cpu(it->history);
 }
 
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
@@ -135,6 +140,8 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->flags = cpu_to_le64(ti->flags);
 	item->parent = cpu_to_le64(ti->parent);
 	item->dir_seq = cpu_to_le64(ti->dir_seq);
+	item->versions = cpu_to_le64(ti->versions);
+	item->history = cpu_to_le64(ti->history);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
 	item->gid = cpu_to_le32(i_gid_read(inode));
@@ -321,7 +328,9 @@ static int delete_items(struct inode *inode)
 			err = 0;
 			break;
 		}
-		if (!err)
+		if (!err && key.type == TLFS_VERSION_KEY && size == sizeof(struct tlfs_version_item))
+			err = tlfs_op_drop_version(&op, key.objectid, key.offset, (struct tlfs_version_item *)buf);
+		else if (!err)
 			err = tlfs_op_delete(&op, &key);
 		if (err)
 			break;

@@ -50,6 +50,9 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->data_start = TLFS_DATA_START(fs->rc_pages);
 	fs->next_ino = le64_to_cpu(best.next_ino);
 	fs->inode_count = le64_to_cpu(best.inode_count);
+	fs->history_blocks = le64_to_cpu(best.history_blocks);
+	fs->next_seq = le64_to_cpu(best.next_seq);
+	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
 	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
 		tlfs_err(sb, "superblock: inconsistent layout");
@@ -114,6 +117,7 @@ static void tlfs_put_super(struct super_block *sb)
 {
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
+	cancel_work_sync(&fs->history_work);
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
@@ -167,7 +171,7 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		return shutdown_fs(sb, flags);
 	default:
-		return -ENOTTY;
+		return tlfs_version_ioctl(file, cmd, arg);
 	}
 }
 
@@ -254,6 +258,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
 	xa_init(&fs->name_changed);
+	xa_init(&fs->vers_changed);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);
@@ -261,6 +266,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->dirty);
 	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
+	INIT_WORK(&fs->history_work, tlfs_history_work);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);

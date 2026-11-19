@@ -82,6 +82,11 @@ static void dump_block(const u8 *block, u64 bnr)
 
 			printf("  inode %llu size %llu blocks %llu\n", ino, (unsigned long long)le64_to_cpu(it->size),
 			       (unsigned long long)le64_to_cpu(it->blocks));
+		} else if (type == TLFS_LOG_VERSION) {
+			const struct tlfs_log_version *v = (const void *)(rec + 1);
+
+			printf("  version %llu of %llu history %llu\n", (unsigned long long)le64_to_cpu(v->version), ino,
+			       (unsigned long long)le64_to_cpu(v->item.history));
 		} else if (type == TLFS_LOG_DROP_EXTENTS) {
 			printf("  drop extents of %llu\n", ino);
 		} else {

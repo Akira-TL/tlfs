@@ -157,6 +157,8 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	sb->root_level = 0;
 	sb->next_ino = cpu_to_le64(TLFS_FIRST_INO);
 	sb->inode_count = cpu_to_le64(1);
+	sb->next_seq = cpu_to_le64(1);
+	sb->history_percent = cpu_to_le64(TLFS_HISTORY_PERCENT);
 	sb->next_branch = cpu_to_le64(TLFS_MAIN_BRANCH + 1);
 	sb->free_blocks = cpu_to_le64(l->total - l->data_start - 2);
 	memcpy(sb->uuid, l->uuid, sizeof(sb->uuid));

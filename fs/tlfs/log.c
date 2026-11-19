@@ -212,11 +212,53 @@ static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
 	return err;
 }
 
+static void drop_last_record(struct log_writer *w, u16 payload)
+{
+	struct tlfs_log_block *cur = (struct tlfs_log_block *)w->blocks[w->n - 1];
+
+	cur->used = cpu_to_le32(le32_to_cpu(cur->used) - sizeof(struct tlfs_log_record) - payload);
+}
+
+static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode, u64 from)
+{
+	u64 v;
+	int err = 0;
+
+	for (v = from; v <= TLFS_I(inode)->versions && !err; v++) {
+		struct tlfs_key key = { inode->i_ino, TLFS_VERSION_KEY, v };
+		struct tlfs_log_version *rec;
+		u64 history;
+		u16 size;
+
+		rec = add_record(w, TLFS_LOG_VERSION, inode->i_ino, sizeof(*rec));
+		if (!rec)
+			return w->err;
+		rec->version = cpu_to_le64(v);
+		err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &key, &rec->item,
+				       sizeof(rec->item), &size);
+		if (err == -ENOENT) {
+			w->err = 0;
+			drop_last_record(w, sizeof(*rec));
+			err = 0;
+			continue;
+		}
+		if (!err && size != sizeof(rec->item))
+			err = -EUCLEAN;
+		if (err)
+			break;
+		history = le64_to_cpu(rec->item.history);
+		add_record(w, TLFS_LOG_DROP_EXTENTS, history, 0);
+		err = w->err ?: log_extents(fs, w, history);
+	}
+	return err;
+}
+
 int tlfs_log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { 0 };
 	struct tlfs_inode_item *item;
+	void *changed;
 	u64 head;
 	int err;
 
@@ -233,6 +275,9 @@ int tlfs_log_inode(struct inode *inode)
 	down_read(&fs->main.lock);
 	if (item)
 		tlfs_fill_item(item, inode);
+	changed = xa_load(&fs->vers_changed, inode->i_ino);
+	if (changed && !w.err)
+		w.err = log_versions(fs, &w, inode, xa_to_value(changed));
 	add_record(&w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
 	err = w.err;
 	if (!err && S_ISREG(inode->i_mode))
@@ -265,12 +310,14 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_head = 0;
 	tlfs_clear_logged(fs);
 	xa_destroy(&fs->name_changed);
+	xa_destroy(&fs->vers_changed);
 	fs->names_lost = false;
 }
 
 void tlfs_log_free(struct tlfs_fs *fs)
 {
 	xa_destroy(&fs->name_changed);
+	xa_destroy(&fs->vers_changed);
 	kfree(fs->log_blocks);
 	fs->log_blocks = NULL;
 	fs->log_cap = 0;
@@ -355,8 +402,18 @@ nomem:
 	return -ENOMEM;
 }
 
+static bool is_history(struct tlfs_op *op, u64 ino)
+{
+	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item it;
+	u16 size;
+
+	return tlfs_op_lookup(op, &key, &it, sizeof(it), &size) == -ENOENT;
+}
+
 static int drop_extents(struct tlfs_op *op, u64 ino)
 {
+	bool history = is_history(op, ino);
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
 	struct tlfs_extent ext;
 	u16 size;
@@ -368,6 +425,8 @@ static int drop_extents(struct tlfs_op *op, u64 ino)
 			return 0;
 		if (err)
 			return err;
+		if (history)
+			op->fs->history_blocks -= min(le64_to_cpu(ext.blocks), op->fs->history_blocks);
 		err = tlfs_op_delete(op, &key);
 		if (err)
 			return err;
@@ -378,6 +437,7 @@ static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_exte
 {
 	unsigned int i;
 	int err = 0;
+	bool history = is_history(op, ino);
 
 	for (i = 0; i < n && !err; i++) {
 		u64 first = le64_to_cpu(x[i].first), count = le64_to_cpu(x[i].count);
@@ -387,8 +447,34 @@ static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_exte
 		err = tlfs_ref_range(op->fs, le64_to_cpu(x[i].bytenr), count, 1);
 		if (!err)
 			err = tlfs_op_put(op, &key, &ext, sizeof(ext), false);
+		if (!err && history)
+			op->fs->history_blocks += count;
 	}
 	return err;
+}
+
+static int apply_version(struct tlfs_op *op, u64 ino, const struct tlfs_log_version *rec, u16 len)
+{
+	struct tlfs_key key = { ino, TLFS_VERSION_KEY, 0 };
+	struct tlfs_history_item hi;
+	u64 history, seq;
+	int err;
+
+	if (len != sizeof(*rec))
+		return -EUCLEAN;
+	key.offset = le64_to_cpu(rec->version);
+	history = le64_to_cpu(rec->item.history);
+	if (history >= op->fs->next_ino)
+		op->fs->next_ino = history + 1;
+	err = tlfs_op_put(op, &key, &rec->item, len - sizeof(rec->version), true);
+	if (err)
+		return err;
+	seq = le64_to_cpu(rec->item.seq);
+	if (seq >= op->fs->next_seq)
+		op->fs->next_seq = seq + 1;
+	key = (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq };
+	hi = (struct tlfs_history_item){ cpu_to_le64(ino), rec->version };
+	return tlfs_op_put(op, &key, &hi, sizeof(hi), true);
 }
 
 static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, unsigned int *records)
@@ -408,6 +494,8 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 		if (tlfs_op_lookup(op, &key, &old, sizeof(old), &size))
 			return -EUCLEAN;
 		return tlfs_op_put(op, &key, payload, len, true);
+	case TLFS_LOG_VERSION:
+		return apply_version(op, ino, payload, len);
 	case TLFS_LOG_DROP_EXTENTS:
 		return drop_extents(op, ino);
 	case TLFS_LOG_EXTENTS:

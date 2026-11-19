@@ -153,6 +153,10 @@ struct ns_inode {
 	u64 extent_end;
 	u64 written_end;
 	bool orphan;
+	u64 versions;
+	u64 history;
+	u64 seen_versions;
+	u64 last_history;
 };
 
 struct ns_entry {
@@ -164,6 +168,12 @@ struct ns_entry {
 	char name[TLFS_NAME_LEN];
 };
 
+struct vref {
+	u64 seq;
+	u64 ino;
+	u64 version;
+};
+
 struct ns {
 	struct checker *c;
 	struct ns_inode *inodes;
@@ -171,6 +181,13 @@ struct ns {
 	struct ns_entry *by_hash, *by_index;
 	u64 *orphans;
 	size_t norphans, cap_orphans;
+	u64 *histories;
+	size_t nhistories, cap_histories;
+	u64 *loose;
+	size_t nloose, cap_loose;
+	struct vref *vrefs, *irefs;
+	size_t nvrefs, cap_vrefs, nirefs, cap_irefs;
+	u64 history_sum;
 	size_t nhash, cap_hash, nindex, cap_index;
 };
 
@@ -229,6 +246,8 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->size = le64_to_cpu(it->size);
 	n->dir_seq = le64_to_cpu(it->dir_seq);
 	n->blocks = le64_to_cpu(it->blocks);
+	n->versions = le64_to_cpu(it->versions);
+	n->history = le64_to_cpu(it->history);
 }
 
 static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,
@@ -290,7 +309,7 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	}
 	count = le64_to_cpu(ext->blocks);
 	if (!count || count > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
-	    (le64_to_cpu(ext->flags) & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
+	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
 		report_ino(ns->c, key->objectid, "malformed extent");
 		return;
 	}
@@ -300,6 +319,105 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	if (!(le64_to_cpu(ext->flags) & TLFS_EXTENT_UNWRITTEN))
 		n->written_end = key->offset + 1;
 	n->extent_blocks += count;
+}
+
+static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_version_item *v = (const struct tlfs_version_item *)data;
+	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
+
+	if (size != sizeof(*v)) {
+		report_ino(ns->c, key->objectid, "version item has the wrong size");
+		return;
+	}
+	if (n->seen_versions && key->offset != n->seen_versions + 1)
+		report_ino(ns->c, key->objectid, "version numbers are not consecutive");
+	n->seen_versions = key->offset;
+	n->last_history = le64_to_cpu(v->history);
+	ns->histories = grow(ns->histories, &ns->cap_histories, ns->nhistories, sizeof(u64));
+	ns->histories[ns->nhistories++] = n->last_history;
+	ns->vrefs = grow(ns->vrefs, &ns->cap_vrefs, ns->nvrefs, sizeof(struct vref));
+	ns->vrefs[ns->nvrefs++] = (struct vref){ le64_to_cpu(v->seq), key->objectid, key->offset };
+}
+
+static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_extent *ext = (const struct tlfs_extent *)data;
+
+	if (key->type != TLFS_EXTENT_KEY || size != sizeof(*ext) || !le64_to_cpu(ext->blocks) ||
+	    le64_to_cpu(ext->blocks) > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
+	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
+		report_ino(ns->c, key->objectid, "item without an inode");
+		return;
+	}
+	ns->history_sum += le64_to_cpu(ext->blocks);
+	if (ns->nloose && ns->loose[ns->nloose - 1] == key->objectid)
+		return;
+	ns->loose = grow(ns->loose, &ns->cap_loose, ns->nloose, sizeof(u64));
+	ns->loose[ns->nloose++] = key->objectid;
+}
+
+static void add_index(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_history_item *hi = (const struct tlfs_history_item *)data;
+
+	if (size != sizeof(*hi)) {
+		report(ns->c, 0, "history index item has the wrong size");
+		return;
+	}
+	ns->irefs = grow(ns->irefs, &ns->cap_irefs, ns->nirefs, sizeof(struct vref));
+	ns->irefs[ns->nirefs++] = (struct vref){ key->offset, le64_to_cpu(hi->ino), le64_to_cpu(hi->version) };
+}
+
+static int by_seq(const void *a, const void *b)
+{
+	const struct vref *x = a, *y = b;
+
+	return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
+
+static void check_index(struct ns *ns, bool main_branch)
+{
+	const struct tlfs_super *sb = &ns->c->sb;
+	char what[96];
+
+	qsort(ns->vrefs, ns->nvrefs, sizeof(struct vref), by_seq);
+	if (ns->nvrefs != ns->nirefs)
+		report(ns->c, 0, "history index and version items disagree in number");
+	for (size_t i = 0; i < ns->nvrefs && i < ns->nirefs; i++) {
+		const struct vref *v = &ns->vrefs[i], *x = &ns->irefs[i];
+
+		if (v->seq != x->seq || v->ino != x->ino || v->version != x->version) {
+			report_ino(ns->c, v->ino, "version is missing from the history index");
+			break;
+		}
+	}
+	if (ns->nvrefs && ns->vrefs[ns->nvrefs - 1].seq >= le64_to_cpu(sb->next_seq))
+		report(ns->c, TLFS_SB_FIRST, "version sequence number not below the superblock counter");
+	if (main_branch && ns->history_sum != le64_to_cpu(sb->history_blocks)) {
+		snprintf(what, sizeof(what), "superblock counts %llu history block(s), found %llu",
+			 (unsigned long long)le64_to_cpu(sb->history_blocks), (unsigned long long)ns->history_sum);
+		report(ns->c, TLFS_SB_FIRST, what);
+	}
+}
+
+static int by_u64(const void *a, const void *b)
+{
+	u64 x = *(const u64 *)a, y = *(const u64 *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+static void check_histories(struct ns *ns)
+{
+	qsort(ns->histories, ns->nhistories, sizeof(u64), by_u64);
+	for (size_t i = 1; i < ns->nhistories; i++)
+		if (ns->histories[i] == ns->histories[i - 1])
+			report_ino(ns->c, ns->histories[i], "history object shared by two versions");
+	for (size_t i = 0; i < ns->nloose; i++)
+		if (!bsearch(&ns->loose[i], ns->histories, ns->nhistories, sizeof(u64), by_u64) ||
+		    find_inode(ns, ns->loose[i]))
+			report_ino(ns->c, ns->loose[i], "item without an inode");
 }
 
 static void collect(struct ns *ns, u64 root, unsigned int level)
@@ -313,6 +431,10 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 	while (!(err = tlfs_tree_next(&file_block_ops, &ns->c->fd, root, level, &after, &key, data,
 				      sizeof(data), &size))) {
 		after = key;
+		if (key.objectid == TLFS_HISTORY_OBJECTID && key.type == TLFS_HISTORY_KEY) {
+			add_index(ns, &key, data, size);
+			continue;
+		}
 		if (key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
 			ns->orphans = grow(ns->orphans, &ns->cap_orphans, ns->norphans, sizeof(u64));
 			ns->orphans[ns->norphans++] = key.offset;
@@ -322,7 +444,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_inode(ns, key.objectid, data, size);
 			last_ino = key.objectid;
 		} else if (key.objectid != last_ino && key.objectid >= TLFS_ROOT_INO) {
-			report_ino(ns->c, key.objectid, "item without an inode");
+			add_loose(ns, &key, data, size);
+			continue;
 		}
 		if (key.type == TLFS_DIRENT_KEY)
 			add_hash_item(ns, &key, data, size);
@@ -330,6 +453,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_index_item(ns, &key, data, size);
 		else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			add_extent(ns, &key, data, size);
+		else if (key.type == TLFS_VERSION_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			add_version(ns, &key, data, size);
 		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			ns->inodes[ns->ninodes - 1].inline_bytes += size;
 	}
@@ -424,6 +549,10 @@ static void check_inodes(struct ns *ns)
 		const struct ns_inode *n = &ns->inodes[i];
 		bool root = n->ino == TLFS_ROOT_INO;
 
+		if (n->seen_versions != n->versions)
+			report_ino(ns->c, n->ino, "version count disagrees with its version items");
+		else if (n->versions && n->last_history != n->history)
+			report_ino(ns->c, n->ino, "latest history object disagrees with the last version");
 		if (n->blocks != n->extent_blocks)
 			report_ino(ns->c, n->ino, "block count disagrees with its extents");
 		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
@@ -481,6 +610,12 @@ static void check_namespace(struct checker *c, u64 root, unsigned int level, boo
 	count_references(&ns);
 	mark_orphans(&ns);
 	check_inodes(&ns);
+	check_histories(&ns);
+	check_index(&ns, main_branch);
+	free(ns.vrefs);
+	free(ns.irefs);
+	free(ns.histories);
+	free(ns.loose);
 	free(ns.inodes);
 	free(ns.by_hash);
 	free(ns.by_index);
@@ -542,7 +677,8 @@ static bool log_records_ok(const u8 *block, unsigned int *records)
 			return false;
 		type = le16_to_cpu(rec->type);
 		len = le16_to_cpu(rec->len);
-		if (used - pos - sizeof(*rec) < len || type < TLFS_LOG_INODE || type > TLFS_LOG_EXTENTS ||
+		if (used - pos - sizeof(*rec) < len || type < TLFS_LOG_INODE || type > TLFS_LOG_VERSION ||
+		    (type == TLFS_LOG_VERSION && len != sizeof(struct tlfs_log_version)) ||
 		    (type == TLFS_LOG_INODE && len != sizeof(struct tlfs_inode_item)) ||
 		    (type == TLFS_LOG_EXTENTS && len % sizeof(struct tlfs_log_extent)))
 			return false;

@@ -30,7 +30,7 @@ int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block,
 	x->bytenr = le64_to_cpu(ext.bytenr);
 	x->flags = le64_to_cpu(ext.flags);
 	if (size != sizeof(ext) || !x->count || !x->bytenr || x->count > x->key.offset + 1 ||
-	    (x->flags & ~(u64)TLFS_EXTENT_UNWRITTEN))
+	    (x->flags & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN))
 		return -EUCLEAN;
 	x->first = x->key.offset + 1 - x->count;
 	return 0;
@@ -91,7 +91,9 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 			break;
 		lo = max(x.first, first);
 		hi = min(x.first + x.count, end);
-		err = tlfs_op_take(op, &x.key);
+		err = tlfs_keep_old(op, inode, lo, hi - lo, x.bytenr + lo - x.first, x.flags);
+		if (!err)
+			err = tlfs_op_take(op, &x.key);
 		if (!err)
 			err = tlfs_ref_range(fs, x.bytenr + lo - x.first, hi - lo, -1);
 		if (!err && x.first < first)
@@ -203,7 +205,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	tlfs_unpend(inode, first, first + count);
 	tlfs_claim(op->fs, bytenr, count);
 	op->changed = true;
-	err = tlfs_set_range(op, inode, first, first + count, bytenr, 0);
+	err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
 	TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
 					  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
 	return err ? err : tlfs_op_write_inode(op, inode, false);
@@ -381,6 +383,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	if (err)
 		return err;
 	truncate_setsize(inode, size);
+	tlfs_mark_unsealed(inode);
 	keep = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
 	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
 	if (err)
@@ -441,6 +444,8 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		iocb->ki_flags &= ~IOCB_DIRECT;
 		ret = err ? err : iomap_file_buffered_write(iocb, from, &tlfs_iomap_ops, NULL, NULL);
 	}
+	if (ret > 0)
+		tlfs_mark_unsealed(inode);
 	inode_unlock(inode);
 	if (ret > 0 && direct) {
 		int err = filemap_write_and_wait_range(inode->i_mapping, pos, pos + ret - 1);
@@ -468,6 +473,7 @@ static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 	vm_fault_t ret;
 
 	sb_start_pagefault(inode->i_sb);
+	tlfs_mark_unsealed(inode);
 	file_update_time(vmf->vma->vm_file);
 	filemap_invalidate_lock_shared(inode->i_mapping);
 	ret = iomap_page_mkwrite(vmf, &tlfs_iomap_ops, NULL);
@@ -495,11 +501,20 @@ static int tlfs_file_open(struct inode *inode, struct file *file)
 	return generic_file_open(inode, file);
 }
 
+static int tlfs_file_release(struct inode *inode, struct file *file)
+{
+	if (file->f_mode & FMODE_WRITE)
+		tlfs_version_seal(inode);
+	return 0;
+}
+
 static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
 	struct inode *inode = file_inode(file);
 	int err = file_write_and_wait_range(file, start, end);
 
+	if (!err)
+		err = tlfs_version_seal(inode);
 	if (!err)
 		err = sync_inode_metadata(inode, 1);
 	if (!err)
@@ -513,6 +528,7 @@ const struct file_operations tlfs_file_operations = {
 	.write_iter = tlfs_write_iter,
 	.mmap_prepare = tlfs_mmap_prepare,
 	.open = tlfs_file_open,
+	.release = tlfs_file_release,
 	.fsync = tlfs_fsync,
 	.fallocate = tlfs_fallocate,
 	.unlocked_ioctl = tlfs_ioctl,

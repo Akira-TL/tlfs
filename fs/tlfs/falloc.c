@@ -40,7 +40,7 @@ static int fill_hole(struct tlfs_op *op, struct inode *inode, u64 first, u64 end
 		if (err)
 			return err;
 		tlfs_claim(op->fs, start, got);
-		err = tlfs_put_extent(op, inode->i_ino, first, got, start, TLFS_EXTENT_UNWRITTEN);
+		err = tlfs_put_extent(op, inode->i_ino, first, got, start, tlfs_stamp(inode, TLFS_EXTENT_UNWRITTEN));
 		if (err)
 			return err;
 		inode_add_bytes(inode, got << TLFS_BLOCK_SHIFT);
@@ -164,12 +164,19 @@ static int zero(struct inode *inode, loff_t offset, loff_t len, bool keep)
 	return err ? err : prealloc(inode, offset, len, keep);
 }
 
+static u64 moved_flags(struct inode *inode, u64 flags)
+{
+	return tlfs_kept(inode, flags) ? tlfs_stamp(inode, flags) : flags;
+}
+
 static int move_extent(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 first)
 {
-	int err = tlfs_op_take(op, &x->key);
+	int err = tlfs_keep_old(op, inode, x->first, x->count, x->bytenr, x->flags);
 
 	if (!err)
-		err = tlfs_put_extent(op, inode->i_ino, first, x->count, x->bytenr, x->flags);
+		err = tlfs_op_take(op, &x->key);
+	if (!err)
+		err = tlfs_put_extent(op, inode->i_ino, first, x->count, x->bytenr, moved_flags(inode, x->flags));
 	return err;
 }
 
@@ -249,12 +256,15 @@ static int collect_from(struct tlfs_op *op, struct inode *inode, u64 first, stru
 static int split_at(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 at, u64 shift)
 {
 	u64 left = at - x->first;
-	int err = tlfs_op_take(op, &x->key);
+	int err = tlfs_keep_old(op, inode, at, x->count - left, x->bytenr + left, x->flags);
 
+	if (!err)
+		err = tlfs_op_take(op, &x->key);
 	if (!err)
 		err = tlfs_put_extent(op, inode->i_ino, x->first, left, x->bytenr, x->flags);
 	if (!err)
-		err = tlfs_put_extent(op, inode->i_ino, at + shift, x->count - left, x->bytenr + left, x->flags);
+		err = tlfs_put_extent(op, inode->i_ino, at + shift, x->count - left, x->bytenr + left,
+				      moved_flags(inode, x->flags));
 	return err;
 }
 
@@ -335,6 +345,8 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	default:
 		err = -EOPNOTSUPP;
 	}
+	if (!err)
+		tlfs_mark_unsealed(inode);
 	filemap_invalidate_unlock(inode->i_mapping);
 out:
 	inode_unlock(inode);

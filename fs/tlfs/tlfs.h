@@ -17,6 +17,7 @@ struct file_kattr;
 
 #define TLFS_COMMIT_SECS 5
 #define TLFS_WRITE_CHUNK 256
+#define TLFS_UNSEALED 0
 #define TLFS_FL_MASK (FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL)
 
 enum { BH_TlfsChecked = BH_PrivateStart };
@@ -54,6 +55,10 @@ struct tlfs_fs {
 	u64 data_start;
 	u64 next_ino;
 	u64 inode_count;
+	u64 history_blocks;
+	u64 next_seq;
+	u64 history_limit;
+	struct work_struct history_work;
 	u64 reserve_blocks;
 	u64 alloc_hint;
 	struct xarray rc_cache;
@@ -69,6 +74,7 @@ struct tlfs_fs {
 	unsigned int log_nblocks;
 	unsigned int log_cap;
 	struct xarray name_changed;
+	struct xarray vers_changed;
 	bool names_lost;
 
 	struct workqueue_struct *endio_wq;
@@ -86,6 +92,9 @@ struct tlfs_inode {
 	u64 dir_seq;
 	struct xarray pending;
 	atomic_long_t npending;
+	unsigned long state;
+	u64 versions;
+	u64 history;
 };
 
 struct tlfs_ext {
@@ -177,6 +186,18 @@ int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block,
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
 int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
 void tlfs_unpend(struct inode *inode, u64 first, u64 end);
+u64 tlfs_born(u64 flags);
+u64 tlfs_stamp(struct inode *inode, u64 flags);
+void tlfs_mark_unsealed(struct inode *inode);
+bool tlfs_kept(struct inode *inode, u64 flags);
+int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags);
+int tlfs_version_seal(struct inode *inode);
+int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks);
+long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+void tlfs_history_check(struct tlfs_fs *fs);
+u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
+void tlfs_history_work(struct work_struct *work);
+int tlfs_op_drop_version(struct tlfs_op *op, u64 ino, u64 version, const struct tlfs_version_item *item);
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
 long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);

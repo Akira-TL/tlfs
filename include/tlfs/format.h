@@ -30,6 +30,8 @@
 #define TLFS_MAIN_BRANCH	1
 #define TLFS_ROOT_TREE		0
 #define TLFS_ORPHAN_OBJECTID	2
+#define TLFS_HISTORY_OBJECTID	3
+#define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
 #define TLFS_BRANCH_NAME_LEN	63
@@ -42,6 +44,8 @@
 #define TLFS_INLINE_KEY		5
 #define TLFS_XATTR_KEY		6
 #define TLFS_ORPHAN_KEY		7
+#define TLFS_VERSION_KEY	8
+#define TLFS_HISTORY_KEY	9
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -74,7 +78,10 @@ struct tlfs_super {
 	__u8 uuid[16];
 	char label[64];
 	__le64 inode_count;
-	__le64 reserved[31];
+	__le64 history_blocks;
+	__le64 next_seq;
+	__le64 history_percent;
+	__le64 reserved[28];
 };
 
 struct tlfs_rc_page {
@@ -129,6 +136,7 @@ struct tlfs_log_block {
 #define TLFS_LOG_INODE		1
 #define TLFS_LOG_DROP_EXTENTS	2
 #define TLFS_LOG_EXTENTS	3
+#define TLFS_LOG_VERSION	4
 
 struct tlfs_log_record {
 	__le16 type;
@@ -184,7 +192,9 @@ struct tlfs_inode_item {
 	struct tlfs_timespec mtime;
 	struct tlfs_timespec ctime;
 	struct tlfs_timespec btime;
-	__le64 reserved[8];
+	__le64 versions;
+	__le64 history;
+	__le64 reserved[6];
 };
 
 struct tlfs_dirent {
@@ -196,11 +206,36 @@ struct tlfs_dirent {
 };
 
 #define TLFS_EXTENT_UNWRITTEN	1
+#define TLFS_EXTENT_FLAG_MASK	0xffffULL
+#define TLFS_EXTENT_BORN_SHIFT	16
 
 struct tlfs_extent {
 	__le64 bytenr;
 	__le64 blocks;
 	__le64 flags;
+};
+
+struct tlfs_version_item {
+	__le64 size;
+	__le64 history;
+	struct tlfs_timespec time;
+	__le32 uid;
+	__le32 gid;
+	__le32 pid;
+	__le32 reserved0;
+	char comm[16];
+	__le64 seq;
+	__le64 reserved[3];
+};
+
+struct tlfs_history_item {
+	__le64 ino;
+	__le64 version;
+};
+
+struct tlfs_log_version {
+	__le64 version;
+	struct tlfs_version_item item;
 };
 
 struct tlfs_branch_item {
