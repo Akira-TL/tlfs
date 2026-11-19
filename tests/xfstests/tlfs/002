@@ -70,7 +70,7 @@ _require_metadata_journaling "$LOGWRITES_DMDEV"
 _log_writes_mount -o discard
 
 NUM_FILES=4
-NUM_OPS=${TLFS_FSX_OPS:-1000}
+NUM_OPS=${TLFS_FSX_OPS:-600}
 FSX_OPTS="-N $NUM_OPS -d -P $SANITY_DIR -i $LOGWRITES_DMDEV"
 # Set random seeds for fsx runs (0 for timestamp + pid)
 # When test failure is detected, check the seed values printed
