@@ -59,6 +59,7 @@ struct tlfs_fs {
 	struct xarray rc_cache;
 	u64 pinned_count;
 	u64 reserved_count;
+	u64 rc_cached;
 
 	struct xarray dirty;
 	struct mutex log_lock;

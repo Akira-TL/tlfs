@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/backing-dev.h>
 #include <linux/blkdev.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 
 #include "tlfs.h"
 
 #define PER TLFS_RC_PER_PAGE
 #define DIRTY XA_MARK_0
+static unsigned int rc_cache_pages = 4096;
+module_param(rc_cache_pages, uint, 0644);
+MODULE_PARM_DESC(rc_cache_pages, "refcount pages kept in memory before clean ones are evicted");
 
 struct rc_page {
 	u32 count[PER];
@@ -40,8 +44,10 @@ static struct rc_page *read_page(struct tlfs_fs *fs, u64 p, bool suspect, int *e
 			kfree(rp);
 			rp = NULL;
 			best = -ENOMEM;
-		} else if (rewrite) {
-			xa_set_mark(&fs->rc_cache, p, DIRTY);
+		} else {
+			fs->rc_cached++;
+			if (rewrite)
+				xa_set_mark(&fs->rc_cache, p, DIRTY);
 		}
 	} else if (best >= 0) {
 		best = -ENOMEM;
@@ -499,6 +505,28 @@ void tlfs_space_discard(struct tlfs_fs *fs)
 	}
 }
 
+static bool idle(const struct rc_page *rp)
+{
+	return bitmap_empty(rp->fresh, PER) && bitmap_empty(rp->pinned, PER) && bitmap_empty(rp->reserved, PER) &&
+	       bitmap_empty(rp->logged, PER);
+}
+
+static void evict_clean(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+
+	xa_for_each(&fs->rc_cache, p, rp) {
+		if (fs->rc_cached <= READ_ONCE(rc_cache_pages))
+			break;
+		if (xa_get_mark(&fs->rc_cache, p, DIRTY) || !idle(rp))
+			continue;
+		xa_erase(&fs->rc_cache, p);
+		kfree(rp);
+		fs->rc_cached--;
+	}
+}
+
 void tlfs_space_finish(struct tlfs_fs *fs)
 {
 	struct rc_page *rp;
@@ -515,5 +543,6 @@ void tlfs_space_finish(struct tlfs_fs *fs)
 	}
 	fs->free_blocks += fs->pinned_count;
 	fs->pinned_count = 0;
+	evict_clean(fs);
 	mutex_unlock(&fs->alloc_lock);
 }
