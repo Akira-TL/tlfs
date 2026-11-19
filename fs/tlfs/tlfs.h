@@ -13,9 +13,11 @@
 
 struct iomap_ops;
 struct fiemap_extent_info;
+struct file_kattr;
 
 #define TLFS_COMMIT_SECS 5
 #define TLFS_WRITE_CHUNK 256
+#define TLFS_FL_MASK (FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL)
 
 enum { BH_TlfsChecked = BH_PrivateStart };
 BUFFER_FNS(TlfsChecked, tlfs_checked)
@@ -79,6 +81,7 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
+	u32 flags;
 	u64 disk_size;
 	struct timespec64 btime;
 	u64 parent;
@@ -118,6 +121,7 @@ extern const struct file_operations tlfs_dir_operations;
 extern const struct file_operations tlfs_file_operations;
 extern const struct address_space_operations tlfs_aops;
 extern const struct iomap_ops tlfs_iomap_ops;
+extern const struct export_operations tlfs_export_ops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);
 void tlfs_tx_free(struct tlfs_fs *fs);
@@ -149,6 +153,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
+int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
@@ -170,6 +175,8 @@ void tlfs_log_free(struct tlfs_fs *fs);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
+int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa);
+int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct file_kattr *fa);
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
 		 unsigned int query_flags);
 struct inode *tlfs_alloc_inode(struct super_block *sb);

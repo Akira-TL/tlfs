@@ -3,6 +3,9 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
+#include <linux/fileattr.h>
+
+static void apply_flags(struct inode *inode);
 
 static struct kmem_cache *tlfs_inode_cache;
 
@@ -44,6 +47,8 @@ static const struct inode_operations tlfs_file_inode_operations = {
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
 	.fiemap = tlfs_fiemap,
+	.fileattr_get = tlfs_fileattr_get,
+	.fileattr_set = tlfs_fileattr_set,
 };
 
 static const struct inode_operations tlfs_symlink_inode_operations = {
@@ -108,6 +113,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	inode_set_ctime_to_ts(inode, ts_from_disk(&it->ctime));
 	ti->btime = ts_from_disk(&it->btime);
 	ti->disk_size = inode->i_size;
+	ti->flags = (u32)le64_to_cpu(it->flags) & TLFS_FL_MASK;
 	ti->parent = le64_to_cpu(it->parent);
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
 }
@@ -124,6 +130,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->size = cpu_to_le64(ti->disk_size);
 	item->blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));
 	item->generation = cpu_to_le64(inode->i_generation);
+	item->flags = cpu_to_le64(ti->flags);
 	item->parent = cpu_to_le64(ti->parent);
 	item->dir_seq = cpu_to_le64(ti->dir_seq);
 	item->mode = cpu_to_le32(inode->i_mode);
@@ -220,6 +227,7 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 		iget_failed(inode);
 		return ERR_PTR(err == -EOVERFLOW ? -EUCLEAN : err);
 	}
+	apply_flags(inode);
 	set_ops(inode);
 	unlock_new_inode(inode);
 	return inode;
@@ -246,6 +254,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
 	ti->disk_size = 0;
+	ti->flags = 0;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	set_ops(inode);
 	err = insert_inode_locked(inode);
@@ -277,7 +286,7 @@ int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode)
 	return tlfs_op_put(op, &key, &ino, sizeof(ino), false);
 }
 
-static int drop_orphan(struct tlfs_op *op, u64 ino)
+int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 {
 	struct tlfs_key key = orphan_key(ino);
 	__le64 value;
@@ -318,7 +327,7 @@ static int delete_items(struct inode *inode)
 			fs->inode_count--;
 	}
 	if (!err)
-		err = drop_orphan(&op, inode->i_ino);
+		err = tlfs_op_drop_orphan(&op, inode->i_ino);
 	tlfs_op_end(&op, err);
 out:
 	kfree(buf);
@@ -379,4 +388,45 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 	stat->result_mask |= STATX_BTIME;
 	stat->btime = TLFS_I(inode)->btime;
 	return 0;
+}
+
+static void apply_flags(struct inode *inode)
+{
+	u32 fl = TLFS_I(inode)->flags, s = 0;
+
+	if (fl & FS_APPEND_FL)
+		s |= S_APPEND;
+	if (fl & FS_IMMUTABLE_FL)
+		s |= S_IMMUTABLE;
+	if (fl & FS_NOATIME_FL)
+		s |= S_NOATIME;
+	if (fl & FS_SYNC_FL)
+		s |= S_SYNC;
+	if (fl & FS_DIRSYNC_FL)
+		s |= S_DIRSYNC;
+	inode_set_flags(inode, s, S_APPEND | S_IMMUTABLE | S_NOATIME | S_SYNC | S_DIRSYNC);
+}
+
+int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
+{
+	fileattr_fill_flags(fa, TLFS_I(d_inode(dentry))->flags);
+	return 0;
+}
+
+int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct file_kattr *fa)
+{
+	struct inode *inode = d_inode(dentry);
+	struct tlfs_op op;
+	int err;
+
+	if (fileattr_has_fsx(fa) || (fa->flags & ~TLFS_FL_MASK) ||
+	    (!S_ISDIR(inode->i_mode) && (fa->flags & FS_DIRSYNC_FL)))
+		return -EOPNOTSUPP;
+	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	if (err)
+		return err;
+	TLFS_I(inode)->flags = fa->flags;
+	apply_flags(inode);
+	inode_set_ctime_current(inode);
+	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
 }

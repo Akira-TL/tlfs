@@ -268,6 +268,37 @@ static int tlfs_symlink(struct mnt_idmap *idmap, struct inode *dir, struct dentr
 	return make(idmap, dir, dentry, S_IFLNK | 0777, 0, symname);
 }
 
+static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file *file, umode_t mode)
+{
+	struct inode *inode = tlfs_new_inode(idmap, dir, mode, 0);
+	struct tlfs_op op;
+	int err;
+
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
+	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	if (err)
+		goto fail;
+	clear_nlink(inode);
+	err = tlfs_op_write_inode(&op, inode, true);
+	if (!err)
+		err = tlfs_op_add_orphan(&op, inode);
+	if (!err) {
+		op.fs->inode_count++;
+		names_changed(&op, inode);
+	}
+	err = tlfs_op_end(&op, err);
+	if (err)
+		goto fail;
+	set_nlink(inode, 1);
+	d_tmpfile(file, inode);
+	unlock_new_inode(inode);
+	return finish_open_simple(file, 0);
+fail:
+	tlfs_discard_inode(inode);
+	return err;
+}
+
 static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(old);
@@ -281,6 +312,8 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
 	if (!err) {
 		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+		if (!err && !inode->i_nlink)
+			err = tlfs_op_drop_orphan(&op, inode->i_ino);
 		if (!err) {
 			inc_nlink(inode);
 			names_changed(&op, inode);
@@ -450,8 +483,11 @@ const struct inode_operations tlfs_dir_inode_operations = {
 	.unlink = tlfs_unlink,
 	.rmdir = tlfs_rmdir,
 	.rename = tlfs_rename,
+	.tmpfile = tlfs_tmpfile,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.fileattr_get = tlfs_fileattr_get,
+	.fileattr_set = tlfs_fileattr_set,
 };
 
 const struct file_operations tlfs_dir_operations = {

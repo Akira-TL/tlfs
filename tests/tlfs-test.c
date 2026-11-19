@@ -656,6 +656,44 @@ static int falloc_cmd(int argc, char **argv)
 	return 0;
 }
 
+static int tmpfile_cmd(int argc, char **argv)
+{
+	int fd = open(argv[2], O_TMPFILE | O_RDWR, 0644);
+	char path[64];
+
+	if (fd < 0)
+		return fail("O_TMPFILE in %s", argv[2]);
+	if (write(fd, "tmp", 3) != 3 || fsync(fd))
+		return fail("write %s", argv[2]);
+	if (argc >= 4) {
+		snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+		if (linkat(AT_FDCWD, path, AT_FDCWD, argv[3], AT_SYMLINK_FOLLOW))
+			return fail("linkat %s", argv[3]);
+		return 0;
+	}
+	pause();
+	return 0;
+}
+
+static int flags_cmd(int argc, char **argv)
+{
+	int fd = open(argv[2], O_RDONLY), flags;
+
+	if (fd < 0)
+		return fail("open %s", argv[2]);
+	if (argc >= 4) {
+		flags = (int)strtol(argv[3], NULL, 0);
+		if (ioctl(fd, FS_IOC_SETFLAGS, &flags))
+			return fail("set flags on %s", argv[2]);
+	} else {
+		if (ioctl(fd, FS_IOC_GETFLAGS, &flags))
+			return fail("get flags of %s", argv[2]);
+		printf("0x%x\n", flags);
+	}
+	close(fd);
+	return 0;
+}
+
 static int sync_files(int argc, char **argv)
 {
 	bool data_only = !strcmp(argv[1], "fdatasync");
@@ -688,6 +726,10 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && !strcmp(argv[1], "flags"))
+		return flags_cmd(argc, argv);
+	if (argc >= 3 && !strcmp(argv[1], "tmpfile"))
+		return tmpfile_cmd(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "falloc"))
 		return falloc_cmd(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "osync"))
@@ -718,6 +760,8 @@ int main(int argc, char **argv)
 			"       tlfs-test freeze|thaw MOUNTPOINT\n"
 			"       tlfs-test fsync|fdatasync FILE...\n"
 			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n"
-			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n");
+			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n"
+			"       tlfs-test tmpfile DIR [LINKNAME]\n"
+			"       tlfs-test flags FILE [VALUE]\n");
 	return 2;
 }

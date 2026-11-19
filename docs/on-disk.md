@@ -87,6 +87,13 @@
 - `SEEK_HOLE`、`SEEK_DATA` 与 fiemap 直接用 iomap 的实现，接上本文件系统的块映射回调。
 - 已知限制：相邻区段暂不合并。
 
+## 其他文件接口
+
+- `O_TMPFILE`：在一个事务里写链接数为 0 的 inode 条目与孤儿记录（不建目录项），因此进程退出或崩溃后都会被回收；之后用 `linkat` 起名时，在链接的同一个事务里删掉孤儿记录。
+- 文件属性标志（`FS_IOC_GETFLAGS`/`SETFLAGS`，`chattr`/`lsattr`）：支持追加、不可变、不更新访问时间、同步写、不备份，目录另有同步目录项；存在 inode 条目的 `flags` 字段，载入与修改时同步成内核 inode 标志，由 VFS 执行（如不可变文件拒绝修改）与检查权限（`CAP_LINUX_IMMUTABLE`）。不支持的标志与扩展属性风格的 `fsxattr` 字段返回 `EOPNOTSUPP`。
+- NFS 导出：文件句柄用通用的“ino 加生成号”编码（目前只编码 32 位 ino）；按句柄找 inode 时，不存在或生成号不符返回“句柄已失效”；父目录取目录 inode 记录的父目录号。
+- 交换文件：用 iomap 的现成实现激活，拒绝有空洞的文件。交换的读写绕过文件系统、原地覆盖这些块，与写时复制“已提交的块不改”相冲突；交换文件内容不需要持久，所以接受，但以后加数据校验时要把交换文件排除在外。
+
 ## 孤儿记录
 
 | 条目 | 键 | 内容 |
@@ -155,4 +162,4 @@
 | `test-core` | 只读查找与损坏检测 | `scripts/build.sh` |
 | `test-fsck` | 在多层树的镜像上制造引用计数错误、泄漏、键乱序、悬空指针、目录链接数错误、目录项指向不存在的 inode、目录上挂区段、链接数为 0 却没有孤儿条目、inode 计数不符，确认 `fsck.tlfs` 报出 | `scripts/build.sh` |
 | `test-tree` | 随机插入、删除、替换、克隆，对照模型；读块时检查校验和；模拟崩溃（一半是提交写到一半：本事务的新块随机写出一部分，个别只写半块）后立即检查结构与内容等于上次提交；设置环境变量 `TLFS_TEST_EVERY` 后每一步都核对内容 | 手动运行，ASan 与 UBSan 下 |
-| QEMU 用例 | `tests/cases/`：空卷挂载、超级块与节点损坏拒绝挂载、根目录属性改动在卸载与后台提交后保留；`ns-basic`、`ns-rename`、`ns-many` 覆盖新建、删除、链接、符号链接、各种改名、属性修改、一万个目录项与并发 `readdir`；`data-basic` 覆盖复制、追加、空洞、截断变短变长、删除后空闲空间复原；`data-fsx` 用三个种子各五万步随机读写比对（写、读、截断、内存映射读写、`fsync`、直接读写，以及预分配、打洞、置零、折叠、插入）并重挂载逐字节核对；`space-enospc` 写满 64M 盘得到 `ENOSPC`、回写无错、满盘时仍能改元数据与删除、删除后可继续写；`space-orphan` 打开中删除、关闭后回收，以及复制崩溃时的磁盘内容后挂载完成孤儿回收；`space-stress` 八个进程六十秒随机名字空间与读写操作后 `fsck.tlfs` 干净、全部删除后空闲空间复原；`log-fsync` 只对部分文件 `fsync`、检查不做完整提交、复制崩溃时的磁盘后挂载回放，核对已 `fsync` 的内容与未 `fsync` 的旧内容；`log-osync` 用 `O_SYNC` 以 4K 和 64K 分块、直接写各写一遍并突然下线后回放（长日志、跨多个日志块）；`log-names` 删除硬链接、清掉 inode 缓存后 `fsync` 剩下的名字，回放后链接数与目录项一致；`log-rename` 在改名、硬链接、删除、新建后改名之后分别 `fsync` 文件或目录，模拟崩溃后核对名字、内容与链接数；`falloc` 保持大小预分配、打洞后 `fsync`，模拟崩溃后核对内容、大小、占用块数；`mount-options` 覆盖 `discard`、拒绝未知选项、只读与读写之间的重新挂载；`stale-refcount` 伪造失败提交留下的引用计数页，确认不会被加载；`crash-loop` 在压力测试中途突然下线、循环检查；`shutdown` 覆盖三种下线方式的数据保留与下线后写入报错，`freeze` 覆盖冻结期间写入阻塞、冻结时磁盘一致、解冻后完成；每个用例后 `fsck.tlfs` 干净。`tlfs-test`（`tests/tlfs-test.c`）提供 busybox 没有的 `renameat2`、批量建删、并发遍历检查、随机读写比对（`fsx` 子命令，思路同 xfstests 的 fsx）、整盘直接读复制（`copy-direct`，用于模拟崩溃）、多进程压力（`stress`；真正的 fsstress 随工单 13 的 xfstests 引入）与下线、冻结、解冻（`shutdown`、`freeze`、`thaw`） | `scripts/test.sh` |
+| QEMU 用例 | `tests/cases/`：空卷挂载、超级块与节点损坏拒绝挂载、根目录属性改动在卸载与后台提交后保留；`ns-basic`、`ns-rename`、`ns-many` 覆盖新建、删除、链接、符号链接、各种改名、属性修改、一万个目录项与并发 `readdir`；`data-basic` 覆盖复制、追加、空洞、截断变短变长、删除后空闲空间复原；`data-fsx` 用三个种子各五万步随机读写比对（写、读、截断、内存映射读写、`fsync`、直接读写，以及预分配、打洞、置零、折叠、插入）并重挂载逐字节核对；`space-enospc` 写满 64M 盘得到 `ENOSPC`、回写无错、满盘时仍能改元数据与删除、删除后可继续写；`space-orphan` 打开中删除、关闭后回收，以及复制崩溃时的磁盘内容后挂载完成孤儿回收；`space-stress` 八个进程六十秒随机名字空间与读写操作后 `fsck.tlfs` 干净、全部删除后空闲空间复原；`log-fsync` 只对部分文件 `fsync`、检查不做完整提交、复制崩溃时的磁盘后挂载回放，核对已 `fsync` 的内容与未 `fsync` 的旧内容；`log-osync` 用 `O_SYNC` 以 4K 和 64K 分块、直接写各写一遍并突然下线后回放（长日志、跨多个日志块）；`log-names` 删除硬链接、清掉 inode 缓存后 `fsync` 剩下的名字，回放后链接数与目录项一致；`log-rename` 在改名、硬链接、删除、新建后改名之后分别 `fsync` 文件或目录，模拟崩溃后核对名字、内容与链接数；`falloc` 保持大小预分配、打洞后 `fsync`，模拟崩溃后核对内容、大小、占用块数；`file-interfaces` 覆盖临时文件崩溃后回收与 `linkat` 起名后保留、不可变与追加标志及其重挂载后保留、交换文件启用与停用；`mount-options` 覆盖 `discard`、拒绝未知选项、只读与读写之间的重新挂载；`stale-refcount` 伪造失败提交留下的引用计数页，确认不会被加载；`crash-loop` 在压力测试中途突然下线、循环检查；`shutdown` 覆盖三种下线方式的数据保留与下线后写入报错，`freeze` 覆盖冻结期间写入阻塞、冻结时磁盘一致、解冻后完成；每个用例后 `fsck.tlfs` 干净。`tlfs-test`（`tests/tlfs-test.c`）提供 busybox 没有的 `renameat2`、批量建删、并发遍历检查、随机读写比对（`fsx` 子命令，思路同 xfstests 的 fsx）、整盘直接读复制（`copy-direct`，用于模拟崩溃）、多进程压力（`stress`；真正的 fsstress 随工单 13 的 xfstests 引入）与下线、冻结、解冻（`shutdown`、`freeze`、`thaw`） | `scripts/test.sh` |

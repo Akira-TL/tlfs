@@ -260,6 +260,11 @@ static void tlfs_readahead(struct readahead_control *rac)
 	iomap_bio_readahead(rac, &tlfs_iomap_ops);
 }
 
+static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
+{
+	return iomap_swapfile_activate(sis, file, span, &tlfs_iomap_ops);
+}
+
 const struct address_space_operations tlfs_aops = {
 	.read_folio = tlfs_read_folio,
 	.readahead = tlfs_readahead,
@@ -270,6 +275,7 @@ const struct address_space_operations tlfs_aops = {
 	.migrate_folio = filemap_migrate_folio,
 	.is_partially_uptodate = iomap_is_partially_uptodate,
 	.error_remove_folio = generic_error_remove_folio,
+	.swap_activate = tlfs_swap_activate,
 };
 
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto)
