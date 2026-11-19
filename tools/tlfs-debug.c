@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <fcntl.h>
+#include <stdbool.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -179,13 +181,109 @@ static int dump_rc(int fd)
 	return 0;
 }
 
+static int main_root(int fd, u64 *bnr, unsigned int *level)
+{
+	struct tlfs_key key = { TLFS_MAIN_BRANCH, TLFS_BRANCH_KEY, 0 };
+	struct tlfs_branch_item branch;
+	struct tlfs_super sb;
+	u16 size;
+
+	if (read_super(fd, &sb) || tlfs_tree_lookup(&file_block_ops, &fd, le64_to_cpu(sb.root_tree), sb.root_level,
+						    &key, &branch, sizeof(branch), &size)) {
+		fprintf(stderr, "cannot find the main branch\n");
+		return -1;
+	}
+	*bnr = le64_to_cpu(branch.root);
+	*level = branch.level;
+	return 0;
+}
+
+static void show_item(const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	printf("(%llu %u %llu) size %u", (unsigned long long)key->objectid, key->type, (unsigned long long)key->offset,
+	       size);
+	if (key->type == TLFS_INODE_KEY && size == sizeof(struct tlfs_inode_item)) {
+		const struct tlfs_inode_item *it = (const void *)data;
+
+		printf(" mode %o nlink %u size %llu versions %llu lineage %llu state %llu parent %llu",
+		       le32_to_cpu(it->mode), le32_to_cpu(it->nlink), (unsigned long long)le64_to_cpu(it->size),
+		       (unsigned long long)le64_to_cpu(it->versions), (unsigned long long)le64_to_cpu(it->lineage),
+		       (unsigned long long)le64_to_cpu(it->state), (unsigned long long)le64_to_cpu(it->parent));
+	} else if (key->type == TLFS_EXTENT_KEY && size == sizeof(struct tlfs_extent)) {
+		const struct tlfs_extent *x = (const void *)data;
+
+		printf(" bytenr %llu blocks %llu flags %#llx", (unsigned long long)le64_to_cpu(x->bytenr),
+		       (unsigned long long)le64_to_cpu(x->blocks), (unsigned long long)le64_to_cpu(x->flags));
+	} else if (key->type == TLFS_DIRLOG_KEY && size >= sizeof(struct tlfs_dir_change)) {
+		const struct tlfs_dir_change *c = (const void *)data;
+		const char *names = (const char *)(c + 1);
+
+		printf(" op %u %.*s -> %.*s ino %llu ino2 %llu lineage %llu version %llu comm %.16s", c->op,
+		       le16_to_cpu(c->len1), names, le16_to_cpu(c->len2), names + le16_to_cpu(c->len1),
+		       (unsigned long long)le64_to_cpu(c->ino1), (unsigned long long)le64_to_cpu(c->ino2),
+		       (unsigned long long)le64_to_cpu(c->lineage), (unsigned long long)le64_to_cpu(c->version), c->comm);
+	} else if (key->type == TLFS_LINEAGE_KEY && size == sizeof(struct tlfs_lineage_item)) {
+		printf(" owner %llu", (unsigned long long)le64_to_cpu(((const struct tlfs_lineage_item *)data)->owner));
+	}
+	printf("\n");
+}
+
+static int dump_items(int fd, u64 objectid, u64 ref)
+{
+	struct tlfs_key after = { ref ? 0 : objectid, 0, 0 }, key;
+	static u8 data[TLFS_BLOCK_SIZE];
+	unsigned int level;
+	u64 root;
+	u16 size;
+
+	if (main_root(fd, &root, &level))
+		return 1;
+	if (!ref && objectid)
+		after = (struct tlfs_key){ objectid - 1, 255, ~0ULL };
+	while (!tlfs_tree_next(&file_block_ops, &fd, root, level, &after, &key, data, sizeof(data), &size)) {
+		after = key;
+		if (!ref && key.objectid != objectid)
+			break;
+		if (!ref) {
+			show_item(&key, data, size);
+			continue;
+		}
+		if (key.type == TLFS_DIRENT_KEY || key.type == TLFS_DIRINDEX_KEY) {
+			const struct tlfs_dirent *de;
+			const char *name;
+			u16 pos = 0;
+
+			while (tlfs_dirent_next(data, size, &pos, &de, &name) == 1)
+				if (le64_to_cpu(de->ino) == ref)
+					printf("dir %llu type %u name %.*s\n", (unsigned long long)key.objectid, key.type,
+					       le16_to_cpu(de->name_len), name);
+		} else if (key.type == TLFS_GRAVE_KEY && size >= sizeof(struct tlfs_grave) &&
+			   le64_to_cpu(((const struct tlfs_grave *)data)->ino) == ref) {
+			printf("grave in dir %llu\n", (unsigned long long)key.objectid);
+		} else if (key.type == TLFS_LINEAGE_KEY && size == sizeof(struct tlfs_lineage_item) &&
+			   le64_to_cpu(((const struct tlfs_lineage_item *)data)->owner) == ref) {
+			printf("owns lineage %llu\n", (unsigned long long)key.objectid);
+		} else if (key.type == TLFS_DIRLOG_KEY && size >= sizeof(struct tlfs_dir_change) &&
+			   (le64_to_cpu(((const struct tlfs_dir_change *)data)->ino1) == ref ||
+			    le64_to_cpu(((const struct tlfs_dir_change *)data)->ino2) == ref)) {
+			show_item(&key, data, size);
+		} else if (key.objectid == TLFS_ORPHAN_OBJECTID && key.offset == ref) {
+			printf("orphan record\n");
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int fd;
 
-	if (argc < 3 || (strcmp(argv[1], "stale-refcount") && strcmp(argv[1], "dump-log") && strcmp(argv[1], "dump-rc")) ||
-	    (!strcmp(argv[1], "stale-refcount") && argc != 4)) {
-		fprintf(stderr, "usage: tlfs-debug stale-refcount <device> <page>\n       tlfs-debug dump-log <device>\n");
+	bool items = !strcmp(argv[1], "dump-items") || !strcmp(argv[1], "find-refs");
+
+	if (argc < 3 || (strcmp(argv[1], "stale-refcount") && strcmp(argv[1], "dump-log") && strcmp(argv[1], "dump-rc") &&
+			 !items) || ((!strcmp(argv[1], "stale-refcount") || items) && argc != 4)) {
+		fprintf(stderr, "usage: tlfs-debug stale-refcount <device> <page>\n       tlfs-debug dump-log <device>\n"
+			"       tlfs-debug dump-items|find-refs <device> <objectid>\n");
 		return 2;
 	}
 	fd = open(argv[2], strcmp(argv[1], "stale-refcount") ? O_RDONLY : O_RDWR);
@@ -197,5 +295,7 @@ int main(int argc, char **argv)
 		return dump_log(fd);
 	if (!strcmp(argv[1], "dump-rc"))
 		return dump_rc(fd);
+	if (items)
+		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(argv[1], "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
 	return stale_refcount(fd, strtoull(argv[3], NULL, 0));
 }
