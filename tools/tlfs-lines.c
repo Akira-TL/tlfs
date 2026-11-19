@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <tlfs/ioctl.h>
+
+#include "tlfs-lines.h"
+
+#define CONTEXT 3
+#define PAGE_LINES 512
+#define PAGE_TEXT (4 << 20)
+
+struct line {
+	uint64_t rec;
+	uint64_t version;
+	uint32_t id;
+	uint32_t len;
+	const char *text;
+};
+
+struct version_lines {
+	struct line *l;
+	uint32_t n;
+	uint32_t flags;
+	char *text;
+};
+
+static void *must(void *p)
+{
+	if (!p) {
+		fprintf(stderr, "tlfs: out of memory\n");
+		exit(1);
+	}
+	return p;
+}
+
+static int load(int fd, const char *path, uint64_t version, struct version_lines *v)
+{
+	struct tlfs_line_info *info = must(malloc(PAGE_LINES * sizeof(*info)));
+	size_t used = 0, cap = PAGE_TEXT;
+	struct tlfs_lines_arg arg = { .version = version, .count = PAGE_LINES };
+
+	memset(v, 0, sizeof(*v));
+	v->text = must(malloc(cap));
+	for (;;) {
+		if (cap - used < PAGE_TEXT / 2) {
+			cap *= 2;
+			v->text = must(realloc(v->text, cap));
+		}
+		arg.info = (uintptr_t)info;
+		arg.text = (uintptr_t)(v->text + used);
+		arg.text_len = cap - used;
+		if (ioctl(fd, TLFS_IOC_LINES, &arg)) {
+			fprintf(stderr, "tlfs: %s: version %llu: %s\n", path, (unsigned long long)version,
+				errno == ENODATA ? "not recorded by lines" : strerror(errno));
+			free(info);
+			return -1;
+		}
+		v->l = must(realloc(v->l, (arg.total + 1) * sizeof(*v->l)));
+		for (uint32_t i = 0; i < arg.filled; i++)
+			v->l[v->n + i] = (struct line){ info[i].rec, info[i].version, info[i].line_id, info[i].len,
+							(const char *)(uintptr_t)(used + info[i].offset) };
+		for (uint32_t i = 0; i < arg.filled; i++)
+			used += info[i].len;
+		v->n += arg.filled;
+		v->flags = arg.flags;
+		arg.start = v->n;
+		if (v->n >= arg.total || !arg.filled)
+			break;
+	}
+	for (uint32_t i = 0; i < v->n; i++)
+		v->l[i].text = v->text + (uintptr_t)v->l[i].text;
+	free(info);
+	return 0;
+}
+
+static int latest(int fd, uint64_t *out)
+{
+	struct tlfs_version_info one;
+	struct tlfs_versions_arg arg = { .start = 1, .buf = (uintptr_t)&one, .count = 1 };
+
+	if (ioctl(fd, TLFS_IOC_VERSIONS, &arg))
+		return -1;
+	*out = arg.latest;
+	return 0;
+}
+
+static int cmp_id(const void *a, const void *b)
+{
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+static uint32_t *sorted_ids(const struct version_lines *v)
+{
+	uint32_t *ids = must(malloc((v->n + 1) * sizeof(*ids)));
+
+	for (uint32_t i = 0; i < v->n; i++)
+		ids[i] = v->l[i].id;
+	qsort(ids, v->n, sizeof(*ids), cmp_id);
+	return ids;
+}
+
+static bool has(const uint32_t *ids, uint32_t n, uint32_t id)
+{
+	return bsearch(&id, ids, n, sizeof(*ids), cmp_id);
+}
+
+enum kind { SAME, MOD, DEL, INS };
+
+struct op {
+	enum kind kind;
+	uint32_t a;
+	uint32_t b;
+};
+
+static void range(char sign, uint32_t start, uint32_t len)
+{
+	if (len == 1)
+		printf(" %c%u", sign, start + 1);
+	else
+		printf(" %c%u,%u", sign, len ? start + 1 : start, len);
+}
+
+static void put(char sign, const struct line *l, bool last, bool noeol)
+{
+	printf("%c%.*s\n", sign, (int)l->len, l->text);
+	if (last && noeol)
+		printf("\\ No newline at end of file\n");
+}
+
+static void print_hunk(const struct op *ops, size_t from, size_t to, const struct version_lines *a,
+		       const struct version_lines *b)
+{
+	uint32_t as = 0, bs = 0, al = 0, bl = 0;
+	bool aend = a->flags & TLFS_LINES_INFO_NOEOL, bend = b->flags & TLFS_LINES_INFO_NOEOL;
+	size_t i, j;
+
+	for (i = 0; i < from; i++) {
+		as += ops[i].kind != INS;
+		bs += ops[i].kind != DEL;
+	}
+	for (i = from; i < to; i++) {
+		al += ops[i].kind != INS;
+		bl += ops[i].kind != DEL;
+	}
+	printf("@@");
+	range('-', as, al);
+	range('+', bs, bl);
+	printf(" @@\n");
+	for (i = from; i < to;) {
+		if (ops[i].kind == SAME) {
+			bool last_a = ops[i].a + 1 == a->n, last_b = ops[i].b + 1 == b->n;
+
+			put(' ', &a->l[ops[i].a], last_a || last_b, (last_a && aend) || (last_b && bend));
+			i++;
+			continue;
+		}
+		for (j = i; j < to && ops[j].kind != SAME; j++)
+			if (ops[j].kind != INS)
+				put('-', &a->l[ops[j].a], ops[j].a + 1 == a->n, aend);
+		for (j = i; j < to && ops[j].kind != SAME; j++)
+			if (ops[j].kind != DEL)
+				put('+', &b->l[ops[j].b], ops[j].b + 1 == b->n, bend);
+		i = j;
+	}
+}
+
+int cmd_diff(const char *path, const char *va, const char *vb)
+{
+	struct version_lines a, b;
+	uint64_t newest;
+	uint32_t *ida, *idb, i = 0, j = 0;
+	struct op *ops;
+	size_t n = 0, k;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0 || latest(fd, &newest)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	if (load(fd, path, va ? strtoull(va, NULL, 0) : newest - 1, &a) ||
+	    load(fd, path, vb ? strtoull(vb, NULL, 0) : newest, &b))
+		return 1;
+	ida = sorted_ids(&a);
+	idb = sorted_ids(&b);
+	ops = must(malloc((a.n + b.n + 1) * sizeof(*ops)));
+	while (i < a.n || j < b.n) {
+		if (i < a.n && j < b.n && a.l[i].id == b.l[j].id) {
+			ops[n++] = (struct op){ a.l[i].rec == b.l[j].rec ? SAME : MOD, i, j };
+			i++;
+			j++;
+		} else if (i < a.n && (j == b.n || !has(idb, b.n, a.l[i].id))) {
+			ops[n++] = (struct op){ DEL, i++, j };
+		} else {
+			ops[n++] = (struct op){ INS, i, j++ };
+		}
+	}
+	printf("--- %s@%s\n+++ %s@%s\n", path, va ? va : "previous", path, vb ? vb : "latest");
+	for (k = 0; k < n;) {
+		size_t start, end, next;
+
+		while (k < n && ops[k].kind == SAME)
+			k++;
+		if (k == n)
+			break;
+		start = k > CONTEXT ? k - CONTEXT : 0;
+		end = k;
+		for (;;) {
+			while (end < n && ops[end].kind != SAME)
+				end++;
+			for (next = end; next < n && ops[next].kind == SAME; next++)
+				;
+			if (next == n || next - end > 2 * CONTEXT)
+				break;
+			end = next;
+		}
+		end = end + CONTEXT < n ? end + CONTEXT : n;
+		print_hunk(ops, start, end, &a, &b);
+		k = end;
+	}
+	free(ops);
+	free(ida);
+	free(idb);
+	close(fd);
+	return 0;
+}
+
+int cmd_blame(const char *path, const char *version)
+{
+	struct tlfs_version_info *vi;
+	struct tlfs_versions_arg arg = { .start = 1, .count = 1024 };
+	struct version_lines v;
+	uint64_t newest;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0 || latest(fd, &newest)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	vi = must(calloc(arg.count, sizeof(*vi)));
+	arg.buf = (uintptr_t)vi;
+	if (ioctl(fd, TLFS_IOC_VERSIONS, &arg) || load(fd, path, version ? strtoull(version, NULL, 0) : newest, &v)) {
+		if (errno)
+			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	for (uint32_t i = 0; i < v.n; i++) {
+		const struct tlfs_version_info *who = NULL;
+		char when[32] = "-";
+
+		for (uint32_t k = 0; k < arg.filled; k++)
+			if (vi[k].version == v.l[i].version)
+				who = &vi[k];
+		if (who) {
+			time_t sec = (time_t)who->time_sec;
+			struct tm tm;
+
+			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
+			printf("v%-4llu %s uid %-5u pid %-6u %-15.*s %4u| %.*s\n", (unsigned long long)who->version, when,
+			       who->uid, who->pid, TLFS_COMM_LEN, who->comm, i + 1, (int)v.l[i].len, v.l[i].text);
+		} else {
+			printf("%-5s %-19s %-36s %4u| %.*s\n", "older", when, "", i + 1, (int)v.l[i].len, v.l[i].text);
+		}
+	}
+	free(vi);
+	close(fd);
+	return 0;
+}

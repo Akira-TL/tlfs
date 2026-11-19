@@ -12,10 +12,10 @@ $(OUT):
 	mkdir -p $@
 
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/fsck.tlfs: fsck.c space.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/test-core: test-core.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^
@@ -27,12 +27,12 @@ $(OUT)/test-fsck: test-fsck.c image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $^
 
 $(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/tlfs: tlfs.c | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+$(OUT)/tlfs: tlfs.c tlfs-lines.c tlfs-lines.h | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all

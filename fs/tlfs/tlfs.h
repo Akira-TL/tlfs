@@ -231,6 +231,8 @@ int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlf
 int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
 long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, const struct tlfs_read_version_arg *arg);
 void tlfs_lines_queue(struct inode *inode);
+struct tlfs_lines_arg;
+long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg);
 void tlfs_lines_work(struct work_struct *work);
 int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
 void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);

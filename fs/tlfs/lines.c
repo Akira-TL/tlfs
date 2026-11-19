@@ -642,7 +642,7 @@ static int write_line(struct tlfs_op *op, u64 lineage, struct tlfs_line_state *s
 	return 0;
 }
 
-static int set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version)
+static int set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version, u64 first_rec)
 {
 	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, version };
 	struct tlfs_version_item item;
@@ -652,6 +652,7 @@ static int set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version)
 	if (err)
 		return err;
 	item.flags = cpu_to_le64(le64_to_cpu(item.flags) | TLFS_VERSION_LINES);
+	item.first_rec = cpu_to_le64(first_rec);
 	return tlfs_op_put(op, &key, &item, sizeof(item), true);
 }
 
@@ -801,6 +802,7 @@ static int convert_one(struct inode *inode, u64 v)
 	struct tlfs_line_state st;
 	struct tlfs_op op;
 	struct plan p;
+	u64 first_rec;
 	int err = tlfs_lookup_version(fs, lineage, v, &item);
 
 	if (err)
@@ -826,10 +828,11 @@ static int convert_one(struct inode *inode, u64 v)
 		goto out;
 	if (!err)
 		err = read_state(fs, &op, lineage, &st);
+	first_rec = le64_to_cpu(st.next_rec);
 	if (!err && p.text)
 		err = store_plan(&op, lineage, v, &p, &st);
 	if (!err && p.text)
-		err = set_lines_flag(&op, lineage, v);
+		err = set_lines_flag(&op, lineage, v, first_rec);
 	st.converted = cpu_to_le64(v);
 	if (!err)
 		err = put_state(&op, lineage, &st);
@@ -998,5 +1001,118 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 		err = drop_parts(op, lineage, version);
 	free_order(&old);
 	free_order(&cur);
+	return err;
+}
+
+struct intro {
+	u64 first_rec;
+	u64 version;
+};
+
+static int load_intro(struct tlfs_fs *fs, u64 lineage, struct intro **out, u32 *n)
+{
+	struct tlfs_key after = { lineage, TLFS_VERSION_KEY - 1, ~0ULL }, key;
+	struct tlfs_version_item item;
+	u32 cap = 0;
+	u16 size;
+	int err;
+
+	*out = NULL;
+	*n = 0;
+	for (;;) {
+		err = tlfs_main_next(fs, &after, &key, &item, sizeof(item), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != lineage || key.type != TLFS_VERSION_KEY)))
+			return 0;
+		if (!err && size != sizeof(item))
+			err = -EUCLEAN;
+		if (err)
+			return err;
+		after = key;
+		if (!(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
+			continue;
+		if (*n == cap) {
+			struct intro *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
+
+			if (!more)
+				return -ENOMEM;
+			if (*n)
+				memcpy(more, *out, *n * sizeof(*more));
+			kvfree(*out);
+			*out = more;
+			cap = cap ? cap * 2 : 64;
+		}
+		(*out)[(*n)++] = (struct intro){ le64_to_cpu(item.first_rec), key.offset };
+	}
+}
+
+static u64 intro_of(const struct intro *t, u32 n, u64 rec)
+{
+	u32 lo = 0, hi = n;
+
+	while (lo < hi) {
+		u32 mid = (lo + hi) / 2;
+
+		if (t[mid].first_rec <= rec)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo ? t[lo - 1].version : 0;
+}
+
+long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
+{
+	struct inode *inode = file_inode(file);
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage);
+	struct tlfs_version_item item;
+	struct tlfs_lines_arg arg;
+	struct tlfs_line_info info;
+	struct intro *intro = NULL;
+	struct order o = { 0 };
+	u32 i, nintro = 0, used = 0, len, id;
+	char *line = NULL;
+	int err;
+
+	if (!(file->f_mode & FMODE_READ))
+		return -EBADF;
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	if (!arg.version || arg.version > READ_ONCE(TLFS_I(inode)->versions))
+		return -ENOENT;
+	err = tlfs_lookup_version(fs, lineage, arg.version, &item);
+	if (!err && !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
+		err = -ENODATA;
+	if (!err)
+		err = load_order(fs, NULL, lineage, arg.version, &o);
+	if (!err)
+		err = load_intro(fs, lineage, &intro, &nintro);
+	line = err ? NULL : kvmalloc(LINE_ROOM, GFP_KERNEL);
+	if (!err && !line)
+		err = -ENOMEM;
+	arg.filled = 0;
+	for (i = arg.start; !err && i < o.n && arg.filled < arg.count; i++) {
+		err = read_line(fs, NULL, lineage, o.rec[i], line, &len, &id);
+		if (err)
+			break;
+		if (used + len > arg.text_len) {
+			err = arg.filled ? 0 : -ENOBUFS;
+			break;
+		}
+		info = (struct tlfs_line_info){ o.rec[i], intro_of(intro, nintro, o.rec[i]), id, used, len };
+		if (copy_to_user(u64_to_user_ptr(arg.text + used), line, len) ||
+		    copy_to_user(u64_to_user_ptr(arg.info + (u64)arg.filled * sizeof(info)), &info, sizeof(info)))
+			err = -EFAULT;
+		used += len;
+		arg.filled++;
+	}
+	arg.total = o.n;
+	arg.flags = o.flags;
+	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
+		err = -EFAULT;
+	kvfree(line);
+	kvfree(intro);
+	free_order(&o);
 	return err;
 }

@@ -745,6 +745,16 @@ static int bench(int argc, char **argv)
 	return failed;
 }
 
+static int run_as(char **argv)
+{
+	unsigned int id = (unsigned int)strtoul(argv[2], NULL, 0);
+
+	if (setgid(id) || setuid(id))
+		return fail("setuid %s", argv[2]);
+	execvp(argv[3], argv + 3);
+	return fail("exec %s", argv[3]);
+}
+
 static int where(const char *path)
 {
 	struct fiemap *fm = calloc(1, sizeof(*fm) + 64 * sizeof(struct fiemap_extent));
@@ -797,6 +807,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 4 && !strcmp(argv[1], "as"))
+		return run_as(argv);
 	if (argc >= 3 && !strcmp(argv[1], "where"))
 		return where(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "bench"))
@@ -839,6 +851,7 @@ int main(int argc, char **argv)
 			"       tlfs-test tmpfile DIR [LINKNAME]\n"
 			"       tlfs-test flags FILE [VALUE]\n"
 			"       tlfs-test bench DIR PROCS MIB\n"
-			"       tlfs-test where FILE\n");
+			"       tlfs-test where FILE\n"
+			"       tlfs-test as UID COMMAND...\n");
 	return 2;
 }

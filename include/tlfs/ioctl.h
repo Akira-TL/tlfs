@@ -74,8 +74,33 @@ struct tlfs_read_removed_arg {
 	__u64 buf;
 };
 
+struct tlfs_line_info {
+	__u64 rec;
+	__u64 version;
+	__u32 line_id;
+	__u32 offset;
+	__u32 len;
+	__u32 reserved;
+};
+
+struct tlfs_lines_arg {
+	__u64 version;
+	__u32 start;
+	__u32 count;
+	__u64 info;
+	__u64 text;
+	__u32 text_len;
+	__u32 filled;
+	__u32 total;
+	__u32 flags;
+};
+
+#define TLFS_LINES_INFO_CRLF	1
+#define TLFS_LINES_INFO_NOEOL	2
+
 #define TLFS_IOC_VERSIONS	_IOWR('T', 0xe0, struct tlfs_versions_arg)
 #define TLFS_IOC_READ_VERSION	_IOW('T', 0xe1, struct tlfs_read_version_arg)
+#define TLFS_IOC_LINES		_IOWR('T', 0xe4, struct tlfs_lines_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

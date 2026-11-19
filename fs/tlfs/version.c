@@ -669,6 +669,8 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return list_versions(inode, (struct tlfs_versions_arg __user *)arg);
 	case TLFS_IOC_READ_VERSION:
 		return read_version(file, (struct tlfs_read_version_arg __user *)arg);
+	case TLFS_IOC_LINES:
+		return tlfs_lines_ioctl(file, (struct tlfs_lines_arg __user *)arg);
 	default:
 		return -ENOTTY;
 	}

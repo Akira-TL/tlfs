@@ -1,0 +1,41 @@
+. /lib.sh
+DISK=/dev/vdb
+fresh
+mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+cd "$MNT" || fail "cd failed"
+settle() { sleep 1; sync; }
+
+seq 1 10 | sed 's/^/line /' >f && cp f /tmp/v1 || fail "first save failed"
+sed -i 's/^line 3$/LINE 3/' f && cp f /tmp/v2 || fail "second save failed"
+awk '{ print } NR == 5 { print "inserted" }' f >/tmp/t && cat /tmp/t >f && cp f /tmp/v3 || fail "third save failed"
+sed -i '/^line 8$/d' f && cp f /tmp/v4 || fail "fourth save failed"
+sed -i 's/^line 1$/LINE 1/; s/^line 10$/LINE 10/' f && cp f /tmp/v5 || fail "fifth save failed"
+settle
+expect_eq "$(tlfs log f | grep -c ' lines$')" "5" "versions recorded by lines"
+
+for pair in "1 2" "1 5" "2 4" "3 5" "4 5"; do
+	set -- $pair
+	diff -u /tmp/v$1 /tmp/v$2 | tail -n +3 >/tmp/want
+	tlfs diff -v $1 -v $2 f | tail -n +3 >/tmp/got || fail "tlfs diff $1 $2 failed"
+	cmp /tmp/want /tmp/got || { cat /tmp/want /tmp/got; fail "diff between versions $1 and $2"; }
+done
+diff -u /tmp/v4 /tmp/v5 | tail -n +3 >/tmp/want
+tlfs diff f | tail -n +3 | cmp - /tmp/want || fail "default diff of the last two versions"
+
+tlfs blame f >/tmp/blame || fail "tlfs blame failed"
+who() { awk -v n="$1" '$NF != "" { split($0, p, "|"); split(p[1], w, " ") } NR == n { print w[1], w[8] }' /tmp/blame; }
+expect_eq "$(who 1)" "v5 sed" "origin of line 1"
+expect_eq "$(who 2)" "v1 sed" "origin of line 2"
+expect_eq "$(who 3)" "v2 sed" "origin of line 3"
+expect_eq "$(who 6)" "v3 sh" "origin of the inserted line"
+expect_eq "$(who 9)" "v1 sed" "origin of line 9 after a deletion"
+expect_eq "$(who 10)" "v5 sed" "origin of the last line"
+expect_eq "$(sed 's/^[^|]*| //' /tmp/blame | tr '\n' ' ')" "$(tr '\n' ' ' </tmp/v5)" "content in blame"
+tlfs blame -v 3 f | sed 's/^[^|]*| //' | cmp - /tmp/v3 || fail "blame of version 3"
+
+chmod 600 f && chmod 755 . || fail "chmod failed"
+tlfs-test as 1000 tlfs diff f >/tmp/denied 2>&1 && fail "an unprivileged user read the diff"
+tlfs-test as 1000 tlfs blame f >/tmp/denied 2>&1 && fail "an unprivileged user read the blame"
+chmod 644 f && tlfs-test as 1000 tlfs blame f >/dev/null || fail "a user with read permission was refused"
+cd / && umount "$MNT" || fail "umount failed"
+fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }

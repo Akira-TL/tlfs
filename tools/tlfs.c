@@ -16,6 +16,8 @@
 #include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
+#include "tlfs-lines.h"
+
 #define BATCH 64
 #define CHUNK (1 << 20)
 
@@ -24,7 +26,9 @@ static int usage(void)
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
 			"       tlfs versions [on|off] <file or directory>\n"
 			"       tlfs ls [-c change | -t seconds] <directory>\n"
-			"       tlfs cat -r change <directory>\n");
+			"       tlfs cat -r change <directory>\n"
+			"       tlfs diff [-v from [-v to]] <file>\n"
+			"       tlfs blame [-v version] <file>\n");
 	return 2;
 }
 
@@ -365,6 +369,17 @@ int main(int argc, char **argv)
 		return cmd_cat(argv[2], NULL);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-v"))
 		return cmd_cat(argv[4], argv[3]);
+	if (argc >= 3 && !strcmp(argv[1], "diff")) {
+		const char *from = argc >= 5 && !strcmp(argv[2], "-v") ? argv[3] : NULL;
+		const char *to = argc == 7 && !strcmp(argv[4], "-v") ? argv[5] : NULL;
+
+		if (argc == 3 || (argc == 5 && from) || (argc == 7 && from && to))
+			return cmd_diff(argv[argc - 1], from, to);
+	}
+	if (argc == 3 && !strcmp(argv[1], "blame"))
+		return cmd_blame(argv[2], NULL);
+	if (argc == 5 && !strcmp(argv[1], "blame") && !strcmp(argv[2], "-v"))
+		return cmd_blame(argv[4], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "ls"))
 		return cmd_ls(argv[2], 'c', ~0ULL);
 	if (argc == 5 && !strcmp(argv[1], "ls") && (!strcmp(argv[2], "-c") || !strcmp(argv[2], "-t")))

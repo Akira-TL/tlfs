@@ -236,7 +236,8 @@ struct tlfs_version_item {
 	char comm[16];
 	__le64 seq;
 	__le64 flags;
-	__le64 reserved[2];
+	__le64 first_rec;
+	__le64 reserved[1];
 };
 
 #define TLFS_VERSION_LINES	1
