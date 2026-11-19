@@ -75,7 +75,7 @@ make olddefconfig && make -j8 bzImage modules
 
 | 用例 | 内容 | 参数（环境变量） |
 | --- | --- | --- |
-| `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`；多个随机种子 | `TLFS_REPLAY_SEEDS`（默认 `1 2 3 4`）、`TLFS_REPLAY_OPS`（默认 2000） |
+| `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`；每个落盘点从头重放，用时随步数平方增长 | `TLFS_REPLAY_SEEDS`（默认 `1`，一个种子 400 步约 5 分钟；多个种子按种子分到不同测试机）、`TLFS_REPLAY_OPS`（默认 400） |
 | `tlfs/002` | 在 `generic/455` 的基础上换成多个非零种子、更多步数：四个文件并发 fsx，每次 `fsync` 打标记，重放到每个标记核对内容 | `TLFS_FSX_SEEDS`（默认 `11 22 33 44`，四个）、`TLFS_FSX_OPS`（默认 1000） |
 
 运行脚本把以 `TLFS_REPLAY_`、`TLFS_FSX_` 开头的环境变量带进测试机。
