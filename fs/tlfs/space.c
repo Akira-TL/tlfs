@@ -376,6 +376,17 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
 }
 
+s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)
+{
+	s64 avail = tlfs_avail_blocks(fs);
+
+	if (avail < need && READ_ONCE(fs->pinned_count)) {
+		tlfs_commit(fs);
+		avail = tlfs_avail_blocks(fs);
+	}
+	return avail;
+}
+
 u64 tlfs_space_disk_free(struct tlfs_fs *fs)
 {
 	return fs->free_blocks + fs->pinned_count + fs->reserved_count;

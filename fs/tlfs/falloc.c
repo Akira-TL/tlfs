@@ -49,7 +49,7 @@ static int fill_hole(struct tlfs_op *op, struct inode *inode, u64 first, u64 end
 	return 0;
 }
 
-static int allocate(struct inode *inode, u64 first, u64 end)
+static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_ext x;
@@ -60,8 +60,12 @@ static int allocate(struct inode *inode, u64 first, u64 end)
 	if (err)
 		return err;
 	err = count_holes(&op, inode, first, end, &holes);
-	if (!err && (s64)holes > tlfs_avail_blocks(fs))
-		err = -ENOSPC;
+	if (!err && (s64)holes > tlfs_avail_blocks(fs)) {
+		tlfs_op_end(&op, 0);
+		if (retry && tlfs_avail_after_commit(fs, holes) >= (s64)holes)
+			return allocate(inode, first, end, false);
+		return -ENOSPC;
+	}
 	while (!err && cur < end) {
 		err = tlfs_find_extent(fs, &op, inode->i_ino, cur, &x);
 		if (err && err != -ENOENT)
@@ -105,7 +109,7 @@ static int prealloc(struct inode *inode, loff_t offset, loff_t len, bool keep)
 	if (!keep && end > i_size_read(inode))
 		err = tlfs_zero_eof(inode, i_size_read(inode), end);
 	if (!err)
-		err = allocate(inode, offset >> TLFS_BLOCK_SHIFT, DIV_ROUND_UP(end, TLFS_BLOCK_SIZE));
+		err = allocate(inode, offset >> TLFS_BLOCK_SHIFT, DIV_ROUND_UP(end, TLFS_BLOCK_SIZE), true);
 	if (!err && !keep && end > i_size_read(inode))
 		err = write_size(inode, end, false);
 	return err;

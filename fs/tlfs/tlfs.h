@@ -147,6 +147,7 @@ void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
+s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 
 int tlfs_op_begin(struct tlfs_fs *fs, struct tlfs_op *op);
 int tlfs_op_end(struct tlfs_op *op, int err);

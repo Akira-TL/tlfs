@@ -129,7 +129,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	int err;
 
 	if (flags & IOMAP_WRITE) {
-		s64 avail = tlfs_avail_blocks(TLFS_FS(inode->i_sb));
+		s64 avail = tlfs_avail_after_commit(TLFS_FS(inode->i_sb), 1);
 
 		if (avail <= 0)
 			return -ENOSPC;
