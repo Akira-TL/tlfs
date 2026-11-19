@@ -272,7 +272,7 @@ static int insert(struct inode *inode, loff_t offset, loff_t len)
 
 	if ((offset | len) & (TLFS_BLOCK_SIZE - 1) || offset >= i_size_read(inode))
 		return -EINVAL;
-	if (i_size_read(inode) + len > inode->i_sb->s_maxbytes)
+	if (len > inode->i_sb->s_maxbytes - i_size_read(inode))
 		return -EFBIG;
 	err = flush_from(inode, offset);
 	if (!err)
