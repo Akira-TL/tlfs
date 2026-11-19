@@ -59,6 +59,9 @@ struct tlfs_fs {
 	u64 next_ino;
 	u64 inode_count;
 	u64 history_blocks;
+	u64 line_bytes;
+	struct xarray lines_pending;
+	struct work_struct lines_work;
 	u64 next_seq;
 	u64 history_limit;
 	struct work_struct history_work;
@@ -79,6 +82,7 @@ struct tlfs_fs {
 	struct xarray name_changed;
 	struct xarray vers_changed;
 	bool names_lost;
+	bool stopping;
 
 	spinlock_t moved_lock;
 	struct list_head moved;
@@ -222,6 +226,14 @@ u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
 void tlfs_history_work(struct work_struct *work);
 int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
+u64 tlfs_history_used(struct tlfs_fs *fs);
+int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item);
+int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
+long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, const struct tlfs_read_version_arg *arg);
+void tlfs_lines_queue(struct inode *inode);
+void tlfs_lines_work(struct work_struct *work);
+int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
+void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);
 u64 tlfs_new_oid(struct tlfs_fs *fs);
 void tlfs_heir_of(struct tlfs_heir *h, struct inode *inode);
 int tlfs_op_take_lineage(struct tlfs_op *op, const struct tlfs_heir *from, struct inode *to);

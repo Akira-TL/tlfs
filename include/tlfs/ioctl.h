@@ -16,7 +16,11 @@ struct tlfs_version_info {
 	__u32 gid;
 	__u32 pid;
 	char comm[TLFS_COMM_LEN];
+	__u32 flags;
+	__u32 reserved;
 };
+
+#define TLFS_VERSION_INFO_LINES 1
 
 struct tlfs_versions_arg {
 	__u64 start;

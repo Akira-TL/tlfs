@@ -51,6 +51,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->next_ino = le64_to_cpu(best.next_ino);
 	fs->inode_count = le64_to_cpu(best.inode_count);
 	fs->history_blocks = le64_to_cpu(best.history_blocks);
+	fs->line_bytes = le64_to_cpu(best.line_bytes);
 	fs->next_seq = le64_to_cpu(best.next_seq);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
@@ -92,8 +93,8 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_type = TLFS_SUPER_MAGIC;
 	buf->f_bsize = TLFS_BLOCK_SIZE;
 	buf->f_blocks = fs->total_blocks;
-	buf->f_bfree = fs->free_blocks + READ_ONCE(fs->history_blocks);
-	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0) + READ_ONCE(fs->history_blocks);
+	buf->f_bfree = fs->free_blocks + tlfs_history_used(fs);
+	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0) + tlfs_history_used(fs);
 	buf->f_ffree = buf->f_bavail;
 	buf->f_files = fs->inode_count + buf->f_ffree;
 	buf->f_namelen = TLFS_NAME_LEN;
@@ -114,11 +115,24 @@ static void free_fs(struct tlfs_fs *fs)
 	kfree(fs);
 }
 
+static void tlfs_kill_sb(struct super_block *sb)
+{
+	struct tlfs_fs *fs = TLFS_FS(sb);
+
+	if (fs) {
+		WRITE_ONCE(fs->stopping, true);
+		cancel_work_sync(&fs->lines_work);
+	}
+	kill_block_super(sb);
+}
+
 static void tlfs_put_super(struct super_block *sb)
 {
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
 	cancel_work_sync(&fs->history_work);
+	cancel_work_sync(&fs->lines_work);
+	xa_destroy(&fs->lines_pending);
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
@@ -272,6 +286,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
+	INIT_WORK(&fs->lines_work, tlfs_lines_work);
+	xa_init(&fs->lines_pending);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);
@@ -390,7 +406,7 @@ static struct file_system_type tlfs_fs_type = {
 	.owner = THIS_MODULE,
 	.name = "tlfs",
 	.init_fs_context = tlfs_init_fs_context,
-	.kill_sb = kill_block_super,
+	.kill_sb = tlfs_kill_sb,
 	.parameters = tlfs_param_spec,
 	.fs_flags = FS_REQUIRES_DEV,
 };

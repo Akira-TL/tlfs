@@ -152,8 +152,10 @@ int tlfs_version_seal(struct inode *inode)
 		err = tlfs_op_write_inode(&op, inode, false);
 	}
 	err = tlfs_op_end(&op, err);
-	if (!err)
+	if (!err) {
 		tlfs_history_check(fs);
+		tlfs_lines_queue(inode);
+	}
 	return err;
 }
 
@@ -181,7 +183,7 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 {
 	struct tlfs_key key = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, le64_to_cpu(item->seq) };
 	u64 blocks = 0;
-	int err = tlfs_op_delete_object(op, le64_to_cpu(item->history), &blocks);
+	int err = item->history ? tlfs_op_delete_object(op, le64_to_cpu(item->history), &blocks) : 0;
 
 	op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
 	if (!err)
@@ -207,6 +209,8 @@ int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage)
 			err = tlfs_op_drop_version(op, lineage, key.offset, &item);
 		else if (!err || err == -EOVERFLOW)
 			err = tlfs_op_delete(op, &key);
+		if (!err && key.type != TLFS_VERSION_KEY)
+			tlfs_op_count_line_item(op, &key, size, -1);
 		if (err)
 			return err;
 	}
@@ -322,10 +326,15 @@ int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode)
 	return tlfs_op_write_inode(op, inode, false);
 }
 
+u64 tlfs_history_used(struct tlfs_fs *fs)
+{
+	return READ_ONCE(fs->history_blocks) + READ_ONCE(fs->line_bytes) / TLFS_BLOCK_SIZE;
+}
+
 static bool want_trim(struct tlfs_fs *fs)
 {
-	return READ_ONCE(fs->history_blocks) > fs->history_limit ||
-	       (READ_ONCE(fs->history_blocks) && tlfs_avail_blocks(fs) < (s64)(fs->total_blocks / 20));
+	return tlfs_history_used(fs) > fs->history_limit ||
+	       (tlfs_history_used(fs) && tlfs_avail_blocks(fs) < (s64)(fs->total_blocks / 20));
 }
 
 void tlfs_history_check(struct tlfs_fs *fs)
@@ -361,6 +370,8 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 		return 0;
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version };
 	err = tlfs_op_lookup(op, &k, &item, sizeof(item), &size);
+	if (!err && !(retired && version >= le64_to_cpu(it.versions)))
+		err = tlfs_op_trim_lines(op, lineage, version);
 	if (!err)
 		err = tlfs_op_drop_version(op, lineage, version, &item);
 	if (!err && retired && version >= le64_to_cpu(it.versions))
@@ -380,9 +391,9 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 	*more = false;
 	if (err)
 		return err;
-	while (done < 64 && (fs->history_blocks > target || *freed < want || want_trim(fs))) {
+	while (done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
 		struct tlfs_history_item hi;
-		u64 before = fs->history_blocks;
+		u64 before = tlfs_history_used(fs);
 		bool dropped;
 		u16 size;
 
@@ -400,7 +411,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 			break;
 		if (!dropped)
 			continue;
-		*freed += before - min(before, fs->history_blocks);
+		*freed += before - min(before, tlfs_history_used(fs));
 		*more = true;
 		done++;
 	}
@@ -428,7 +439,7 @@ void tlfs_history_work(struct work_struct *work)
 	sb_end_write(fs->sb);
 }
 
-static int lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item)
+int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item)
 {
 	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, version };
 	u16 size;
@@ -450,6 +461,8 @@ static void fill_info(struct tlfs_version_info *info, u64 version, const struct 
 	info->gid = le32_to_cpu(item->gid);
 	info->pid = le32_to_cpu(item->pid);
 	memcpy(info->comm, item->comm, sizeof(info->comm));
+	if (le64_to_cpu(item->flags) & TLFS_VERSION_LINES)
+		info->flags = TLFS_VERSION_INFO_LINES;
 }
 
 static long list_versions(struct inode *inode, struct tlfs_versions_arg __user *uarg)
@@ -514,7 +527,7 @@ static int load_view(struct version_view *v, struct inode *inode)
 		return -ENOMEM;
 	for (j = v->version; j <= v->latest; j++) {
 		struct tlfs_version_item item;
-		int err = lookup_version(v->fs, v->lineage, j, &item);
+		int err = tlfs_lookup_version(v->fs, v->lineage, j, &item);
 
 		if (err)
 			return err;
@@ -573,36 +586,27 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 	return err ? err : read_disk_block(inode->i_sb->s_bdev, x.bytenr + block - x.first, page);
 }
 
-long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg)
+static long read_extents(struct inode *inode, u64 version, u64 offset, u64 end, void __user *ubuf, void *kbuf)
 {
-	struct tlfs_inode *ti = TLFS_I(inode);
-	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(ti->lineage) };
-	struct tlfs_version_item item;
+	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage) };
 	struct page *page = NULL;
-	u64 size, pos, end;
 	long done = 0;
+	u64 pos;
 	int err;
 
-	if (!arg->version || arg->version > READ_ONCE(ti->versions))
-		return -ENOENT;
-	err = lookup_version(v.fs, v.lineage, arg->version, &item);
-	if (err)
-		return err;
-	size = le64_to_cpu(item.size);
-	if (arg->offset >= size)
-		return 0;
-	end = arg->offset + min3(arg->len, size - arg->offset, (u64)READ_LIMIT);
-	v.version = arg->version;
+	v.version = version;
 	err = load_view(&v, inode);
 	if (!err) {
 		page = alloc_page(GFP_KERNEL);
 		err = page ? 0 : -ENOMEM;
 	}
-	for (pos = arg->offset; !err && pos < end;) {
+	for (pos = offset; !err && pos < end;) {
 		u64 in = pos & (TLFS_BLOCK_SIZE - 1), n = min_t(u64, TLFS_BLOCK_SIZE - in, end - pos);
 
 		err = fetch_block(&v, inode, pos >> TLFS_BLOCK_SHIFT, page);
-		if (!err && copy_to_user(u64_to_user_ptr(arg->buf + (pos - arg->offset)), page_address(page) + in, n))
+		if (!err && kbuf)
+			memcpy(kbuf + (pos - offset), page_address(page) + in, n);
+		else if (!err && copy_to_user(ubuf + (pos - offset), page_address(page) + in, n))
 			err = -EFAULT;
 		if (!err) {
 			pos += n;
@@ -613,6 +617,34 @@ long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version
 		__free_page(page);
 	kvfree(v.history);
 	return done ? done : err;
+}
+
+int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size)
+{
+	long got = size ? read_extents(inode, version, 0, size, NULL, buf) : 0;
+
+	return got < 0 ? got : got == size ? 0 : -EIO;
+}
+
+long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_version_item item;
+	u64 lineage = READ_ONCE(ti->lineage), size;
+	int err;
+
+	if (!arg->version || arg->version > READ_ONCE(ti->versions))
+		return -ENOENT;
+	err = tlfs_lookup_version(TLFS_FS(inode->i_sb), lineage, arg->version, &item);
+	if (err)
+		return err;
+	size = le64_to_cpu(item.size);
+	if (arg->offset >= size)
+		return 0;
+	if (le64_to_cpu(item.flags) & TLFS_VERSION_LINES)
+		return tlfs_read_lines(TLFS_FS(inode->i_sb), lineage, arg->version, size, arg);
+	return read_extents(inode, arg->version, arg->offset, arg->offset + min3(arg->len, size - arg->offset,
+		(u64)READ_LIMIT), u64_to_user_ptr(arg->buf), NULL);
 }
 
 static long read_version(struct file *file, struct tlfs_read_version_arg __user *uarg)

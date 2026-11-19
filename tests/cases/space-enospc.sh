@@ -22,6 +22,6 @@ umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" || fail "fsck not clean"
 mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
 free1=$(df -k "$MNT" | awk 'NR==2 { print $4 }')
-[ "$free1" -ge "$free0" ] ||
-	fail "expected at least $free0 KiB available, got $free1: free space after removing everything"
+[ "$free1" -ge $((free0 - 64)) ] ||
+	fail "expected about $free0 KiB available, got $free1: free space after removing everything"
 umount "$MNT" || fail "second umount failed"

@@ -49,6 +49,9 @@
 #define TLFS_GRAVE_KEY		10
 #define TLFS_LINEAGE_KEY	11
 #define TLFS_DIRLOG_KEY		12
+#define TLFS_LINE_KEY		13
+#define TLFS_LINEVER_KEY	14
+#define TLFS_LINESTATE_KEY	15
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -84,7 +87,8 @@ struct tlfs_super {
 	__le64 history_blocks;
 	__le64 next_seq;
 	__le64 history_percent;
-	__le64 reserved[28];
+	__le64 line_bytes;
+	__le64 reserved[27];
 };
 
 struct tlfs_rc_page {
@@ -231,8 +235,11 @@ struct tlfs_version_item {
 	__le32 reserved0;
 	char comm[16];
 	__le64 seq;
-	__le64 reserved[3];
+	__le64 flags;
+	__le64 reserved[2];
 };
+
+#define TLFS_VERSION_LINES	1
 
 struct tlfs_history_item {
 	__le64 lineage;
@@ -275,6 +282,43 @@ struct tlfs_dir_change {
 	__le64 ino2;
 	__le64 lineage;
 	__le64 version;
+};
+
+#define TLFS_LINE_CONT		1
+#define TLFS_LINE_MAX		512
+#define TLFS_LINE_PARTS		8
+#define TLFS_LINES_FILE_MAX	(256 * 1024)
+
+struct tlfs_line_rec {
+	__le32 line_id;
+	__le16 len;
+	__u8 flags;
+	__u8 reserved;
+};
+
+#define TLFS_LINEVER_DELTA	1
+#define TLFS_LINEVER_CHECKPOINT	2
+#define TLFS_LINES_CRLF		1
+#define TLFS_LINES_NOEOL	2
+
+struct tlfs_linever {
+	__u8 kind;
+	__u8 flags;
+	__le16 count;
+	__le32 lines;
+};
+
+struct tlfs_line_hunk {
+	__le32 pos;
+	__le32 del;
+	__le32 ins;
+};
+
+struct tlfs_line_state {
+	__le64 next_rec;
+	__le64 next_line;
+	__le64 converted;
+	__le64 since_checkpoint;
 };
 
 struct tlfs_log_version {

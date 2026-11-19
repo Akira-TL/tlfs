@@ -247,6 +247,8 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 		if (err)
 			break;
 		history = le64_to_cpu(rec->item.history);
+		if (!history)
+			continue;
 		add_record(w, TLFS_LOG_DROP_EXTENTS, history, 0);
 		err = w->err ?: log_extents(fs, w, history);
 	}

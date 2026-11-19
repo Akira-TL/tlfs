@@ -7,7 +7,7 @@ echo one >"$MNT/f" || fail "first save failed"
 echo two >>"$MNT/f" || fail "second save failed"
 echo three >"$MNT/f" || fail "third save failed"
 expect_eq "$(tlfs log "$MNT/f" | wc -l)" "3" "number of versions"
-tlfs log "$MNT/f" | awk '{ print $2, $4, $8, $NF }' >/tmp/log
+tlfs log "$MNT/f" | awk '{ print $2, $4, $8, $13 }' >/tmp/log
 printf '1 4 0 sh\n2 8 0 sh\n3 6 0 sh\n' >/tmp/want
 cmp /tmp/log /tmp/want || { cat /tmp/log; fail "version list"; }
 expect_eq "$(tlfs cat -v 1 "$MNT/f")" "one" "content of version 1"

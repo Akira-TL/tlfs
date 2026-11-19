@@ -44,8 +44,9 @@ static void print_version(const struct tlfs_version_info *v)
 	struct tm tm;
 
 	strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
-	printf("version %llu  size %llu  %s.%09u  uid %u  gid %u  pid %u  %.*s\n", (unsigned long long)v->version,
-	       (unsigned long long)v->size, when, v->time_nsec, v->uid, v->gid, v->pid, TLFS_COMM_LEN, v->comm);
+	printf("version %llu  size %llu  %s.%09u  uid %u  gid %u  pid %u  %.*s%s\n", (unsigned long long)v->version,
+	       (unsigned long long)v->size, when, v->time_nsec, v->uid, v->gid, v->pid, TLFS_COMM_LEN, v->comm,
+	       (v->flags & TLFS_VERSION_INFO_LINES) ? "  lines" : "");
 }
 
 static const char *const op_names[] = { "?", "add", "remove", "rename", "replace", "exchange", "move-out", "move-in" };

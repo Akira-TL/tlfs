@@ -209,6 +209,7 @@ struct ns {
 	struct ns_grave *graves;
 	size_t ngraves, cap_graves;
 	u64 history_sum;
+	u64 line_sum;
 	size_t nhash, cap_hash, nindex, cap_index;
 };
 
@@ -374,8 +375,10 @@ static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *dat
 		report_ino(ns->c, key->objectid, "version numbers are not consecutive");
 	l->seen_versions = key->offset;
 	l->last_history = le64_to_cpu(v->history);
-	ns->histories = grow(ns->histories, &ns->cap_histories, ns->nhistories, sizeof(u64));
-	ns->histories[ns->nhistories++] = l->last_history;
+	if (l->last_history) {
+		ns->histories = grow(ns->histories, &ns->cap_histories, ns->nhistories, sizeof(u64));
+		ns->histories[ns->nhistories++] = l->last_history;
+	}
 	ns->vrefs = grow(ns->vrefs, &ns->cap_vrefs, ns->nvrefs, sizeof(struct vref));
 	ns->vrefs[ns->nvrefs++] = (struct vref){ le64_to_cpu(v->seq), key->objectid, key->offset };
 }
@@ -410,6 +413,24 @@ static void add_dirlog(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	if (key->offset <= n->last_change || key->offset > n->changes)
 		report_ino(ns->c, key->objectid, "directory change numbers out of order or past the counter");
 	n->last_change = key->offset;
+}
+
+static void add_line_item(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_line_rec *r = (const struct tlfs_line_rec *)data;
+	bool bad = false;
+
+	lineage_of(ns, key->objectid);
+	ns->line_sum += size;
+	if (key->type == TLFS_LINE_KEY)
+		bad = size < sizeof(*r) || size != sizeof(*r) + le16_to_cpu(r->len) ||
+		      le16_to_cpu(r->len) > TLFS_LINE_MAX || (r->flags & ~TLFS_LINE_CONT);
+	else if (key->type == TLFS_LINEVER_KEY)
+		bad = size < sizeof(struct tlfs_linever);
+	else
+		bad = size != sizeof(struct tlfs_line_state) || key->offset;
+	if (bad)
+		report_ino(ns->c, key->objectid, "line record item is malformed");
 }
 
 static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -480,6 +501,11 @@ static void check_index(struct ns *ns, bool main_branch)
 	}
 	if (ns->nvrefs && ns->vrefs[ns->nvrefs - 1].seq >= le64_to_cpu(sb->next_seq))
 		report(ns->c, TLFS_SB_FIRST, "version sequence number not below the superblock counter");
+	if (main_branch && ns->line_sum != le64_to_cpu(sb->line_bytes)) {
+		snprintf(what, sizeof(what), "superblock counts %llu line byte(s), found %llu",
+			 (unsigned long long)le64_to_cpu(sb->line_bytes), (unsigned long long)ns->line_sum);
+		report(ns->c, TLFS_SB_FIRST, what);
+	}
 	if (main_branch && ns->history_sum != le64_to_cpu(sb->history_blocks)) {
 		snprintf(what, sizeof(what), "superblock counts %llu history block(s), found %llu",
 			 (unsigned long long)le64_to_cpu(sb->history_blocks), (unsigned long long)ns->history_sum);
@@ -532,6 +558,10 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 		}
 		if (key.type == TLFS_LINEAGE_KEY) {
 			add_head(ns, &key, data, size);
+			continue;
+		}
+		if (key.type == TLFS_LINE_KEY || key.type == TLFS_LINEVER_KEY || key.type == TLFS_LINESTATE_KEY) {
+			add_line_item(ns, &key, data, size);
 			continue;
 		}
 		if (key.type == TLFS_INODE_KEY) {
