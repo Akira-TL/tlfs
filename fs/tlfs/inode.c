@@ -106,6 +106,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	inode_set_mtime_to_ts(inode, ts_from_disk(&it->mtime));
 	inode_set_ctime_to_ts(inode, ts_from_disk(&it->ctime));
 	ti->btime = ts_from_disk(&it->btime);
+	ti->disk_size = inode->i_size;
 	ti->parent = le64_to_cpu(it->parent);
 	ti->dir_seq = le64_to_cpu(it->dir_seq);
 }
@@ -115,7 +116,11 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	struct tlfs_inode *ti = TLFS_I(inode);
 
 	memset(item, 0, sizeof(*item));
-	item->size = cpu_to_le64(inode->i_size);
+	if (S_ISREG(inode->i_mode))
+		ti->disk_size = max_t(u64, ti->disk_size, i_size_read(inode));
+	else
+		ti->disk_size = i_size_read(inode);
+	item->size = cpu_to_le64(ti->disk_size);
 	item->blocks = cpu_to_le64(inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9));
 	item->generation = cpu_to_le64(inode->i_generation);
 	item->parent = cpu_to_le64(ti->parent);
@@ -239,6 +244,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->btime = simple_inode_init_ts(inode);
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
+	ti->disk_size = 0;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	set_ops(inode);
 	err = insert_inode_locked(inode);

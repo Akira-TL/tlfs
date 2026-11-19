@@ -76,6 +76,7 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
+	u64 disk_size;
 	struct timespec64 btime;
 	u64 parent;
 	u64 dir_seq;

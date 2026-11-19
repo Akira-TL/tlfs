@@ -304,6 +304,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 		return err;
 	op.changed = true;
 	err = set_range(&op, inode, keep, U64_MAX, 0);
+	TLFS_I(inode)->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!err)
 		err = tlfs_op_write_inode(&op, inode, false);

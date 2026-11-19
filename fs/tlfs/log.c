@@ -208,7 +208,7 @@ static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
 	return err;
 }
 
-int tlfs_log_inode(struct inode *inode)
+static int log_locked(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { 0 };
@@ -245,6 +245,16 @@ int tlfs_log_inode(struct inode *inode)
 	mutex_unlock(&fs->log_lock);
 	tlfs_tx_end(fs);
 	free_writer(&w);
+	return err;
+}
+
+int tlfs_log_inode(struct inode *inode)
+{
+	int err;
+
+	inode_lock_shared(inode);
+	err = log_locked(inode);
+	inode_unlock_shared(inode);
 	return err;
 }
 
