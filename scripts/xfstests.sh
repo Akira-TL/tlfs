@@ -46,7 +46,7 @@ run() {
   truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
   local start; start=$(date +%s)
-  timeout "${TLFS_TIMEOUT:-14400}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-4G}" \
+  timeout "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-4G}" \
     -nographic -no-reboot -kernel "$kernel" \
     -append "console=ttyS0 root=/dev/vda rw init=/opt/tlfs/init.sh panic=-1 loglevel=4" \
     -drive file="$image",if=virtio,format=raw,cache=unsafe,snapshot=on \
@@ -62,7 +62,85 @@ run() {
   grep -aq "^tlfsxfs: done" "$run/console.log"
 }
 
+expand_tests() {
+  local want="" t
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    -g) want="$want $2"; shift 2 ;;
+    *) echo "$1"; shift ;;
+    esac
+  done
+  [ -n "$want" ] || return 0
+  for g in $want; do
+    awk -v g="$g" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == g) { print "generic/" $1; break } }' \
+      "$work/root/opt/xfstests/tests/generic/group.list"
+    awk -v g="$g" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == g) { print "tlfs/" $1; break } }' \
+      "$root/tests/xfstests/tlfs/group.list"
+  done
+}
+
+plan_shards() {
+  local n=$1
+  shift
+  expand_tests "$@" | sort -u | awk -v n="$n" -v times="$work/times" '
+    BEGIN { while ((getline line < times) > 0) { split(line, f, " "); t[f[1]] = f[2] } }
+    { name[NR] = $1; cost[NR] = ($1 in t) ? t[$1] : 10 }
+    END {
+      for (i = 1; i <= NR; i++) order[i] = i
+      for (i = 2; i <= NR; i++) for (j = i; j > 1 && cost[order[j]] > cost[order[j - 1]]; j--) {
+        k = order[j]; order[j] = order[j - 1]; order[j - 1] = k }
+      for (i = 1; i <= NR; i++) {
+        best = 0
+        for (s = 1; s < n; s++) if (load[s] < load[best]) best = s
+        load[best] += cost[order[i]]; part[best] = part[best] " " name[order[i]]
+      }
+      for (s = 0; s < n; s++) print part[s]
+    }'
+}
+
+record_times() {
+  local new; new=$(mktemp)
+  grep -ah "^tlfsxfs: \(generic\|tlfs\)/[0-9]* " "$work"/shard*.log |
+    awk '$3 ~ /^[0-9]+s$/ { sub(/s$/, "", $3); print $2, $3 } $3 == "[not" { print $2, 1 }' >"$new"
+  cat "$new" "$work/times" 2>/dev/null | awk '!seen[$1]++' | sort >"$new.all"
+  mv "$new.all" "$work/times"
+  rm -f "$new"
+}
+
+wait_for_room() {
+  local half=$(($(nproc) / 2))
+  while [ "$(jobs -rp | wc -l)" -ge "${TLFS_PARALLEL:-4}" ] ||
+    [ "$(cut -d. -f1 /proc/loadavg)" -ge "$half" ]; do
+    sleep 5
+  done
+}
+
+sharded() {
+  local n=$1 s=0 i t
+  shift
+  local -a parts
+  mapfile -t parts < <(plan_shards "$n" "$@")
+  i=$(echo ${parts[@]} | wc -w)
+  local start; start=$(date +%s)
+  rm -f "$work"/shard*.log
+  for ((s = 0; s < n; s++)); do
+    [ -n "${parts[s]:-}" ] || continue
+    wait_for_room
+    TLFS_RUN="$work/shard$s" TLFS_MEM="${TLFS_MEM:-2G}" run ${parts[s]} >"$work/shard$s.log" 2>&1 &
+  done
+  wait
+  record_times
+  echo "tlfsxfs: $i test(s) in $n shard(s), $(($(date +%s) - start)) s"
+  cat "$work"/shard*.log | grep -a "^tlfsxfs: generic\|^tlfsxfs: tlfs" | grep -av "not run" |
+    grep -a "failed\|mismatch\|_check" || true
+  grep -ah "^tlfsxfs: Failures:" "$work"/shard*.log | sed 's/^tlfsxfs: Failures://' | tr ' ' '\n' | grep . | sort |
+    tr '\n' ' ' | sed 's/^/tlfsxfs: Failures: /'
+  echo
+  echo "tlfsxfs: not run $(grep -ach '\[not run\]' "$work"/shard*.log | paste -sd+ | bc)," \
+    "shards without a summary: $(grep -L '^tlfsxfs: done' "$work"/shard*.log | wc -l)"
+}
+
 case "${1:-}" in
 setup) setup ;;
-*) run "$@" ;;
+*) if [ "${TLFS_SHARDS:-1}" -gt 1 ]; then sharded "$TLFS_SHARDS" "$@"; else run "$@"; fi ;;
 esac
