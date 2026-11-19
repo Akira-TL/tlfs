@@ -145,8 +145,8 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		u16 pos = 0;
 
 		err = tlfs_main_next(TLFS_FS(dir->i_sb), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
-		if (err == -ENOENT || (!err && (key.objectid != dir->i_ino || key.type != TLFS_DIRINDEX_KEY ||
-						 key.offset >= last))) {
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != dir->i_ino ||
+								      key.type != TLFS_DIRINDEX_KEY || key.offset >= last))) {
 			err = 0;
 			break;
 		}

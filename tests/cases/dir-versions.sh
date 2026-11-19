@@ -33,6 +33,10 @@ cd / && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
 tlfs log "$MNT/d" >/tmp/log2 || fail "tlfs log after remount failed"
 expect_eq "$(wc -l </tmp/log2)" "$(($(wc -l </tmp/log) + 1))" "changes kept across remount"
 expect_eq "$(tlfs cat -r "$n" "$MNT/d")" "f2" "deleted file after remount"
+long=$(printf "%0200d" 0)
+mkdir "$MNT/long" && touch "$MNT/long/$long" && rm "$MNT/long/$long" || fail "long names failed"
+touch "$MNT/long/a" && expect_eq "$(ls "$MNT/long")" "a" "readdir with a long-name change record after the entries"
+rm -r "$MNT/long" || fail "removing a directory with long-name change records failed"
 rmdir "$MNT/other/s" && rm -r "$MNT/d" || fail "removing everything failed"
 umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }
