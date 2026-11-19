@@ -134,42 +134,67 @@ const struct iomap_ops tlfs_iomap_ops = {
 	.iomap_begin = tlfs_iomap_begin,
 };
 
-static void finish_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
+#define TLFS_ENDIO_BATCH 64
+
+static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
+{
+	tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+		       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
+}
+
+static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 {
 	struct inode *inode = ioend->io_inode;
 	u64 bytenr = ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	u64 first = ioend->io_offset >> TLFS_BLOCK_SHIFT;
 	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
-	int err = ioend->io_error;
-	struct tlfs_op op;
+	int err;
 
-	if (!err)
-		err = tlfs_op_begin(fs, &op);
-	if (err) {
-		tlfs_unreserve(fs, bytenr, count);
-	} else {
-		tlfs_claim(fs, bytenr, count);
-		op.changed = true;
-		err = tlfs_set_range(&op, inode, first, first + count, bytenr, 0);
-		if (!err)
-			err = tlfs_op_write_inode(&op, inode, false);
-		tlfs_op_end(&op, err);
+	tlfs_claim(op->fs, bytenr, count);
+	op->changed = true;
+	err = tlfs_set_range(op, inode, first, first + count, bytenr, 0);
+	return err ? err : tlfs_op_write_inode(op, inode, false);
+}
+
+static void finish_batch(struct tlfs_fs *fs, struct list_head *batch)
+{
+	struct iomap_ioend *ioend, *next;
+	struct tlfs_op op;
+	int start_err = tlfs_op_begin(fs, &op), err = start_err;
+
+	list_for_each_entry(ioend, batch, io_list) {
+		if (!ioend->io_error && !err) {
+			err = apply_ioend(&op, ioend);
+			ioend->io_error = err;
+		} else {
+			release_ioend(fs, ioend);
+		}
+		if (err && !ioend->io_error)
+			ioend->io_error = err;
 	}
-	iomap_finish_ioends(ioend, err);
+	if (!start_err)
+		err = tlfs_op_end(&op, err);
+	list_for_each_entry_safe(ioend, next, batch, io_list) {
+		list_del_init(&ioend->io_list);
+		iomap_finish_ioends(ioend, ioend->io_error ?: err);
+	}
 }
 
 static void tlfs_endio_work(struct work_struct *work)
 {
 	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, endio_work);
-	struct iomap_ioend *ioend, *next;
 	LIST_HEAD(list);
 
 	spin_lock_irq(&fs->endio_lock);
 	list_splice_init(&fs->endio_list, &list);
 	spin_unlock_irq(&fs->endio_lock);
-	list_for_each_entry_safe(ioend, next, &list, io_list) {
-		list_del_init(&ioend->io_list);
-		finish_ioend(fs, ioend);
+	while (!list_empty(&list)) {
+		LIST_HEAD(batch);
+		unsigned int n = 0;
+
+		while (!list_empty(&list) && n++ < TLFS_ENDIO_BATCH)
+			list_move_tail(list.next, &batch);
+		finish_batch(fs, &batch);
 	}
 }
 

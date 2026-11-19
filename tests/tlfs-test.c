@@ -694,6 +694,56 @@ static int flags_cmd(int argc, char **argv)
 	return 0;
 }
 
+static double now_seconds(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int bench_one(const char *dir, int p, long mb)
+{
+	static char buf[1 << 16];
+	char path[512];
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/bench%d", dir, p);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return fail("open %s", path);
+	memset(buf, p, sizeof(buf));
+	for (long i = 0; i < mb * 16; i++)
+		if (write(fd, buf, sizeof(buf)) != sizeof(buf))
+			return fail("write %s", path);
+	if (fsync(fd))
+		return fail("fsync %s", path);
+	close(fd);
+	return 0;
+}
+
+static int bench(int argc, char **argv)
+{
+	int procs = argc == 5 ? atoi(argv[3]) : 0, failed = 0;
+	long mb = argc == 5 ? atol(argv[4]) : 0;
+	double start = now_seconds();
+
+	if (procs <= 0 || mb <= 0)
+		return 2;
+	for (int p = 0; p < procs; p++)
+		if (fork() == 0)
+			_exit(bench_one(argv[2], p, mb));
+	for (int p = 0; p < procs; p++) {
+		int status;
+
+		wait(&status);
+		failed |= !WIFEXITED(status) || WEXITSTATUS(status);
+	}
+	printf("bench: %d process(es) x %ld MiB in %.2f s, %.1f MiB/s\n", procs, mb, now_seconds() - start,
+	       procs * mb / (now_seconds() - start));
+	return failed;
+}
+
 static int sync_files(int argc, char **argv)
 {
 	bool data_only = !strcmp(argv[1], "fdatasync");
@@ -726,6 +776,8 @@ static int fs_control(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && !strcmp(argv[1], "bench"))
+		return bench(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "flags"))
 		return flags_cmd(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "tmpfile"))
@@ -762,6 +814,7 @@ int main(int argc, char **argv)
 			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n"
 			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n"
 			"       tlfs-test tmpfile DIR [LINKNAME]\n"
-			"       tlfs-test flags FILE [VALUE]\n");
+			"       tlfs-test flags FILE [VALUE]\n"
+			"       tlfs-test bench DIR PROCS MIB\n");
 	return 2;
 }
