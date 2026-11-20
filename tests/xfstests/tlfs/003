@@ -48,6 +48,18 @@ for r in 1 2 3 4 5; do
 done
 /sbin/tlfs revert -t $middle $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "directory revert failed"
 [ "$(head -1 $SCRATCH_MNT/f0)" = "g$((groups / 2))" ] || _fail "directory revert gave $(head -1 $SCRATCH_MNT/f0)"
+/sbin/tlfs snapshot create mid $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "snapshot failed"
+echo stale > $tmp.new
+/sbin/tlfs edit $SCRATCH_MNT/f0 1 1 1 $tmp.new > $tmp.out 2>&1 || _fail "stale edit failed"
+grep -q ' conflict ' $tmp.out || _fail "the stale edit left no conflict"
+for k in $(seq 1 8); do
+	dd if=/dev/urandom of=$SCRATCH_MNT/h bs=64k count=4 conv=notrunc 2>/dev/null || _fail "rewrite $k of h failed"
+done
+cp $SCRATCH_MNT/h $tmp.h
+/sbin/tlfs gc -a $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "collecting with protections failed"
+/sbin/tlfs snapshot delete mid $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "deleting the snapshot failed"
+/sbin/tlfs gc -a $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "collecting after the snapshot failed"
+[ "$(/sbin/tlfs log $SCRATCH_MNT/h | wc -l)" = 1 ] || _fail "old versions of h survived collection"
 _log_writes_unmount
 _log_writes_remove
 prev=$(_log_writes_mark_to_entry_number mkfs)
