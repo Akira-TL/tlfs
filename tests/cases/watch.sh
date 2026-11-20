@@ -13,7 +13,8 @@ id=$(awk '/ conflict / { print $3 }' /tmp/out)
 [ -n "$id" ] || fail "no conflict"
 tlfs resolve "$id" theirs c || fail "resolve failed"
 wait
-expect_eq "$(awk '/^event/ { print $2, $4, $6 }' /tmp/w0 | tr '\n' ' ')" "new $id /c resolved $id /c " \
+got=$(awk '/^event/ { print $2, $4, $6 }' /tmp/w0 | tr '\n' ' ')
+expect_eq "$got" "new $id $ROOTPATH/c resolved $id $ROOTPATH/c " \
 	"events of a conflict"
 grep -q "ours uid 0 pid [0-9]* tlfs agent agent-9" /tmp/w0 || { cat /tmp/w0; fail "our identity in the event"; }
 grep -q "theirs uid 0 pid [0-9]* tlfs" /tmp/w0 || fail "their identity in the event"

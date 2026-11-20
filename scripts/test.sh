@@ -43,6 +43,7 @@ else
   cp "$root"/tests/cases/*.sh cases/
 fi
 cp "$root/tests/init.sh" init && chmod +x init
+[ -z "${TLFS_IN_WORKTREE:-}" ] || touch worktree-mode
 find . | cpio -o -H newc --quiet | gzip -1 >"$work/initramfs.cpio.gz"
 cd "$work"
 truncate -s "${TLFS_DISK_A:-1G}" disk-a.img && truncate -s 64M disk-b.img

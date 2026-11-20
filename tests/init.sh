@@ -18,6 +18,7 @@ for t in /cases/*.sh; do
     sed 's/^/  | /' /tmp/out
   fi
   cd / && umount "/mnt" 2>/dev/null
+  umount /real 2>/dev/null
   if dmesg | tail -n +$((base + 1)) | grep -E "$splat" >/tmp/splat; then
     echo "tlfstest: FAIL splat in $name"
     sed 's/^/  ! /' /tmp/splat
