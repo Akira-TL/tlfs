@@ -11,39 +11,16 @@
 #include <tlfs/ioctl.h>
 
 #include "tlfs.h"
+#include "lines.h"
 
 #define READ_LIMIT (1U << 20)
 #define PART_ROOM (TLFS_MAX_ITEM & ~7UL)
 #define MAX_PARTS 256
 #define MAX_LINES 30000
 #define DIFF_LIMIT 256
-#define LINE_ROOM (TLFS_LINE_MAX * TLFS_LINE_PARTS)
 
-struct text {
-	char *buf;
-	u64 len;
-	u32 n;
-	u32 *start;
-	u32 *size;
-	u64 *hash;
-	u8 flags;
-};
 
-struct order {
-	u32 n;
-	u32 cap;
-	u64 *rec;
-	u32 *line_id;
-	u64 *hash;
-	u8 flags;
-};
 
-struct hunk {
-	u32 old_pos;
-	u32 del;
-	u32 new_pos;
-	u32 ins;
-};
 
 static int lnext(struct tlfs_fs *fs, struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key,
 		 void *out, u16 room, u16 *size)
@@ -137,7 +114,7 @@ static bool valid_utf8(const u8 *s, u64 n)
 	return true;
 }
 
-static void free_text(struct text *t)
+static void free_text(struct tlfs_text *t)
 {
 	kvfree(t->buf);
 	kvfree(t->start);
@@ -145,7 +122,7 @@ static void free_text(struct text *t)
 	kvfree(t->hash);
 }
 
-static int split(struct text *t)
+static int split(struct tlfs_text *t)
 {
 	u32 i, n = 0, crlf = 0, ended = 0;
 	u64 pos, from;
@@ -192,7 +169,7 @@ static int split(struct text *t)
 	return 0;
 }
 
-static void free_order(struct order *o)
+void tlfs_free_order(struct tlfs_order *o)
 {
 	kvfree(o->rec);
 	kvfree(o->line_id);
@@ -200,7 +177,7 @@ static void free_order(struct order *o)
 	memset(o, 0, sizeof(*o));
 }
 
-static int grow_order(struct order *o, u32 want)
+static int grow_order(struct tlfs_order *o, u32 want)
 {
 	u64 *rec;
 
@@ -219,7 +196,7 @@ static int grow_order(struct order *o, u32 want)
 	return 0;
 }
 
-static int apply_part(struct order *o, const u8 *data, u16 size)
+static int apply_part(struct tlfs_order *o, const u8 *data, u16 size)
 {
 	const struct tlfs_linever *h = (const struct tlfs_linever *)data;
 	const u8 *p = data + sizeof(*h), *end = data + size;
@@ -286,7 +263,7 @@ static int read_parts(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 v
 
 static int order_part(void *ctx, const u8 *data, u16 size)
 {
-	struct order *o = ctx;
+	struct tlfs_order *o = ctx;
 
 	o->flags = ((const struct tlfs_linever *)data)->flags;
 	return apply_part(o, data, size);
@@ -305,7 +282,7 @@ static int version_kind(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64
 	return err == 1 ? 0 : err ? err : -EUCLEAN;
 }
 
-static int load_order(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 version, struct order *o)
+int tlfs_load_order(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o)
 {
 	u8 *buf = kmalloc(PART_ROOM, GFP_KERNEL);
 	u64 from = version;
@@ -329,11 +306,11 @@ static int load_order(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 v
 		err = read_parts(fs, op, lineage, from, buf, order_part, o);
 	kfree(buf);
 	if (err)
-		free_order(o);
+		tlfs_free_order(o);
 	return err;
 }
 
-static int read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
+int tlfs_read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		     u32 *line_id)
 {
 	u8 buf[sizeof(struct tlfs_line_rec) + TLFS_LINE_MAX];
@@ -360,7 +337,7 @@ static int read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 re
 	return -EUCLEAN;
 }
 
-static int fill_lines(struct tlfs_fs *fs, u64 lineage, struct order *o)
+int tlfs_fill_lines(struct tlfs_fs *fs, u64 lineage, struct tlfs_order *o)
 {
 	char *line = kvmalloc(LINE_ROOM, GFP_KERNEL);
 	u32 i, len;
@@ -371,7 +348,7 @@ static int fill_lines(struct tlfs_fs *fs, u64 lineage, struct order *o)
 	if (!line || !o->line_id || !o->hash)
 		err = -ENOMEM;
 	for (i = 0; !err && i < o->n; i++) {
-		err = read_line(fs, NULL, lineage, o->rec[i], line, &len, &o->line_id[i]);
+		err = tlfs_read_line(fs, NULL, lineage, o->rec[i], line, &len, &o->line_id[i]);
 		if (!err)
 			o->hash[i] = xxh64(line, len, 0);
 	}
@@ -382,20 +359,20 @@ static int fill_lines(struct tlfs_fs *fs, u64 lineage, struct order *o)
 long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, const struct tlfs_read_version_arg *arg)
 {
 	u64 end = arg->offset + min3(arg->len, size - arg->offset, (u64)READ_LIMIT), pos = 0;
-	struct order o;
+	struct tlfs_order o;
 	char *buf;
 	u32 i, len, id;
-	int err = load_order(fs, NULL, lineage, version, &o);
+	int err = tlfs_load_order(fs, NULL, lineage, version, &o);
 
 	if (err)
 		return err;
 	buf = kvmalloc(size + LINE_ROOM + 2, GFP_KERNEL);
 	if (!buf) {
-		free_order(&o);
+		tlfs_free_order(&o);
 		return -ENOMEM;
 	}
 	for (i = 0; !err && i < o.n; i++) {
-		err = read_line(fs, NULL, lineage, o.rec[i], buf + pos, &len, &id);
+		err = tlfs_read_line(fs, NULL, lineage, o.rec[i], buf + pos, &len, &id);
 		pos += len;
 		if (!err && (i + 1 < o.n || !(o.flags & TLFS_LINES_NOEOL))) {
 			if (o.flags & TLFS_LINES_CRLF)
@@ -410,16 +387,16 @@ long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, con
 	if (!err && copy_to_user(u64_to_user_ptr(arg->buf), buf + arg->offset, end - arg->offset))
 		err = -EFAULT;
 	kvfree(buf);
-	free_order(&o);
+	tlfs_free_order(&o);
 	return err ? err : (long)(end - arg->offset);
 }
 
-static int add_hunk(struct hunk **list, u32 *n, u32 *cap, struct hunk h)
+int tlfs_add_hunk(struct tlfs_hunk **list, u32 *n, u32 *cap, struct tlfs_hunk h)
 {
 	if (!h.del && !h.ins)
 		return 0;
 	if (*n == *cap) {
-		struct hunk *more = kvmalloc_array(*cap ? *cap * 2 : 16, sizeof(*more), GFP_KERNEL);
+		struct tlfs_hunk *more = kvmalloc_array(*cap ? *cap * 2 : 16, sizeof(*more), GFP_KERNEL);
 
 		if (!more)
 			return -ENOMEM;
@@ -439,12 +416,12 @@ struct step {
 	bool ins;
 };
 
-static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct hunk **list, u32 *count, u32 *cap)
+static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct tlfs_hunk **list, u32 *count, u32 *cap)
 {
 	int max = min(n + m, DIFF_LIMIT), width = 2 * max + 3, off = max + 1, d, k, x = 0, y, found = -1;
 	int *v = kvcalloc((size_t)(max + 1) * width, sizeof(int), GFP_KERNEL);
 	struct step *steps = kmalloc_array(DIFF_LIMIT, sizeof(*steps), GFP_KERNEL);
-	struct hunk cur = { 0 };
+	struct tlfs_hunk cur = { 0 };
 	int err = 0, i;
 
 	if (!v || !steps) {
@@ -475,7 +452,7 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct hunk
 	if (found < 0) {
 		kvfree(v);
 		kfree(steps);
-		return add_hunk(list, count, cap, (struct hunk){ base, n, base, m });
+		return tlfs_add_hunk(list, count, cap, (struct tlfs_hunk){ base, n, base, m });
 	}
 	x = n;
 	y = m;
@@ -495,8 +472,8 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct hunk
 		struct step *s = &steps[i];
 
 		if ((cur.del || cur.ins) && (s->x != cur.old_pos - base + cur.del || s->y != cur.new_pos - base + cur.ins)) {
-			err = add_hunk(list, count, cap, cur);
-			cur = (struct hunk){ 0 };
+			err = tlfs_add_hunk(list, count, cap, cur);
+			cur = (struct tlfs_hunk){ 0 };
 		}
 		if (!cur.del && !cur.ins) {
 			cur.old_pos = base + s->x;
@@ -508,10 +485,10 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct hunk
 			cur.del++;
 	}
 	kfree(steps);
-	return err ? err : add_hunk(list, count, cap, cur);
+	return err ? err : tlfs_add_hunk(list, count, cap, cur);
 }
 
-static int diff(const struct order *o, const struct text *t, struct hunk **list, u32 *count)
+static int diff(const struct tlfs_order *o, const struct tlfs_text *t, struct tlfs_hunk **list, u32 *count)
 {
 	u32 p = 0, s = 0, cap = 0;
 
@@ -692,23 +669,15 @@ static int drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 	}
 }
 
-struct plan {
-	struct text t;
-	struct order o;
-	struct hunk *hunks;
-	u32 nhunks;
-	bool text;
-	bool prev;
-};
 
-static void free_plan(struct plan *p)
+static void free_plan(struct tlfs_plan *p)
 {
 	free_text(&p->t);
-	free_order(&p->o);
+	tlfs_free_order(&p->o);
 	kvfree(p->hunks);
 }
 
-static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct plan *p)
+static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct tlfs_plan *p)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_version_item prev;
@@ -733,16 +702,16 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct p
 	if (v < 2 || tlfs_lookup_version(fs, lineage, v - 1, &prev) ||
 	    !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES))
 		return 0;
-	err = load_order(fs, NULL, lineage, v - 1, &p->o);
+	err = tlfs_load_order(fs, NULL, lineage, v - 1, &p->o);
 	if (!err)
-		err = fill_lines(fs, lineage, &p->o);
+		err = tlfs_fill_lines(fs, lineage, &p->o);
 	if (!err)
 		err = diff(&p->o, &p->t, &p->hunks, &p->nhunks);
 	p->prev = !err;
 	return err;
 }
 
-static int store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct plan *p, struct tlfs_line_state *st)
+static int store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan *p, struct tlfs_line_state *st)
 {
 	struct writer w = { op, lineage, v, TLFS_LINEVER_CHECKPOINT, p->t.flags, p->t.n };
 	u64 *ids = kvmalloc_array(p->t.n + 1, sizeof(u64), GFP_KERNEL);
@@ -754,8 +723,8 @@ static int store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct plan *p, st
 	if (!w.buf)
 		err = -ENOMEM;
 	for (h = 0; !err && h <= (p->prev ? p->nhunks : 0); h++) {
-		struct hunk cur = h < p->nhunks && p->prev ? p->hunks[h] :
-				  (struct hunk){ p->prev ? p->o.n : 0, 0, p->prev ? p->t.n : 0, p->prev ? 0 : p->t.n };
+		struct tlfs_hunk cur = h < p->nhunks && p->prev ? p->hunks[h] :
+				  (struct tlfs_hunk){ p->prev ? p->o.n : 0, 0, p->prev ? p->t.n : 0, p->prev ? 0 : p->t.n };
 
 		while (p->prev && oi < cur.old_pos)
 			ids[ni++] = p->o.rec[oi++];
@@ -804,7 +773,7 @@ static int convert_one(struct inode *inode, u64 v)
 	struct tlfs_version_item item, prev;
 	struct tlfs_line_state st;
 	struct tlfs_op op;
-	struct plan p;
+	struct tlfs_plan p;
 	u64 first_rec;
 	int err = tlfs_lookup_version(fs, lineage, v, &item);
 
@@ -957,7 +926,7 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 {
 	struct tlfs_fs *fs = op->fs;
 	struct tlfs_version_item item, next;
-	struct order old = { 0 }, cur = { 0 };
+	struct tlfs_order old = { 0 }, cur = { 0 };
 	bool keep_next;
 	u32 i, j = 0;
 	int err;
@@ -966,7 +935,7 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 			     &(u16){ 0 });
 	if (err || !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		return err == -ENOENT ? 0 : err;
-	err = load_order(fs, op, lineage, version, &old);
+	err = tlfs_load_order(fs, op, lineage, version, &old);
 	if (err)
 		return err;
 	keep_next = !tlfs_op_lookup(op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, version + 1 }, &next,
@@ -974,7 +943,7 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 	if (keep_next) {
 		struct writer w = { op, lineage, version + 1, TLFS_LINEVER_CHECKPOINT };
 
-		err = load_order(fs, op, lineage, version + 1, &cur);
+		err = tlfs_load_order(fs, op, lineage, version + 1, &cur);
 		w.flags = cur.flags;
 		w.lines = cur.n;
 		w.buf = kmalloc(PART_ROOM, GFP_KERNEL);
@@ -1002,8 +971,8 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 	}
 	if (!err)
 		err = drop_parts(op, lineage, version);
-	free_order(&old);
-	free_order(&cur);
+	tlfs_free_order(&old);
+	tlfs_free_order(&cur);
 	return err;
 }
 
@@ -1073,7 +1042,7 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 	struct tlfs_lines_arg arg;
 	struct tlfs_line_info info;
 	struct intro *intro = NULL;
-	struct order o = { 0 };
+	struct tlfs_order o = { 0 };
 	u32 i, nintro = 0, used = 0, len, id;
 	char *line = NULL;
 	int err;
@@ -1088,7 +1057,7 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 	if (!err && !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		err = -ENODATA;
 	if (!err)
-		err = load_order(fs, NULL, lineage, arg.version, &o);
+		err = tlfs_load_order(fs, NULL, lineage, arg.version, &o);
 	if (!err)
 		err = load_intro(fs, lineage, &intro, &nintro);
 	line = err ? NULL : kvmalloc(LINE_ROOM, GFP_KERNEL);
@@ -1096,7 +1065,7 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 		err = -ENOMEM;
 	arg.filled = 0;
 	for (i = arg.start; !err && i < o.n && arg.filled < arg.count; i++) {
-		err = read_line(fs, NULL, lineage, o.rec[i], line, &len, &id);
+		err = tlfs_read_line(fs, NULL, lineage, o.rec[i], line, &len, &id);
 		if (err)
 			break;
 		if (used + len > arg.text_len) {
@@ -1116,28 +1085,15 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 		err = -EFAULT;
 	kvfree(line);
 	kvfree(intro);
-	free_order(&o);
+	tlfs_free_order(&o);
 	return err;
 }
 
 #define EDIT_RANGES 4096
 #define EDIT_TEXT (1U << 20)
-#define EDIT_RUNS (TLFS_LINES_FILE_MAX / TLFS_BLOCK_SIZE + 1)
 
-struct edit_file {
-	struct file *file;
-	struct inode *inode;
-	struct tlfs_edit_file req;
-	struct tlfs_edit_range *ranges;
-	char *text;
-	struct plan p;
-	u64 run_start[EDIT_RUNS];
-	u64 run_count[EDIT_RUNS];
-	u32 nruns;
-	u64 version;
-};
 
-static int edit_fetch(struct edit_file *f)
+static int edit_fetch(struct tlfs_edit_job *f)
 {
 	u64 total = 0, at = 0;
 	u32 i;
@@ -1173,9 +1129,9 @@ static int put_eol(char *buf, u64 *pos, bool crlf)
 	return 0;
 }
 
-static int edit_build(struct tlfs_fs *fs, u64 lineage, u64 base_size, struct edit_file *f)
+static int edit_build(struct tlfs_fs *fs, u64 lineage, u64 base_size, struct tlfs_edit_job *f)
 {
-	struct order *o = &f->p.o;
+	struct tlfs_order *o = &f->p.o;
 	bool crlf = o->flags & TLFS_LINES_CRLF;
 	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0;
 	u32 i, oi = 0, len, id, cap_hunks = 0, total = 0;
@@ -1205,7 +1161,7 @@ static int edit_build(struct tlfs_fs *fs, u64 lineage, u64 base_size, struct edi
 			break;
 		}
 		for (; !err && oi < until; oi++) {
-			err = read_line(fs, NULL, lineage, o->rec[oi], f->p.t.buf + pos, &len, &id);
+			err = tlfs_read_line(fs, NULL, lineage, o->rec[oi], f->p.t.buf + pos, &len, &id);
 			pos += len;
 			put_eol(f->p.t.buf, &pos, crlf);
 		}
@@ -1229,8 +1185,8 @@ static int edit_build(struct tlfs_fs *fs, u64 lineage, u64 base_size, struct edi
 		if (!err && s != end)
 			err = -EINVAL;
 		if (!err && (r->count || r->lines))
-			err = add_hunk(&f->p.hunks, &f->p.nhunks, &cap_hunks,
-				       (struct hunk){ r->start, r->count, r->start + shift, r->lines });
+			err = tlfs_add_hunk(&f->p.hunks, &f->p.nhunks, &cap_hunks,
+				       (struct tlfs_hunk){ r->start, r->count, r->start + shift, r->lines });
 		shift += (s64)r->lines - r->count;
 		oi = r->start + r->count;
 	}
@@ -1276,7 +1232,7 @@ static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u6
 	return err;
 }
 
-static void edit_unreserve(struct tlfs_fs *fs, struct edit_file *f)
+static void edit_unreserve(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 {
 	while (f->nruns) {
 		f->nruns--;
@@ -1284,7 +1240,7 @@ static void edit_unreserve(struct tlfs_fs *fs, struct edit_file *f)
 	}
 }
 
-static int edit_write(struct tlfs_fs *fs, struct edit_file *f)
+static int edit_write(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 {
 	u64 need = DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), done = 0;
 	int err = 0;
@@ -1310,7 +1266,7 @@ static int edit_write(struct tlfs_fs *fs, struct edit_file *f)
 	return err;
 }
 
-static int edit_apply(struct tlfs_op *op, struct edit_file *f, u64 group)
+static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 {
 	struct inode *inode = f->inode;
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -1350,7 +1306,7 @@ static int edit_apply(struct tlfs_op *op, struct edit_file *f, u64 group)
 	return err;
 }
 
-static int put_group(struct tlfs_op *op, u64 group, struct edit_file *files, u32 n, const char *agent, u32 alen)
+static int put_group(struct tlfs_op *op, u64 group, struct tlfs_edit_job *files, u32 n, const char *agent, u32 alen)
 {
 	size_t size = sizeof(struct tlfs_group) + n * sizeof(struct tlfs_group_file) + alen;
 	struct tlfs_key key = { TLFS_GROUP_OBJECTID, TLFS_GROUP_KEY, group };
@@ -1386,7 +1342,7 @@ static int put_group(struct tlfs_op *op, u64 group, struct edit_file *files, u32
 	return err;
 }
 
-static int edit_prepare(struct tlfs_fs *fs, struct edit_file *f)
+static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 {
 	struct inode *inode = f->inode;
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -1407,9 +1363,9 @@ static int edit_prepare(struct tlfs_fs *fs, struct edit_file *f)
 		return err;
 	if (!(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		return le64_to_cpu(item.size) > TLFS_LINES_FILE_MAX ? -EFBIG : -EILSEQ;
-	err = load_order(fs, NULL, ti->lineage, f->req.base, &f->p.o);
+	err = tlfs_load_order(fs, NULL, ti->lineage, f->req.base, &f->p.o);
 	if (!err)
-		err = fill_lines(fs, ti->lineage, &f->p.o);
+		err = tlfs_fill_lines(fs, ti->lineage, &f->p.o);
 	if (!err)
 		err = edit_fetch(f);
 	return err ? err : edit_build(fs, ti->lineage, le64_to_cpu(item.size), f);
@@ -1417,21 +1373,21 @@ static int edit_prepare(struct tlfs_fs *fs, struct edit_file *f)
 
 static int by_ino(const void *a, const void *b)
 {
-	u64 x = ((const struct edit_file *)a)->inode->i_ino, y = ((const struct edit_file *)b)->inode->i_ino;
+	u64 x = ((const struct tlfs_edit_job *)a)->inode->i_ino, y = ((const struct tlfs_edit_job *)b)->inode->i_ino;
 
 	return x < y ? -1 : x > y;
 }
 
 static void swap_files(void *a, void *b, int size)
 {
-	struct edit_file t;
+	struct tlfs_edit_job t;
 
 	memcpy(&t, a, sizeof(t));
 	memcpy(a, b, sizeof(t));
 	memcpy(b, &t, sizeof(t));
 }
 
-static int edit_run(struct tlfs_fs *fs, struct edit_file *files, u32 n, const char *agent, u32 alen, u64 *group)
+static int edit_run(struct tlfs_fs *fs, struct tlfs_edit_job *files, u32 n, const char *agent, u32 alen, u64 *group)
 {
 	struct tlfs_op op;
 	u32 i, locked = 0, mapped = 0;
@@ -1477,7 +1433,7 @@ long tlfs_edit_ioctl(struct file *file, struct tlfs_edit_arg __user *uarg)
 	struct super_block *sb = file_inode(file)->i_sb;
 	struct tlfs_fs *fs = TLFS_FS(sb);
 	struct tlfs_edit_arg arg;
-	struct edit_file *files;
+	struct tlfs_edit_job *files;
 	char agent[TLFS_GROUP_AGENT];
 	u32 i;
 	int err = 0;
