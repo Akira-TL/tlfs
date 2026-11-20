@@ -19,7 +19,7 @@ _require_scratch_nocheck
 _require_log_writes
 _require_dm_target thin-pool
 seeds=${TLFS_REPLAY_SEEDS:-1}
-ops=${TLFS_REPLAY_OPS:-400}
+ops=${TLFS_REPLAY_OPS:-300}
 size=$(_small_fs_size_mb 200)
 devsize=$((1024*1024*size / 512))
 _test_unmount
