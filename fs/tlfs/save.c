@@ -180,32 +180,38 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 	return tlfs_op_write_inode(op, inode, false);
 }
 
+static int extent_blocks(struct tlfs_op *op, u64 ino, u64 *blocks)
+{
+	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
+	struct tlfs_extent ext;
+	u16 size;
+	int err;
+
+	*blocks = 0;
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != ino || key.type != TLFS_EXTENT_KEY)))
+			return 0;
+		if (err)
+			return err;
+		after = key;
+		if (ext.bytenr)
+			*blocks += le64_to_cpu(ext.blocks);
+	}
+}
+
 int tlfs_retire(struct inode *inode)
 {
-	struct tlfs_key after = { inode->i_ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent ext;
 	struct tlfs_op op;
 	u64 blocks = 0;
-	u16 size;
 	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
 
 	if (err)
 		return err;
 	if (!tlfs_op_retiring(&op, inode->i_ino))
 		return tlfs_op_end(&op, 0);
-	for (;;) {
-		err = tlfs_op_next(&op, &after, &key, &ext, sizeof(ext), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != inode->i_ino || key.type != TLFS_EXTENT_KEY))) {
-			err = 0;
-			break;
-		}
-		if (err)
-			break;
-		after = key;
-		if (ext.bytenr)
-			blocks += le64_to_cpu(ext.blocks);
-	}
+	err = extent_blocks(&op, inode->i_ino, &blocks);
 	if (!err)
 		err = tlfs_op_drop_orphan(&op, inode->i_ino);
 	if (!err)
@@ -213,6 +219,46 @@ int tlfs_retire(struct inode *inode)
 	err = tlfs_op_end(&op, err);
 	if (!err)
 		tlfs_history_check(op.fs);
+	return err;
+}
+
+static int drop_graves_of(struct tlfs_op *op, struct inode *dir, u64 ino)
+{
+	struct tlfs_key after = { dir->i_ino, TLFS_GRAVE_KEY - 1, ~0ULL }, key;
+	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
+	u16 size;
+	int err;
+
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, buf, sizeof(buf), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != dir->i_ino || key.type != TLFS_GRAVE_KEY)))
+			return 0;
+		if (err)
+			return err;
+		after = key;
+		if (size >= sizeof(struct tlfs_grave) && le64_to_cpu(((struct tlfs_grave *)buf)->ino) == ino) {
+			err = tlfs_op_delete(op, &key);
+			if (err)
+				return err;
+		}
+	}
+}
+
+int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
+{
+	u64 blocks = 0;
+	int err;
+
+	if (!TLFS_I(inode)->retired)
+		return 0;
+	err = drop_graves_of(op, dir, inode->i_ino);
+	if (!err && !tlfs_op_retiring(op, inode->i_ino)) {
+		err = extent_blocks(op, inode->i_ino, &blocks);
+		op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+	}
+	if (!err)
+		TLFS_I(inode)->retired = false;
 	return err;
 }
 

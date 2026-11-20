@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -528,13 +529,26 @@ int cmd_revert(const char *flag, const char *target, const char *path)
 	} else {
 		return 2;
 	}
-	fd = open(path, arg.kind == TLFS_REVERT_FILE ? O_RDWR : O_RDONLY);
+	fd = open(path, O_RDONLY);
+	if (fd >= 0 && arg.kind == TLFS_REVERT_FILE) {
+		struct stat st;
+
+		if (!fstat(fd, &st) && S_ISDIR(st.st_mode)) {
+			arg.kind = TLFS_REVERT_DIR;
+		} else {
+			close(fd);
+			fd = open(path, O_RDWR);
+		}
+	}
 	if (fd < 0 || ioctl(fd, TLFS_IOC_REVERT, &arg)) {
 		fprintf(stderr, "tlfs: revert: %s\n", strerror(errno));
 		return 1;
 	}
 	if (arg.kind == TLFS_REVERT_FILE)
 		printf("version %llu\n", (unsigned long long)arg.version);
+	else if (arg.kind == TLFS_REVERT_DIR)
+		printf("restored %u removed %u reverted %u skipped %u\n", arg.restored, arg.removed, arg.reverted,
+		       arg.skipped);
 	else
 		printf("group %llu\n", (unsigned long long)arg.group);
 	for (uint32_t i = 0; i < arg.nconflicts && i < 256; i++)

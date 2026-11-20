@@ -750,39 +750,58 @@ static int collect_runs(struct inode *inode, u64 version, u64 size, struct run *
 	return err;
 }
 
+int tlfs_revert_prepare(struct inode *inode, u64 version, u64 size, struct tlfs_runs *r)
+{
+	memset(r, 0, sizeof(*r));
+	r->size = size;
+	return collect_runs(inode, version, size, (struct run **)&r->runs, &r->n);
+}
+
+int tlfs_op_apply_runs(struct tlfs_op *op, struct inode *inode, struct tlfs_runs *r)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct run *runs = r->runs;
+	u32 i;
+	int err;
+
+	op->changed = true;
+	err = tlfs_set_range(op, inode, 0, U64_MAX, 0, 0);
+	for (i = 0; !err && i < r->n; i++) {
+		err = tlfs_ref_range(op->fs, runs[i].bytenr, runs[i].count, 1);
+		if (!err)
+			err = tlfs_set_range(op, inode, runs[i].first, runs[i].first + runs[i].count, runs[i].bytenr,
+					     tlfs_stamp(inode, runs[i].flags));
+	}
+	if (err)
+		return err;
+	i_size_write(inode, r->size);
+	ti->disk_size = r->size;
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+	return tlfs_op_seal(op, inode, 0);
+}
+
+void tlfs_free_runs(struct tlfs_runs *r)
+{
+	kvfree(r->runs);
+	r->runs = NULL;
+}
+
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	struct tlfs_inode *ti = TLFS_I(inode);
-	struct run *runs;
+	struct tlfs_runs r;
 	struct tlfs_op op;
-	u32 n, i;
-	int err = collect_runs(inode, version, size, &runs, &n);
+	int err = tlfs_revert_prepare(inode, version, size, &r);
 
 	if (err)
 		return err;
 	filemap_invalidate_lock(inode->i_mapping);
 	err = tlfs_op_begin(fs, &op);
-	if (!err) {
-		op.changed = true;
-		err = tlfs_set_range(&op, inode, 0, U64_MAX, 0, 0);
-		for (i = 0; !err && i < n; i++) {
-			err = tlfs_ref_range(fs, runs[i].bytenr, runs[i].count, 1);
-			if (!err)
-				err = tlfs_set_range(&op, inode, runs[i].first, runs[i].first + runs[i].count,
-						     runs[i].bytenr, tlfs_stamp(inode, runs[i].flags));
-		}
-		if (!err) {
-			i_size_write(inode, size);
-			ti->disk_size = size;
-			inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
-			err = tlfs_op_seal(&op, inode, 0);
-		}
-		err = tlfs_op_end(&op, err);
-	}
+	if (!err)
+		err = tlfs_op_end(&op, tlfs_op_apply_runs(&op, inode, &r));
 	truncate_inode_pages(inode->i_mapping, 0);
 	filemap_invalidate_unlock(inode->i_mapping);
-	kvfree(runs);
+	tlfs_free_runs(&r);
 	if (!err)
 		err = tlfs_commit(fs);
 	if (!err)

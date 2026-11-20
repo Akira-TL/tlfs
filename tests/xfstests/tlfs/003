@@ -33,8 +33,21 @@ sync
 for k in $(seq 1 $groups); do
 	echo "g$k" > $tmp.new
 	/sbin/tlfs edit $SCRATCH_MNT/f0 $k 1 1 $tmp.new $SCRATCH_MNT/f1 $k 1 1 $tmp.new \
-		$SCRATCH_MNT/f2 $k 1 1 $tmp.new >> $seqres.full 2>&1 || _fail "edit $k failed"
+		$SCRATCH_MNT/f2 $k 1 1 $tmp.new > $tmp.out 2>&1 || _fail "edit $k failed"
+	last=$(awk '/^group/ { print $2 }' $tmp.out)
+	if [ $k -eq $((groups / 2)) ]; then
+		sleep 1
+		middle=$(date +%s)
+		sleep 1
+	fi
 done
+for r in 1 2 3 4 5; do
+	/sbin/tlfs revert -g $last $SCRATCH_MNT > $tmp.out 2>&1 || _fail "revert $r failed"
+	cat $tmp.out >> $seqres.full
+	last=$(awk '/^group/ { print $2 }' $tmp.out)
+done
+/sbin/tlfs revert -t $middle $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "directory revert failed"
+[ "$(head -1 $SCRATCH_MNT/f0)" = "g$((groups / 2))" ] || _fail "directory revert gave $(head -1 $SCRATCH_MNT/f0)"
 _log_writes_unmount
 _log_writes_remove
 prev=$(_log_writes_mark_to_entry_number mkfs)

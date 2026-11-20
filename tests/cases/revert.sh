@@ -47,3 +47,21 @@ cd / && umount "$MNT" || fail "umount failed"
 mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"
 expect_eq "$(cat "$MNT/w")" "one" "revert after a crash right after it"
 umount "$MNT" && fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck of the crash image"; }
+
+mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "remount for directory revert failed"
+cd "$MNT" && mkdir d || fail "mkdir d failed"
+echo a1 >d/a && echo b1 >d/b && echo c1 >d/c && settle && sleep 1 || fail "setup of d failed"
+before=$(date +%s)
+sleep 2
+echo a2 >d/a && rm d/b && mv d/c d/c2 && echo n >d/new && settle && sleep 1 || fail "changing d failed"
+after=$(date +%s)
+sleep 2
+tlfs revert -t "$before" d >/tmp/out || fail "reverting d to a point in time failed"
+expect_eq "$(cat /tmp/out)" "restored 2 removed 2 reverted 1 skipped 0" "directory revert counts"
+expect_eq "$(ls d | tr '\n' ' ')" "a b c " "names after the directory revert"
+expect_eq "$(cat d/a d/b d/c | tr '\n' ' ')" "a1 b1 c1 " "contents after the directory revert"
+tlfs revert -t "$after" d >/dev/null || fail "reverting the directory revert failed"
+expect_eq "$(ls d | tr '\n' ' ')" "a c2 new " "names after reverting the directory revert"
+expect_eq "$(cat d/a d/c2 d/new | tr '\n' ' ')" "a2 c1 n " "contents after reverting the directory revert"
+cd / && umount "$MNT" || fail "umount after directory revert failed"
+fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after directory reverts"; }

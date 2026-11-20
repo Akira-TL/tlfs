@@ -362,23 +362,8 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	if (!buf)
 		return -ENOMEM;
 	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
-	if (!err) {
-		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
-		if (!err)
-			err = tlfs_op_note_dir(&op, dir, TLFS_DIR_ADD, &dentry->d_name, inode, NULL, NULL, NULL);
-		if (!err && !inode->i_nlink)
-			err = tlfs_op_drop_orphan(&op, inode->i_ino);
-		if (!err) {
-			inc_nlink(inode);
-			names_changed(&op, inode);
-			inode_set_ctime_current(inode);
-			touch(dir);
-			err = tlfs_op_write_inode(&op, inode, false);
-		}
-		if (!err)
-			err = tlfs_op_write_inode(&op, dir, false);
-		err = tlfs_op_end(&op, err);
-	}
+	if (!err)
+		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &dentry->d_name, inode, buf));
 	kfree(buf);
 	if (err)
 		return err;
@@ -387,10 +372,54 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	return 0;
 }
 
+int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
+{
+	int err = remove_entry(op, dir, name, buf);
+
+	if (!err)
+		err = tlfs_op_note_dir(op, dir, TLFS_DIR_REMOVE, name, inode, NULL, NULL, inode);
+	if (err)
+		return err;
+	if (S_ISDIR(inode->i_mode)) {
+		clear_nlink(inode);
+		drop_nlink(dir);
+	} else {
+		drop_nlink(inode);
+	}
+	names_changed(op, inode);
+	inode_set_ctime_current(inode);
+	touch(dir);
+	err = tlfs_op_write_inode(op, inode, false);
+	if (!err && !inode->i_nlink)
+		err = tlfs_op_add_orphan(op, inode);
+	if (!err && !inode->i_nlink)
+		err = tlfs_op_bury(op, dir, name, inode);
+	return err ? err : tlfs_op_write_inode(op, dir, false);
+}
+
+int tlfs_op_link_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
+{
+	int err = add_entry(op, dir, name, inode, buf);
+
+	if (!err)
+		err = tlfs_op_note_dir(op, dir, TLFS_DIR_ADD, name, inode, NULL, NULL, NULL);
+	if (!err && !inode->i_nlink)
+		err = tlfs_op_drop_orphan(op, inode->i_ino);
+	if (err)
+		return err;
+	if (inode->i_nlink)
+		inc_nlink(inode);
+	else
+		set_nlink(inode, 1);
+	names_changed(op, inode);
+	inode_set_ctime_current(inode);
+	touch(dir);
+	err = tlfs_op_write_inode(op, inode, false);
+	return err ? err : tlfs_op_write_inode(op, dir, false);
+}
+
 static int drop_entry(struct inode *dir, struct dentry *dentry)
 {
-	struct inode *inode = d_inode(dentry);
-	bool is_dir = S_ISDIR(inode->i_mode);
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
@@ -399,30 +428,8 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 	if (!buf)
 		return -ENOMEM;
 	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
-	if (!err) {
-		err = remove_entry(&op, dir, &dentry->d_name, buf);
-		if (!err)
-			err = tlfs_op_note_dir(&op, dir, TLFS_DIR_REMOVE, &dentry->d_name, inode, NULL, NULL, inode);
-		if (!err) {
-			if (is_dir) {
-				clear_nlink(inode);
-				drop_nlink(dir);
-			} else {
-				drop_nlink(inode);
-			}
-			names_changed(&op, inode);
-			inode_set_ctime_current(inode);
-			touch(dir);
-			err = tlfs_op_write_inode(&op, inode, false);
-		}
-		if (!err && !inode->i_nlink)
-			err = tlfs_op_add_orphan(&op, inode);
-		if (!err && !inode->i_nlink)
-			err = tlfs_op_bury(&op, dir, &dentry->d_name, inode);
-		if (!err)
-			err = tlfs_op_write_inode(&op, dir, false);
-		err = tlfs_op_end(&op, err);
-	}
+	if (!err)
+		err = tlfs_op_end(&op, tlfs_op_drop_name(&op, dir, &dentry->d_name, d_inode(dentry), buf));
 	kfree(buf);
 	return err;
 }

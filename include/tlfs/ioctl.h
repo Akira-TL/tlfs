@@ -213,6 +213,10 @@ struct tlfs_revert_arg {
 	__u64 conflicts;
 	__u32 max_conflicts;
 	__u32 nconflicts;
+	__u32 restored;
+	__u32 removed;
+	__u32 reverted;
+	__u32 skipped;
 };
 
 struct tlfs_resolve_arg {

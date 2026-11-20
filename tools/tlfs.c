@@ -35,6 +35,7 @@ static int usage(void)
 			"       tlfs resolve <id> ours|theirs <file>\n"
 			"       tlfs watch [-n count] [-t seconds] [-d delay] <any path on the volume>\n"
 			"       tlfs revert -v version|-t seconds <file>\n"
+			"       tlfs revert -v change|-t seconds <directory>\n"
 			"       tlfs revert -g group <any path on the volume>\n");
 	return 2;
 }

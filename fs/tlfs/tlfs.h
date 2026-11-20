@@ -247,7 +247,19 @@ struct tlfs_resolve_arg;
 long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *uarg);
 long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg);
 long tlfs_watch_ioctl(struct file *file);
+struct tlfs_runs {
+	void *runs;
+	u32 n;
+	u64 size;
+};
+
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size);
+int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
+int tlfs_op_link_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
+int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
+int tlfs_revert_prepare(struct inode *inode, u64 version, u64 size, struct tlfs_runs *r);
+int tlfs_op_apply_runs(struct tlfs_op *op, struct inode *inode, struct tlfs_runs *r);
+void tlfs_free_runs(struct tlfs_runs *r);
 struct tlfs_revert_arg;
 long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg);
 void tlfs_watch_detach(struct tlfs_fs *fs);
