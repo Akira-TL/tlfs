@@ -23,7 +23,7 @@ static int read_hash_item(struct tlfs_op *op, struct inode *dir, const struct qs
 	if (op)
 		err = tlfs_op_lookup(op, &key, buf, TLFS_MAX_ITEM, size);
 	else
-		err = tlfs_main_lookup(TLFS_FS(dir->i_sb), &key, buf, TLFS_MAX_ITEM, size);
+		err = tlfs_br_lookup(TLFS_BR(dir), &key, buf, TLFS_MAX_ITEM, size);
 	return err == -EOVERFLOW ? -EUCLEAN : err;
 }
 
@@ -46,7 +46,7 @@ static int find_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *
 
 static void names_changed(struct tlfs_op *op, struct inode *inode)
 {
-	if (inode && xa_is_err(xa_store(&op->fs->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+	if (inode && xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
 		op->fs->names_lost = true;
 }
 
@@ -118,7 +118,7 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 	err = find_entry(NULL, dir, &dentry->d_name, buf, &e, &size, &at);
 	kfree(buf);
 	if (!err)
-		inode = tlfs_iget(dir->i_sb, e.ino);
+		inode = tlfs_iget_br(TLFS_BR(dir), e.ino);
 	else if (err != -ENOENT)
 		inode = ERR_PTR(err);
 	return d_splice_alias(inode, dentry);
@@ -144,7 +144,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		const char *name;
 		u16 pos = 0;
 
-		err = tlfs_main_next(TLFS_FS(dir->i_sb), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
+		err = tlfs_br_next(TLFS_BR(dir), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != dir->i_ino ||
 								      key.type != TLFS_DIRINDEX_KEY || key.offset >= last))) {
 			err = 0;
@@ -200,7 +200,7 @@ static struct inode *moved_source(struct inode *dir, const struct qstr *name)
 
 	if (!ino)
 		return NULL;
-	src = tlfs_iget(dir->i_sb, ino);
+	src = tlfs_iget_br(TLFS_BR(dir), ino);
 	if (IS_ERR(src))
 		return NULL;
 	if (!S_ISREG(src->i_mode) || !src->i_nlink) {
@@ -264,7 +264,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 			goto fail;
 		}
 	}
-	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (err)
 		goto fail;
 	err = tlfs_op_write_inode(&op, inode, true);
@@ -328,7 +328,7 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
-	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (err)
 		goto fail;
 	clear_nlink(inode);
@@ -358,10 +358,12 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	u8 *buf;
 	int err;
 
+	if (TLFS_BR(inode) != TLFS_BR(dir))
+		return -EXDEV;
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
-	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &dentry->d_name, inode, buf));
 	kfree(buf);
@@ -427,7 +429,7 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
-	err = tlfs_op_begin(TLFS_FS(dir->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_drop_name(&op, dir, &dentry->d_name, d_inode(dentry), buf));
 	kfree(buf);
@@ -566,6 +568,8 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 
 	if (flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE))
 		return -EINVAL;
+	if (TLFS_BR(old_dir) != TLFS_BR(new_dir))
+		return -EXDEV;
 	if (!(flags & RENAME_EXCHANGE) && new && S_ISDIR(new->i_mode) && new->i_size)
 		return -ENOTEMPTY;
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
@@ -575,7 +579,7 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		tlfs_version_seal(new);
 	if (backup)
 		tlfs_version_seal(old);
-	err = tlfs_op_begin(TLFS_FS(old_dir->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(old_dir), &op);
 	if (!err) {
 		err = do_rename(&op, old_dir, old_dentry, new_dir, new_dentry, flags, buf);
 		if (!err && plain)

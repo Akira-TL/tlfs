@@ -173,7 +173,6 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 
 static int read_symlink(struct inode *inode)
 {
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	loff_t len = inode->i_size, done = 0;
 	char *target;
 	u64 chunk;
@@ -186,7 +185,7 @@ static int read_symlink(struct inode *inode)
 	for (chunk = 0; done < len; chunk++) {
 		struct tlfs_key key = { inode->i_ino, TLFS_INLINE_KEY, chunk };
 		u16 want = min_t(loff_t, len - done, TLFS_INLINE_CHUNK), size;
-		int err = tlfs_main_lookup(fs, &key, target + done, want, &size);
+		int err = tlfs_br_lookup(TLFS_BR(inode), &key, target + done, want, &size);
 
 		if (!err && size != want)
 			err = -EUCLEAN;
@@ -218,20 +217,71 @@ int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *t
 	return 0;
 }
 
+struct inode_id {
+	struct tlfs_branch *br;
+	u64 ino;
+};
+
+static int same_inode(struct inode *inode, void *data)
+{
+	const struct inode_id *id = data;
+
+	return inode->i_ino == id->ino && TLFS_BR(inode) == id->br;
+}
+
+static int init_inode(struct inode *inode, void *data)
+{
+	const struct inode_id *id = data;
+
+	inode->i_ino = id->ino;
+	TLFS_I(inode)->br = id->br;
+	return 0;
+}
+
+static unsigned long inode_hash(struct tlfs_branch *br, u64 ino)
+{
+	return (unsigned long)(ino ^ (br->id << 40));
+}
+
+struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino)
+{
+	struct inode_id id = { br, ino };
+
+	return ilookup5(br->fs->sb, inode_hash(br, ino), same_inode, &id);
+}
+
+bool tlfs_in_memory(struct tlfs_branch *br, u64 ino)
+{
+	struct inode_id id = { br, ino };
+	bool found;
+
+	rcu_read_lock();
+	found = find_inode_rcu(br->fs->sb, inode_hash(br, ino), same_inode, &id);
+	rcu_read_unlock();
+	return found;
+}
+
 struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 {
+	return tlfs_iget_br(&TLFS_FS(sb)->main, ino);
+}
+
+struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
+{
+	struct super_block *sb = br->fs->sb;
+	struct inode_id id = { br, ino };
 	struct tlfs_inode_item item;
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
 	struct inode *inode;
 	u16 size;
 	int err;
 
-	inode = iget_locked(sb, ino);
+	inode = iget5_locked(sb, inode_hash(br, ino), same_inode, init_inode, &id);
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	err = tlfs_main_lookup(TLFS_FS(sb), &key, &item, sizeof(item), &size);
+	err = tlfs_br_lookup(br, &key, &item, sizeof(item), &size);
 	if (!err && size != sizeof(item))
 		err = -EUCLEAN;
 	if (!err) {
@@ -262,6 +312,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 	ti = TLFS_I(inode);
+	ti->br = TLFS_BR(dir);
 	mutex_lock(&fs->alloc_lock);
 	inode->i_ino = fs->next_ino++;
 	mutex_unlock(&fs->alloc_lock);
@@ -275,7 +326,8 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	set_ops(inode);
-	err = insert_inode_locked(inode);
+	err = insert_inode_locked4(inode, inode_hash(ti->br, inode->i_ino), same_inode,
+				   &(struct inode_id){ ti->br, inode->i_ino });
 	if (err) {
 		tlfs_err(dir->i_sb, "inode %llu already in use", inode->i_ino);
 		make_bad_inode(inode);
@@ -345,7 +397,7 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 static int delete_items(struct inode *inode)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op);
 
 	if (err)
 		return err;
@@ -382,7 +434,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		if (err)
 			return err;
 	}
-	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	setattr_copy(idmap, inode, attr);
@@ -392,7 +444,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op);
 
 	if (err)
 		return err;
@@ -451,7 +503,7 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 	if (fileattr_has_fsx(fa) || (fa->flags & ~TLFS_FL_MASK) ||
 	    (!S_ISDIR(inode->i_mode) && (fa->flags & FS_DIRSYNC_FL)))
 		return -EOPNOTSUPP;
-	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	TLFS_I(inode)->flags = fa->flags;

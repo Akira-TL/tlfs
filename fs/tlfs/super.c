@@ -87,7 +87,7 @@ static int find_main_branch(struct super_block *sb, struct tlfs_fs *fs)
 		tlfs_err(sb, "root tree at block %llu: cannot read the main branch (%d)", fs->roots.root.bnr, err);
 		return err == -ENOENT ? -EUCLEAN : err;
 	}
-	fs->main.root = (struct tlfs_root){ le64_to_cpu(branch.root), branch.level, TLFS_MAIN_BRANCH };
+	fs->main.tree.root = (struct tlfs_root){ le64_to_cpu(branch.root), branch.level, TLFS_MAIN_BRANCH };
 	return 0;
 }
 
@@ -139,7 +139,7 @@ static void tlfs_put_super(struct super_block *sb)
 
 	cancel_work_sync(&fs->history_work);
 	cancel_work_sync(&fs->lines_work);
-	xa_destroy(&fs->lines_pending);
+	xa_destroy(&fs->main.lines_pending);
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
@@ -253,16 +253,17 @@ static const struct super_operations tlfs_super_ops = {
 	.shutdown = tlfs_shutdown,
 };
 
-static void cleanup_orphans(struct super_block *sb)
+static void cleanup_orphans(struct tlfs_branch *br)
 {
 	struct tlfs_key after = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY - 1, ~0ULL }, key;
+	struct super_block *sb = br->fs->sb;
 	unsigned int n = 0;
 	__le64 value;
 	u16 size;
 
-	while (!tlfs_main_next(TLFS_FS(sb), &after, &key, &value, sizeof(value), &size) &&
+	while (!tlfs_br_next(br, &after, &key, &value, sizeof(value), &size) &&
 	       key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
-		struct inode *inode = tlfs_iget(sb, key.offset);
+		struct inode *inode = tlfs_iget_br(br, key.offset);
 
 		after = key;
 		if (IS_ERR(inode)) {
@@ -295,14 +296,16 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
-	xa_init(&fs->name_changed);
-	xa_init(&fs->vers_changed);
+	xa_init(&fs->main.name_changed);
+	xa_init(&fs->main.vers_changed);
 	spin_lock_init(&fs->moved_lock);
 	INIT_LIST_HEAD(&fs->moved);
 	INIT_LIST_HEAD(&fs->watchers);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
-	init_rwsem(&fs->main.lock);
+	init_rwsem(&fs->main.tree.lock);
+	fs->main.fs = fs;
+	fs->main.id = TLFS_MAIN_BRANCH;
 	mutex_init(&fs->alloc_lock);
 	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);
@@ -310,7 +313,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
 	INIT_WORK(&fs->lines_work, tlfs_lines_work);
-	xa_init(&fs->lines_pending);
+	xa_init(&fs->main.lines_pending);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);
@@ -342,7 +345,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		goto fail;
 	}
 	if (!sb_rdonly(sb)) {
-		cleanup_orphans(sb);
+		cleanup_orphans(&fs->main);
 		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
 	return 0;

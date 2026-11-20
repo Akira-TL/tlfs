@@ -157,7 +157,7 @@ struct tlfs_log_block {
 struct tlfs_log_record {
 	__le16 type;
 	__le16 len;
-	__le32 reserved;
+	__le32 branch;
 	__le64 ino;
 };
 

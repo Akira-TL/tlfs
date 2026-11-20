@@ -200,18 +200,18 @@ static int save_main(struct tlfs_fs *fs)
 	u16 size;
 	int err;
 
-	if (!fs->main.moved)
+	if (!fs->main.tree.moved)
 		return 0;
 	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, &branch,
 			       sizeof(branch), &size);
 	if (err)
 		return err;
-	branch.root = cpu_to_le64(fs->main.root.bnr);
-	branch.level = fs->main.root.level;
+	branch.root = cpu_to_le64(fs->main.tree.root.bnr);
+	branch.level = fs->main.tree.root.level;
 	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key, &branch, sizeof(branch),
 			    true);
 	if (!err)
-		fs->main.moved = false;
+		fs->main.tree.moved = false;
 	return err;
 }
 

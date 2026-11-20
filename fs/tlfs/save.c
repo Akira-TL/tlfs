@@ -99,16 +99,6 @@ static int read_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	return 0;
 }
 
-static bool in_memory(struct super_block *sb, u64 ino)
-{
-	bool found;
-
-	rcu_read_lock();
-	found = find_inode_by_ino_rcu(sb, ino);
-	rcu_read_unlock();
-	return found;
-}
-
 bool tlfs_op_retiring(struct tlfs_op *op, u64 ino)
 {
 	struct tlfs_key key = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, ino };
@@ -138,7 +128,7 @@ static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
 	struct tlfs_inode_item it;
 	int err;
 
-	if (in_memory(sb, ino))
+	if (tlfs_in_memory(op->br, ino))
 		return 0;
 	err = read_retired(op, ino, &it);
 	if (err)
@@ -205,7 +195,7 @@ int tlfs_retire(struct inode *inode)
 {
 	struct tlfs_op op;
 	u64 blocks = 0;
-	int err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op);
 
 	if (err)
 		return err;
@@ -270,7 +260,7 @@ int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qs
 	u64 ino;
 	int err = read_grave(op, dir, name, &ino);
 
-	if (err || !ino || in_memory(dir->i_sb, ino))
+	if (err || !ino || tlfs_in_memory(TLFS_BR(dir), ino))
 		return err;
 	err = tlfs_op_delete(op, &key);
 	if (!err)

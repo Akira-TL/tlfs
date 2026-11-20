@@ -10,6 +10,7 @@
 #define EXTENTS_PER_RECORD ((LOG_SPACE - sizeof(struct tlfs_log_record)) / sizeof(struct tlfs_log_extent))
 
 struct log_writer {
+	struct tlfs_branch *br;
 	u8 **blocks;
 	unsigned int n;
 	unsigned int cap;
@@ -57,7 +58,7 @@ static void *add_record(struct log_writer *w, u16 type, u64 ino, u16 payload)
 	}
 	rec->type = cpu_to_le16(type);
 	rec->len = cpu_to_le16(payload);
-	rec->reserved = 0;
+	rec->branch = cpu_to_le32(w->br->id);
 	rec->ino = cpu_to_le64(ino);
 	return rec + 1;
 }
@@ -95,7 +96,7 @@ static int log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		err = tlfs_tree_next(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &after, &key, &ext,
+		err = tlfs_tree_next(&tlfs_bh_ops, fs, w->br->tree.root.bnr, w->br->tree.root.level, &after, &key, &ext,
 				     sizeof(ext), &size);
 		if (past_extents(err, &key, ino)) {
 			err = 0;
@@ -234,7 +235,7 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 		if (!rec)
 			return w->err;
 		rec->version = cpu_to_le64(v);
-		err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->main.root.bnr, fs->main.root.level, &key, &rec->item,
+		err = tlfs_tree_lookup(&tlfs_bh_ops, fs, w->br->tree.root.bnr, w->br->tree.root.level, &key, &rec->item,
 				       sizeof(rec->item), &size);
 		if (err == -ENOENT) {
 			w->err = 0;
@@ -258,7 +259,7 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 int tlfs_log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	struct log_writer w = { 0 };
+	struct log_writer w = { .br = TLFS_BR(inode) };
 	struct tlfs_inode_item *item;
 	void *changed;
 	u64 head;
@@ -268,9 +269,9 @@ int tlfs_log_inode(struct inode *inode)
 	if (err)
 		return err;
 	mutex_lock(&fs->log_lock);
-	down_read(&fs->main.lock);
-	if (fs->names_lost || xa_load(&fs->name_changed, inode->i_ino)) {
-		up_read(&fs->main.lock);
+	down_read(&w.br->tree.lock);
+	if (fs->names_lost || xa_load(&TLFS_BR(inode)->name_changed, inode->i_ino)) {
+		up_read(&w.br->tree.lock);
 		mutex_unlock(&fs->log_lock);
 		tlfs_tx_end(fs);
 		return tlfs_commit(fs);
@@ -278,14 +279,14 @@ int tlfs_log_inode(struct inode *inode)
 	item = add_record(&w, TLFS_LOG_INODE, inode->i_ino, sizeof(*item));
 	if (item)
 		tlfs_fill_item(item, inode);
-	changed = xa_load(&fs->vers_changed, inode->i_ino);
+	changed = xa_load(&TLFS_BR(inode)->vers_changed, inode->i_ino);
 	if (changed && !w.err)
 		w.err = log_versions(fs, &w, inode, xa_to_value(changed));
 	add_record(&w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
 	err = w.err;
 	if (!err && S_ISREG(inode->i_mode))
 		err = log_extents(fs, &w, inode->i_ino);
-	up_read(&fs->main.lock);
+	up_read(&w.br->tree.lock);
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)
@@ -312,15 +313,15 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_seq = 0;
 	fs->log_head = 0;
 	tlfs_clear_logged(fs);
-	xa_destroy(&fs->name_changed);
-	xa_destroy(&fs->vers_changed);
+	xa_destroy(&fs->main.name_changed);
+	xa_destroy(&fs->main.vers_changed);
 	fs->names_lost = false;
 }
 
 void tlfs_log_free(struct tlfs_fs *fs)
 {
-	xa_destroy(&fs->name_changed);
-	xa_destroy(&fs->vers_changed);
+	xa_destroy(&fs->main.name_changed);
+	xa_destroy(&fs->main.vers_changed);
 	kfree(fs->log_blocks);
 	fs->log_blocks = NULL;
 	fs->log_cap = 0;
@@ -504,6 +505,8 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 	u16 size;
 
 	(*records)++;
+	if (le32_to_cpu(rec->branch) && le32_to_cpu(rec->branch) != op->br->id)
+		return -EUCLEAN;
 	switch (le16_to_cpu(rec->type)) {
 	case TLFS_LOG_INODE:
 		if (len != sizeof(struct tlfs_inode_item))
@@ -588,7 +591,7 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 		return err;
 	err = visit_extents(fs, blocks, n, true);
 	if (!err)
-		err = tlfs_op_begin(fs, &op);
+		err = tlfs_op_begin(&fs->main, &op);
 	if (!err) {
 		op.changed = true;
 		for (i = n; i > 0 && !err; i--)

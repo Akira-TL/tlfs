@@ -71,11 +71,11 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	return err;
 }
 
-static int read_change(struct tlfs_fs *fs, u64 dir, u64 change, struct tlfs_dir_change *c)
+static int read_change(struct tlfs_branch *br, u64 dir, u64 change, struct tlfs_dir_change *c)
 {
 	struct tlfs_key key = { dir, TLFS_DIRLOG_KEY, change };
 	u16 size;
-	int err = tlfs_main_lookup(fs, &key, c, CHANGE_ROOM, &size);
+	int err = tlfs_br_lookup(br, &key, c, CHANGE_ROOM, &size);
 
 	if (!err && (size < sizeof(*c) || size != sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2)))
 		err = -EUCLEAN;
@@ -108,7 +108,6 @@ static void fill_info(struct tlfs_dir_change_info *info, u64 change, const struc
 
 static long list_changes(struct inode *dir, struct tlfs_dir_changes_arg __user *uarg)
 {
-	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
 	struct tlfs_dir_changes_arg arg;
 	struct tlfs_dir_change_info *info;
 	struct tlfs_dir_change *c;
@@ -128,7 +127,7 @@ static long list_changes(struct inode *dir, struct tlfs_dir_changes_arg __user *
 	}
 	after = (struct tlfs_key){ dir->i_ino, TLFS_DIRLOG_KEY, arg.start ? arg.start - 1 : 0 };
 	while (arg.filled < arg.count) {
-		err = tlfs_main_next(fs, &after, &key, c, CHANGE_ROOM, &size);
+		err = tlfs_br_next(TLFS_BR(dir), &after, &key, c, CHANGE_ROOM, &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != dir->i_ino || key.type != TLFS_DIRLOG_KEY))) {
 			err = 0;
@@ -155,17 +154,17 @@ out:
 	return err;
 }
 
-static struct inode *owner_of(struct tlfs_fs *fs, u64 lineage)
+static struct inode *owner_of(struct tlfs_branch *br, u64 lineage)
 {
 	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
 	struct tlfs_lineage_item li;
 	struct inode *inode;
 	u16 size;
-	int err = tlfs_main_lookup(fs, &key, &li, sizeof(li), &size);
+	int err = tlfs_br_lookup(br, &key, &li, sizeof(li), &size);
 
 	if (err)
 		return ERR_PTR(err);
-	inode = tlfs_iget(fs->sb, le64_to_cpu(li.owner));
+	inode = tlfs_iget_br(br, le64_to_cpu(li.owner));
 	if (!IS_ERR(inode) && TLFS_I(inode)->lineage != lineage) {
 		iput(inode);
 		return ERR_PTR(-ENOENT);
@@ -176,7 +175,6 @@ static struct inode *owner_of(struct tlfs_fs *fs, u64 lineage)
 static long read_removed(struct file *file, struct tlfs_read_removed_arg __user *uarg)
 {
 	struct inode *dir = file_inode(file), *owner;
-	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
 	struct tlfs_read_removed_arg arg;
 	struct tlfs_read_version_arg va;
 	struct tlfs_dir_change *c;
@@ -187,10 +185,10 @@ static long read_removed(struct file *file, struct tlfs_read_removed_arg __user 
 	c = kmalloc(CHANGE_ROOM, GFP_KERNEL);
 	if (!c)
 		return -ENOMEM;
-	ret = read_change(fs, dir->i_ino, arg.change, c);
+	ret = read_change(TLFS_BR(dir), dir->i_ino, arg.change, c);
 	if (!ret && (!c->lineage || !c->version))
 		ret = -ENOENT;
-	owner = ret ? ERR_PTR(ret) : owner_of(fs, le64_to_cpu(c->lineage));
+	owner = ret ? ERR_PTR(ret) : owner_of(TLFS_BR(dir), le64_to_cpu(c->lineage));
 	va = (struct tlfs_read_version_arg){ le64_to_cpu(c->version), arg.offset, arg.len, arg.buf };
 	kfree(c);
 	if (IS_ERR(owner))

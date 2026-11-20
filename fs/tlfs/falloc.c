@@ -17,7 +17,7 @@ static int count_holes(struct tlfs_op *op, struct inode *inode, u64 first, u64 e
 
 	*holes = 0;
 	while (cur < end) {
-		err = tlfs_find_extent(op->fs, op, inode->i_ino, cur, &x);
+		err = tlfs_find_extent(op->br, op, inode->i_ino, cur, &x);
 		if (err && err != -ENOENT)
 			return err;
 		if (err || x.first >= end) {
@@ -55,7 +55,7 @@ static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 	struct tlfs_ext x;
 	struct tlfs_op op;
 	u64 cur = first, holes;
-	int err = tlfs_op_begin(fs, &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op);
 
 	if (err)
 		return err;
@@ -67,7 +67,7 @@ static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 		return -ENOSPC;
 	}
 	while (!err && cur < end) {
-		err = tlfs_find_extent(fs, &op, inode->i_ino, cur, &x);
+		err = tlfs_find_extent(op.br, &op, inode->i_ino, cur, &x);
 		if (err && err != -ENOENT)
 			break;
 		op.changed = true;
@@ -91,7 +91,7 @@ static int write_size(struct inode *inode, loff_t size, bool shrink)
 	int err = shrink ? 0 : filemap_write_and_wait_range(inode->i_mapping, TLFS_I(inode)->disk_size, size - 1);
 
 	if (!err)
-		err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	old = i_size_read(inode);
@@ -124,7 +124,7 @@ static int drop_blocks(struct inode *inode, u64 first, u64 end)
 
 	if (first >= end)
 		return 0;
-	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	op.changed = true;
@@ -203,11 +203,11 @@ static int collapse(struct inode *inode, loff_t offset, loff_t len)
 	if (!err)
 		err = drop_blocks(inode, first, first + n);
 	if (!err)
-		err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	op.changed = true;
-	while (!(err = tlfs_find_extent(op.fs, &op, inode->i_ino, cur, &x))) {
+	while (!(err = tlfs_find_extent(op.br, &op, inode->i_ino, cur, &x))) {
 		cur = x.first + x.count;
 		err = move_extent(&op, inode, &x, x.first - n);
 		if (err)
@@ -231,7 +231,7 @@ static int collect_from(struct tlfs_op *op, struct inode *inode, u64 first, stru
 	u64 cur = first;
 	int err;
 
-	while (!(err = tlfs_find_extent(op->fs, op, inode->i_ino, cur, &x))) {
+	while (!(err = tlfs_find_extent(op->br, op, inode->i_ino, cur, &x))) {
 		if (n == cap) {
 			struct tlfs_ext *more = kvrealloc(list, (cap = cap ? cap * 2 : 64) * sizeof(*list), GFP_NOFS);
 
@@ -282,7 +282,7 @@ static int insert(struct inode *inode, loff_t offset, loff_t len)
 		return -EFBIG;
 	err = flush_from(inode, offset);
 	if (!err)
-		err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	op.changed = true;

@@ -7,7 +7,7 @@
 
 #include "tlfs.h"
 
-int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
+int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 };
 	struct tlfs_extent ext;
@@ -19,7 +19,7 @@ int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block,
 	if (op)
 		err = tlfs_op_next(op, &after, &x->key, &ext, sizeof(ext), &size);
 	else
-		err = tlfs_main_next(fs, &after, &x->key, &ext, sizeof(ext), &size);
+		err = tlfs_br_next(br, &after, &x->key, &ext, sizeof(ext), &size);
 	if (err && err != -EOVERFLOW)
 		return err;
 	if (x->key.objectid != ino || x->key.type != TLFS_EXTENT_KEY)
@@ -46,7 +46,7 @@ int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 byten
 	struct tlfs_key key;
 	struct tlfs_extent ext;
 	struct tlfs_ext x;
-	int err = first ? tlfs_find_extent(op->fs, op, ino, first - 1, &x) : -ENOENT;
+	int err = first ? tlfs_find_extent(op->br, op, ino, first - 1, &x) : -ENOENT;
 
 	if (!err && x.first + x.count == first && x.bytenr + x.count == bytenr && x.flags == flags) {
 		err = absorb(op, &x);
@@ -58,7 +58,7 @@ int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 byten
 	} else if (err && err != -ENOENT) {
 		return err;
 	}
-	err = tlfs_find_extent(op->fs, op, ino, first + count, &x);
+	err = tlfs_find_extent(op->br, op, ino, first + count, &x);
 	if (!err && x.first == first + count && x.bytenr == bytenr + count && x.flags == flags) {
 		err = absorb(op, &x);
 		if (err)
@@ -82,7 +82,7 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 	for (;;) {
 		u64 lo, hi;
 
-		err = tlfs_find_extent(fs, op, inode->i_ino, first, &x);
+		err = tlfs_find_extent(op->br, op, inode->i_ino, first, &x);
 		if (err == -ENOENT)
 			break;
 		if (err)
@@ -137,11 +137,11 @@ void tlfs_unpend(struct inode *inode, u64 first, u64 end)
 			atomic_long_dec(&ti->npending);
 }
 
-static void extend(struct tlfs_fs *fs, u64 ino, struct tlfs_ext *x, u64 end)
+static void extend(struct tlfs_branch *br, u64 ino, struct tlfs_ext *x, u64 end)
 {
 	struct tlfs_ext y;
 
-	while (x->first + x->count < end && !tlfs_find_extent(fs, NULL, ino, x->first + x->count, &y) &&
+	while (x->first + x->count < end && !tlfs_find_extent(br, NULL, ino, x->first + x->count, &y) &&
 	       y.first == x->first + x->count && y.bytenr == x->bytenr + x->count &&
 	       !((y.flags ^ x->flags) & TLFS_EXTENT_UNWRITTEN))
 		x->count += y.count;
@@ -163,14 +163,14 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			return -ENOSPC;
 		end = min3(end, block + TLFS_WRITE_CHUNK, block + (u64)avail);
 	}
-	err = tlfs_find_extent(TLFS_FS(inode->i_sb), NULL, inode->i_ino, block, &x);
+	err = tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x);
 	if (err && err != -ENOENT)
 		return err;
 	map->bdev = inode->i_sb->s_bdev;
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
 	if (!err && x.first <= block) {
-		extend(TLFS_FS(inode->i_sb), inode->i_ino, &x, end);
+		extend(TLFS_BR(inode), inode->i_ino, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
 		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
 		end = min(end, x.first + x.count);
@@ -238,11 +238,12 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	return err ? err : tlfs_op_write_inode(op, inode, false);
 }
 
-static void finish_batch(struct tlfs_fs *fs, struct list_head *batch)
+static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 {
+	struct tlfs_fs *fs = br->fs;
 	struct iomap_ioend *ioend, *next;
 	struct tlfs_op op;
-	int start_err = tlfs_op_begin(fs, &op), err = start_err;
+	int start_err = tlfs_op_begin(br, &op), err = start_err;
 
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
@@ -271,12 +272,14 @@ static void tlfs_endio_work(struct work_struct *work)
 	list_splice_init(&fs->endio_list, &list);
 	spin_unlock_irq(&fs->endio_lock);
 	while (!list_empty(&list)) {
+		struct tlfs_branch *br = TLFS_BR(list_first_entry(&list, struct iomap_ioend, io_list)->io_inode);
 		LIST_HEAD(batch);
 		unsigned int n = 0;
 
-		while (!list_empty(&list) && n++ < TLFS_ENDIO_BATCH)
+		while (!list_empty(&list) && n++ < TLFS_ENDIO_BATCH &&
+		       TLFS_BR(list_first_entry(&list, struct iomap_ioend, io_list)->io_inode) == br)
 			list_move_tail(list.next, &batch);
-		finish_batch(fs, &batch);
+		finish_batch(br, &batch);
 	}
 }
 
@@ -314,7 +317,7 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	u64 block = pos >> TLFS_BLOCK_SHIFT, n;
 	struct tlfs_ext x;
 
-	if (!(TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_find_extent(fs, NULL, inode->i_ino, block, &x) ||
+	if (!(TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x) ||
 	    x.first > block || (x.flags & TLFS_EXTENT_UNWRITTEN) || tlfs_kept(inode, x.flags))
 		return false;
 	n = x.first + x.count - block;
@@ -434,7 +437,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	truncate_setsize(inode, size);
 	tlfs_mark_unsealed(inode);
 	keep = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
-	err = tlfs_op_begin(TLFS_FS(inode->i_sb), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	op.changed = true;

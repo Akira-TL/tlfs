@@ -29,14 +29,14 @@ void tlfs_mark_unsealed(struct inode *inode)
 	set_bit(TLFS_UNSEALED, &TLFS_I(inode)->state);
 }
 
-static void note_change(struct tlfs_fs *fs, u64 ino, u64 version)
+static void note_change(struct tlfs_branch *br, u64 ino, u64 version)
 {
-	void *old = xa_load(&fs->vers_changed, ino);
+	void *old = xa_load(&br->vers_changed, ino);
 
 	if (old && xa_to_value(old) <= version)
 		return;
-	if (xa_is_err(xa_store(&fs->vers_changed, ino, xa_mk_value(version), GFP_NOFS)))
-		fs->names_lost = true;
+	if (xa_is_err(xa_store(&br->vers_changed, ino, xa_mk_value(version), GFP_NOFS)))
+		br->fs->names_lost = true;
 }
 
 bool tlfs_kept(struct inode *inode, u64 flags)
@@ -57,7 +57,7 @@ int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count,
 	if (!err)
 		err = tlfs_put_extent(op, ti->history, first, count, bytenr, flags);
 	if (!err) {
-		note_change(op->fs, inode->i_ino, ti->versions);
+		note_change(op->br, inode->i_ino, ti->versions);
 		op->fs->history_blocks += count;
 		tlfs_history_check(op->fs);
 	}
@@ -144,7 +144,7 @@ int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
 		return err;
 	ti->versions++;
 	ti->history = history;
-	note_change(fs, inode->i_ino, ti->versions);
+	note_change(TLFS_BR(inode), inode->i_ino, ti->versions);
 	return tlfs_op_write_inode(op, inode, false);
 }
 
@@ -160,7 +160,7 @@ int tlfs_version_seal(struct inode *inode)
 		return 0;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)
-		err = tlfs_op_begin(fs, &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err) {
 		tlfs_mark_unsealed(inode);
 		return err;
@@ -298,7 +298,7 @@ static int copy_extents(struct tlfs_op *op, u64 ino, u64 oid, u64 version)
 
 static void need_commit(struct tlfs_op *op, struct inode *inode)
 {
-	if (xa_is_err(xa_store(&op->fs->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+	if (xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
 		op->fs->names_lost = true;
 }
 
@@ -474,7 +474,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, boo
 	r.buf = kmalloc(TLFS_CONFLICT_PART, GFP_NOFS);
 	if (!r.buf)
 		return -ENOMEM;
-	err = tlfs_op_begin(fs, &op);
+	err = tlfs_op_begin(&fs->main, &op);
 	if (err) {
 		kfree(r.buf);
 		return err;
@@ -530,11 +530,11 @@ void tlfs_history_work(struct work_struct *work)
 	sb_end_write(fs->sb);
 }
 
-int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item)
+int tlfs_lookup_version(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_version_item *item)
 {
 	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, version };
 	u16 size;
-	int err = tlfs_main_lookup(fs, &key, item, sizeof(*item), &size);
+	int err = tlfs_br_lookup(br, &key, item, sizeof(*item), &size);
 
 	if (!err && size != sizeof(*item))
 		err = -EUCLEAN;
@@ -559,7 +559,6 @@ static void fill_info(struct tlfs_version_info *info, u64 version, const struct 
 
 static long list_versions(struct inode *inode, struct tlfs_versions_arg __user *uarg)
 {
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_versions_arg arg;
 	struct tlfs_version_item item;
 	struct tlfs_version_info info;
@@ -575,7 +574,7 @@ static long list_versions(struct inode *inode, struct tlfs_versions_arg __user *
 	lineage = READ_ONCE(TLFS_I(inode)->lineage);
 	after = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, arg.start ? arg.start - 1 : 0 };
 	while (lineage && arg.filled < arg.count) {
-		err = tlfs_main_next(fs, &after, &key, &item, sizeof(item), &size);
+		err = tlfs_br_next(TLFS_BR(inode), &after, &key, &item, sizeof(item), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != lineage || key.type != TLFS_VERSION_KEY))) {
 			err = 0;
@@ -600,7 +599,7 @@ static long list_versions(struct inode *inode, struct tlfs_versions_arg __user *
 }
 
 struct version_view {
-	struct tlfs_fs *fs;
+	struct tlfs_branch *br;
 	u64 ino;
 	u64 lineage;
 	u64 version;
@@ -619,7 +618,7 @@ static int load_view(struct version_view *v, struct inode *inode)
 		return -ENOMEM;
 	for (j = v->version; j <= v->latest; j++) {
 		struct tlfs_version_item item;
-		int err = tlfs_lookup_version(v->fs, v->lineage, j, &item);
+		int err = tlfs_lookup_version(v->br, v->lineage, j, &item);
 
 		if (err)
 			return err;
@@ -630,7 +629,7 @@ static int load_view(struct version_view *v, struct inode *inode)
 
 static int find_in(struct version_view *v, u64 oid, u64 block, struct tlfs_ext *x)
 {
-	int err = tlfs_find_extent(v->fs, NULL, oid, block, x);
+	int err = tlfs_find_extent(v->br, NULL, oid, block, x);
 
 	if (err)
 		return err;
@@ -680,7 +679,7 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 
 static long read_extents(struct inode *inode, u64 version, u64 offset, u64 end, void __user *ubuf, void *kbuf)
 {
-	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage) };
+	struct version_view v = { TLFS_BR(inode), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage) };
 	struct page *page = NULL;
 	long done = 0;
 	u64 pos;
@@ -727,14 +726,14 @@ long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version
 
 	if (!arg->version || arg->version > READ_ONCE(ti->versions))
 		return -ENOENT;
-	err = tlfs_lookup_version(TLFS_FS(inode->i_sb), lineage, arg->version, &item);
+	err = tlfs_lookup_version(TLFS_BR(inode), lineage, arg->version, &item);
 	if (err)
 		return err;
 	size = le64_to_cpu(item.size);
 	if (arg->offset >= size)
 		return 0;
 	if (le64_to_cpu(item.flags) & TLFS_VERSION_LINES)
-		return tlfs_read_lines(TLFS_FS(inode->i_sb), lineage, arg->version, size, arg);
+		return tlfs_read_lines(TLFS_BR(inode), lineage, arg->version, size, arg);
 	return read_extents(inode, arg->version, arg->offset, arg->offset + min3(arg->len, size - arg->offset,
 		(u64)READ_LIMIT), u64_to_user_ptr(arg->buf), NULL);
 }
@@ -781,7 +780,7 @@ struct run {
 
 static int collect_runs(struct inode *inode, u64 version, u64 size, struct run **out, u32 *n)
 {
-	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage), version };
+	struct version_view v = { TLFS_BR(inode), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage), version };
 	u64 b, nb = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
 	u32 cap = 0;
 	int err = load_view(&v, inode);
@@ -871,7 +870,7 @@ int tlfs_revert_extents(struct inode *inode, u64 version, u64 size)
 	if (err)
 		return err;
 	filemap_invalidate_lock(inode->i_mapping);
-	err = tlfs_op_begin(fs, &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_apply_runs(&op, inode, &r));
 	truncate_inode_pages(inode->i_mapping, 0);

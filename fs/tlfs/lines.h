@@ -76,22 +76,22 @@ struct tlfs_edit_job {
 };
 
 void tlfs_free_order(struct tlfs_order *o);
-int tlfs_load_order(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o);
-int tlfs_read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
+int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o);
+int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);
-int tlfs_fill_lines(struct tlfs_fs *fs, u64 lineage, struct tlfs_order *o);
+int tlfs_fill_lines(struct tlfs_branch *br, u64 lineage, struct tlfs_order *o);
 int tlfs_content_prepare(struct inode *inode, char *content, u64 size, struct tlfs_edit_job **out);
 int tlfs_op_apply_content(struct tlfs_op *op, struct tlfs_edit_job *job);
 void tlfs_content_done(struct tlfs_edit_job *job);
 int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_point *at, struct tlfs_revert_arg *arg);
-char *tlfs_assemble_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size);
+char *tlfs_assemble_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size);
 int tlfs_add_hunk(struct tlfs_hunk **list, u32 *n, u32 *cap, struct tlfs_hunk h);
-int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
+int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
 	       struct tlfs_order *cur);
 void tlfs_free_conflicts(struct tlfs_edit_job *f);
 int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job *f, u64 group);
 int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version);
-int tlfs_read_conflict(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size);
+int tlfs_read_conflict(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size);
 int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state);
 
 #endif

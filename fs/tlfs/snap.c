@@ -14,7 +14,7 @@ static int next_snap(struct tlfs_fs *fs, struct tlfs_op *op, struct tlfs_key *af
 		     u16 *size)
 {
 	int err = op ? tlfs_op_next(op, after, key, buf, SNAP_ROOM, size) :
-		       tlfs_main_next(fs, after, key, buf, SNAP_ROOM, size);
+		       tlfs_br_next(&fs->main, after, key, buf, SNAP_ROOM, size);
 
 	if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 			       (key->objectid != TLFS_SNAP_OBJECTID || key->type != TLFS_SNAP_KEY)))
@@ -86,7 +86,7 @@ int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at)
 	u8 buf[SNAP_ROOM];
 	struct tlfs_snapshot *s = (struct tlfs_snapshot *)buf;
 	u16 size;
-	int err = tlfs_main_lookup(fs, &key, buf, SNAP_ROOM, &size);
+	int err = tlfs_br_lookup(&fs->main, &key, buf, SNAP_ROOM, &size);
 
 	if (err)
 		return err;
@@ -110,7 +110,7 @@ static int create(struct file *file, const char *name, u32 len, u64 *id)
 		return -ENOTDIR;
 	err = inode_permission(file_mnt_idmap(file), dir, MAY_WRITE);
 	if (!err)
-		err = tlfs_op_begin(fs, &op);
+		err = tlfs_op_begin(&fs->main, &op);
 	if (err)
 		return err;
 	err = find_snap(fs, &op, name, len, &key);
@@ -147,7 +147,7 @@ static int delete(struct file *file, const char *name, u32 len)
 	int err = inode_permission(file_mnt_idmap(file), dir, MAY_WRITE);
 
 	if (!err)
-		err = tlfs_op_begin(fs, &op);
+		err = tlfs_op_begin(&fs->main, &op);
 	if (err)
 		return err;
 	err = find_snap(fs, &op, name, len, &key);
@@ -231,12 +231,12 @@ long tlfs_read_at_ioctl(struct file *file, struct tlfs_read_at_arg __user *uarg)
 	ret = tlfs_snapshot_point(TLFS_FS(sb), arg.snapshot, &at);
 	if (ret)
 		return ret;
-	inode = tlfs_iget(sb, arg.ino);
+	inode = tlfs_iget_br(TLFS_BR(file_inode(file)), arg.ino);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 	ret = S_ISREG(inode->i_mode) ? inode_permission(file_mnt_idmap(file), inode, MAY_READ) : -EINVAL;
 	if (!ret)
-		ret = tlfs_version_before(TLFS_FS(sb), READ_ONCE(TLFS_I(inode)->lineage), &at, &version, &item);
+		ret = tlfs_version_before(TLFS_BR(inode), READ_ONCE(TLFS_I(inode)->lineage), &at, &version, &item);
 	if (!ret && !version)
 		ret = -ENOENT;
 	if (!ret) {

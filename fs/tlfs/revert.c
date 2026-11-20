@@ -100,7 +100,7 @@ static int load_current(struct tlfs_fs *fs, struct inode *dir, struct names *l)
 		const char *name;
 		u16 pos = 0;
 
-		err = tlfs_main_next(fs, &after, &key, buf, room, &size);
+		err = tlfs_br_next(TLFS_BR(dir), &after, &key, buf, room, &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != dir->i_ino || key.type != TLFS_DIRINDEX_KEY))) {
 			err = 0;
@@ -159,7 +159,7 @@ static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target
 		const struct tlfs_dir_change *c = (const struct tlfs_dir_change *)buf;
 		bool after_point;
 
-		err = tlfs_main_next(fs, &after, &key, buf, room, &size);
+		err = tlfs_br_next(TLFS_BR(dir), &after, &key, buf, room, &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != dir->i_ino || key.type != TLFS_DIRLOG_KEY))) {
 			err = 0;
@@ -205,7 +205,7 @@ static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target
 	return err;
 }
 
-static bool get_inode_exists(struct super_block *sb, u64 ino);
+static bool get_inode_exists(struct tlfs_branch *br, u64 ino);
 
 static int add_action(struct plan_dir *p, bool add, const struct name_ent *e, struct inode *inode)
 {
@@ -220,14 +220,14 @@ static int add_action(struct plan_dir *p, bool add, const struct name_ent *e, st
 	return 0;
 }
 
-static struct inode *get_inode(struct super_block *sb, u64 ino)
+static struct inode *get_inode(struct tlfs_branch *br, u64 ino)
 {
-	struct inode *inode = tlfs_iget(sb, ino);
+	struct inode *inode = tlfs_iget_br(br, ino);
 
 	return IS_ERR(inode) ? NULL : inode;
 }
 
-static int plan_names(struct super_block *sb, struct plan_dir *p, struct tlfs_revert_arg *arg)
+static int plan_names(struct tlfs_branch *br, struct plan_dir *p, struct tlfs_revert_arg *arg)
 {
 	u32 i;
 	int err = 0;
@@ -241,8 +241,8 @@ static int plan_names(struct super_block *sb, struct plan_dir *p, struct tlfs_re
 		w = find_name(&p->want, c->name, c->len);
 		if (w && w->ino == c->ino)
 			continue;
-		inode = get_inode(sb, c->ino);
-		if (inode && w && S_ISREG(inode->i_mode) && !get_inode_exists(sb, w->ino)) {
+		inode = get_inode(br, c->ino);
+		if (inode && w && S_ISREG(inode->i_mode) && !get_inode_exists(br, w->ino)) {
 			w->ino = c->ino;
 			iput(inode);
 			continue;
@@ -266,7 +266,7 @@ static int plan_names(struct super_block *sb, struct plan_dir *p, struct tlfs_re
 		c = find_name(&p->cur, w->name, w->len);
 		if (c && c->ino == w->ino)
 			continue;
-		inode = get_inode(sb, w->ino);
+		inode = get_inode(br, w->ino);
 		if (!inode || S_ISDIR(inode->i_mode) || (!inode->i_nlink && !TLFS_I(inode)->retired)) {
 			arg->skipped++;
 			w->used = false;
@@ -279,16 +279,16 @@ static int plan_names(struct super_block *sb, struct plan_dir *p, struct tlfs_re
 	return err;
 }
 
-static bool get_inode_exists(struct super_block *sb, u64 ino)
+static bool get_inode_exists(struct tlfs_branch *br, u64 ino)
 {
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item it;
 	u16 size;
 
-	return !tlfs_main_lookup(TLFS_FS(sb), &key, &it, sizeof(it), &size);
+	return !tlfs_br_lookup(br, &key, &it, sizeof(it), &size);
 }
 
-int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point *at, u64 *version,
+int tlfs_version_before(struct tlfs_branch *br, u64 lineage, const struct tlfs_point *at, u64 *version,
 			struct tlfs_version_item *out)
 {
 	struct tlfs_key after = { lineage, TLFS_VERSION_KEY - 1, ~0ULL }, key;
@@ -298,7 +298,7 @@ int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point
 
 	*version = 0;
 	for (;;) {
-		err = tlfs_main_next(fs, &after, &key, &item, sizeof(item), &size);
+		err = tlfs_br_next(br, &after, &key, &item, sizeof(item), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != lineage || key.type != TLFS_VERSION_KEY)))
 			return 0;
@@ -312,9 +312,8 @@ int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point
 	}
 }
 
-static int plan_contents(struct super_block *sb, struct plan_dir *p)
+static int plan_contents(struct tlfs_branch *br, struct plan_dir *p)
 {
-	struct tlfs_fs *fs = TLFS_FS(sb);
 	u32 i;
 	int err = 0;
 
@@ -330,7 +329,7 @@ static int plan_contents(struct super_block *sb, struct plan_dir *p)
 
 		if (!w->used || w->type != DT_REG)
 			continue;
-		inode = get_inode(sb, w->ino);
+		inode = get_inode(br, w->ino);
 		if (!inode)
 			continue;
 		inode_lock(inode);
@@ -338,14 +337,14 @@ static int plan_contents(struct super_block *sb, struct plan_dir *p)
 		if (!err)
 			err = filemap_write_and_wait(inode->i_mapping);
 		if (!err && !(TLFS_I(inode)->flags & FS_NOCOW_FL) && TLFS_I(inode)->lineage)
-			err = tlfs_version_before(fs, TLFS_I(inode)->lineage, &p->at, &version, &item);
+			err = tlfs_version_before(br, TLFS_I(inode)->lineage, &p->at, &version, &item);
 		else
 			version = 0;
 		if (!err && version && version < TLFS_I(inode)->versions) {
 			c->inode = inode;
 			c->lines = le64_to_cpu(item.flags) & TLFS_VERSION_LINES;
 			if (c->lines) {
-				char *text = tlfs_assemble_lines(fs, TLFS_I(inode)->lineage, version, le64_to_cpu(item.size));
+				char *text = tlfs_assemble_lines(br, TLFS_I(inode)->lineage, version, le64_to_cpu(item.size));
 
 				err = IS_ERR(text) ? PTR_ERR(text) :
 						     tlfs_content_prepare(inode, text, le64_to_cpu(item.size), &c->job);
@@ -368,7 +367,7 @@ static int apply(struct tlfs_fs *fs, struct inode *dir, struct plan_dir *p, stru
 	u8 *buf = kmalloc(TLFS_MAX_ITEM, GFP_KERNEL);
 	struct tlfs_op op;
 	u32 i;
-	int err = buf ? tlfs_op_begin(fs, &op) : -ENOMEM;
+	int err = buf ? tlfs_op_begin(TLFS_BR(dir), &op) : -ENOMEM;
 
 	if (err) {
 		kfree(buf);
@@ -447,9 +446,9 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 	if (!err)
 		err = load_target(fs, dir, by, target, at, &p);
 	if (!err)
-		err = plan_names(dir->i_sb, &p, arg);
+		err = plan_names(TLFS_BR(dir), &p, arg);
 	if (!err)
-		err = plan_contents(dir->i_sb, &p);
+		err = plan_contents(TLFS_BR(dir), &p);
 	if (!err) {
 		locked = kvcalloc(p.nacts + p.nfiles + 1, sizeof(*locked), GFP_KERNEL);
 		err = locked ? 0 : -ENOMEM;

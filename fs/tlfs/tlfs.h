@@ -32,6 +32,17 @@ struct tlfs_tree {
 	bool moved;
 };
 
+struct tlfs_fs;
+
+struct tlfs_branch {
+	struct tlfs_fs *fs;
+	u64 id;
+	struct tlfs_tree tree;
+	struct xarray name_changed;
+	struct xarray vers_changed;
+	struct xarray lines_pending;
+};
+
 struct tlfs_fs {
 	struct super_block *sb;
 	struct tlfs_super super;
@@ -49,7 +60,7 @@ struct tlfs_fs {
 	struct delayed_work commit_work;
 
 	struct tlfs_tree roots;
-	struct tlfs_tree main;
+	struct tlfs_branch main;
 
 	struct mutex alloc_lock;
 	u64 total_blocks;
@@ -65,7 +76,6 @@ struct tlfs_fs {
 	u64 next_snapshot;
 	struct list_head watchers;
 	struct mutex edit_lock;
-	struct xarray lines_pending;
 	struct work_struct lines_work;
 	u64 next_seq;
 	u64 history_limit;
@@ -85,8 +95,6 @@ struct tlfs_fs {
 	u64 *log_blocks;
 	unsigned int log_nblocks;
 	unsigned int log_cap;
-	struct xarray name_changed;
-	struct xarray vers_changed;
 	bool names_lost;
 	bool stopping;
 
@@ -102,6 +110,7 @@ struct tlfs_fs {
 
 struct tlfs_inode {
 	struct inode vfs;
+	struct tlfs_branch *br;
 	u32 flags;
 	u64 disk_size;
 	struct timespec64 btime;
@@ -134,6 +143,7 @@ struct tlfs_ext {
 
 struct tlfs_op {
 	struct tlfs_fs *fs;
+	struct tlfs_branch *br;
 	u64 before;
 	bool changed;
 };
@@ -146,6 +156,11 @@ static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
 static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 {
 	return container_of(inode, struct tlfs_inode, vfs);
+}
+
+static inline struct tlfs_branch *TLFS_BR(struct inode *inode)
+{
+	return TLFS_I(inode)->br;
 }
 
 #define tlfs_err(sb, fmt, ...) pr_err("tlfs (%s): " fmt "\n", (sb)->s_id, ##__VA_ARGS__)
@@ -188,7 +203,7 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 
-int tlfs_op_begin(struct tlfs_fs *fs, struct tlfs_op *op);
+int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_end(struct tlfs_op *op, int err);
 int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
@@ -196,11 +211,14 @@ int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_k
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace);
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key);
-int tlfs_main_lookup(struct tlfs_fs *fs, const struct tlfs_key *key, void *out, u16 room, u16 *size);
-int tlfs_main_next(struct tlfs_fs *fs, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
+int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		   u16 *size);
 
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
+struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);
+struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino);
+bool tlfs_in_memory(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev);
 void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
@@ -210,7 +228,7 @@ int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *t
 void tlfs_evict_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
-int tlfs_find_extent(struct tlfs_fs *fs, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
+int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
 int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
 void tlfs_unpend(struct inode *inode, u64 first, u64 end);
@@ -238,9 +256,10 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
 int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born);
 u64 tlfs_history_used(struct tlfs_fs *fs);
-int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item);
+int tlfs_lookup_version(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_version_item *item);
 int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
-long tlfs_read_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size, const struct tlfs_read_version_arg *arg);
+long tlfs_read_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size,
+		     const struct tlfs_read_version_arg *arg);
 void tlfs_lines_queue(struct inode *inode);
 struct tlfs_lines_arg;
 long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg);
@@ -268,7 +287,7 @@ static inline u64 tlfs_ns(const struct tlfs_timespec *t)
 	return le64_to_cpu(t->sec) * NSEC_PER_SEC + le32_to_cpu(t->nsec);
 }
 
-int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point *at, u64 *version,
+int tlfs_version_before(struct tlfs_branch *br, u64 lineage, const struct tlfs_point *at, u64 *version,
 			struct tlfs_version_item *out);
 int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at);
 struct tlfs_runs {

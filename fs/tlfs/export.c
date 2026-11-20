@@ -10,7 +10,7 @@ static bool reclaimed(struct inode *inode)
 	u16 size;
 
 	return TLFS_I(inode)->retired &&
-	       tlfs_main_lookup(TLFS_FS(inode->i_sb), &key, &value, sizeof(value), &size) == -ENOENT;
+	       tlfs_br_lookup(TLFS_BR(inode), &key, &value, sizeof(value), &size) == -ENOENT;
 }
 
 static struct inode *get_inode(struct super_block *sb, u64 ino, u32 generation)
@@ -43,7 +43,7 @@ static struct dentry *tlfs_get_parent(struct dentry *child)
 {
 	struct inode *dir = d_inode(child);
 
-	return d_obtain_alias(tlfs_iget(dir->i_sb, TLFS_I(dir)->parent));
+	return d_obtain_alias(tlfs_iget_br(TLFS_BR(dir), TLFS_I(dir)->parent));
 }
 
 const struct export_operations tlfs_export_ops = {

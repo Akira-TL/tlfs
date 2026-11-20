@@ -111,7 +111,7 @@ static const char *line_at(const char *text, u32 len, u32 k, u32 *n)
 	return s;
 }
 
-static int add_conflict(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
+static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
 			const struct tlfs_edit_range *r, u8 kind)
 {
 	struct tlfs_conflict_rec *c, *more;
@@ -157,7 +157,7 @@ static int add_conflict(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct
 			err = -ENOMEM;
 		for (i = 0; !err && i < c->nrecs; i++) {
 			c->recs[i] = m->c->rec[lo + i];
-			err = tlfs_read_line(fs, NULL, lineage, c->recs[i], c->theirs + c->theirs_len, &len, &id);
+			err = tlfs_read_line(br, NULL, lineage, c->recs[i], c->theirs + c->theirs_len, &len, &id);
 			c->theirs_len += len;
 			if (!err)
 				c->theirs[c->theirs_len++] = '\n';
@@ -167,7 +167,7 @@ static int add_conflict(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct
 	return err;
 }
 
-static int merge_range(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
+static int merge_range(struct tlfs_branch *br, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
 		       const struct tlfs_edit_range *r)
 {
 	const char *text = f->text + r->text;
@@ -189,7 +189,7 @@ static int merge_range(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct 
 				return 0;
 		}
 		if (hi > lo && r->lines) {
-			int err = add_conflict(fs, lineage, m, f, r, TLFS_CONFLICT_HINT);
+			int err = add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_HINT);
 
 			if (err)
 				return err;
@@ -210,7 +210,7 @@ static int merge_range(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct 
 	}
 	if (!r->lines) {
 		if (modified)
-			return add_conflict(fs, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
+			return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 		for (k = 0; k < c; k++)
 			if (m->at[s + k] >= 0) {
 				int err = emit(m, m->at[s + k], 1, NULL, 0, 0);
@@ -230,7 +230,7 @@ static int merge_range(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct 
 				clash = true;
 		}
 		if (clash)
-			return add_conflict(fs, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
+			return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 		for (k = 0; k < c; k++) {
 			const char *l = line_at(text, r->len, k, &n);
 			int err;
@@ -244,7 +244,7 @@ static int merge_range(struct tlfs_fs *fs, u64 lineage, struct merge *m, struct 
 		return 0;
 	}
 	if (changed || !together)
-		return add_conflict(fs, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
+		return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 	return emit(m, m->at[s], c, text, r->len, r->lines);
 }
 
@@ -257,7 +257,7 @@ static int cmp_out(const void *a, const void *b)
 	return (x->h.del > 0) - (y->h.del > 0);
 }
 
-int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
+int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
 	       struct tlfs_order *cur)
 {
 	struct merge m = { base, cur };
@@ -273,7 +273,7 @@ int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct 
 		if (r->start < oi || r->start > base->n || r->count > base->n - r->start)
 			err = r->start < oi ? -EINVAL : -ERANGE;
 		else
-			err = merge_range(fs, lineage, &m, f, r);
+			err = merge_range(br, lineage, &m, f, r);
 		oi = r->start + r->count;
 	}
 	if (!err) {
@@ -386,7 +386,7 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 	return err;
 }
 
-int tlfs_read_conflict(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size)
+int tlfs_read_conflict(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size)
 {
 	u8 *buf = NULL;
 	u32 part;
@@ -404,7 +404,7 @@ int tlfs_read_conflict(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 
 		}
 		buf = more;
 		err = op ? tlfs_op_lookup(op, &key, buf + *size, TLFS_CONFLICT_PART, &got) :
-			   tlfs_main_lookup(fs, &key, buf + *size, TLFS_CONFLICT_PART, &got);
+			   tlfs_br_lookup(br, &key, buf + *size, TLFS_CONFLICT_PART, &got);
 		if (err == -ENOENT && part) {
 			err = 0;
 			break;
@@ -476,13 +476,13 @@ int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage
 		if ((key.offset & 0xff) || size < sizeof(*h) || h->state != TLFS_CONFLICT_OPEN || !h->nrecs)
 			continue;
 		if (!loaded) {
-			err = tlfs_load_order(op->fs, op, lineage, version, &o);
+			err = tlfs_load_order(op->br, op, lineage, version, &o);
 			if (!err)
 				sort(o.rec, o.n, sizeof(u64), cmp_u64, NULL);
 			loaded = true;
 		}
 		if (!err)
-			err = tlfs_read_conflict(op->fs, op, lineage, key.offset >> 8, &blob, &bsize);
+			err = tlfs_read_conflict(op->br, op, lineage, key.offset >> 8, &blob, &bsize);
 		if (err)
 			break;
 		for (k = 0; k < le32_to_cpu(h->nrecs) && !touched; k++) {
@@ -504,7 +504,6 @@ int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage
 long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *uarg)
 {
 	struct inode *inode = file_inode(file);
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage);
 	struct tlfs_key after, key;
 	struct tlfs_conflicts_arg arg;
@@ -525,7 +524,7 @@ long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *u
 		u64 bsize, id;
 		u32 text;
 
-		err = tlfs_main_next(fs, &after, &key, &h, sizeof(h), &size);
+		err = tlfs_br_next(TLFS_BR(file_inode(file)), &after, &key, &h, sizeof(h), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != lineage || key.type != TLFS_CONFLICT_KEY))) {
 			err = 0;
@@ -535,7 +534,7 @@ long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *u
 			break;
 		id = key.offset >> 8;
 		after = (struct tlfs_key){ lineage, TLFS_CONFLICT_KEY, key.offset | 0xff };
-		err = tlfs_read_conflict(fs, NULL, lineage, id, &blob, &bsize);
+		err = tlfs_read_conflict(TLFS_BR(file_inode(file)), NULL, lineage, id, &blob, &bsize);
 		if (err)
 			break;
 		h = *(struct tlfs_conflict *)blob;
