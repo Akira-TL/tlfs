@@ -802,7 +802,7 @@ static int convert_one(struct inode *inode, u64 v)
 		err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err) {
 		free_plan(&p);
-		return err;
+		return err == -ENOENT ? 0 : err;
 	}
 	if (READ_ONCE(TLFS_I(inode)->lineage) != lineage || !owns(&op, lineage, inode->i_ino))
 		goto out;
