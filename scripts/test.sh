@@ -5,6 +5,21 @@ kbuild=${TLFS_KBUILD:-$root/../logs/kbuild-tlfs}
 kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 busybox=${BUSYBOX:-$(command -v busybox)}
 work="${TLFS_TEST_RUN:-$root/logs/test}"
+shards=${TLFS_TEST_SHARDS:-2}
+if [ $# -eq 0 ] && [ "$shards" -gt 1 ]; then
+  mapfile -t all < <(ls "$root/tests/cases" | sed 's/\.sh$//')
+  for ((s = 0; s < shards; s++)); do
+    part=()
+    for ((i = s; i < ${#all[@]}; i += shards)); do part+=("${all[i]}"); done
+    TLFS_TEST_RUN="$work-$s" TLFS_TEST_SHARDS=1 bash "$0" "${part[@]}" >"$work-$s.log" 2>&1 &
+  done
+  wait || true
+  cat "$work"-*.log | grep "^tlfstest: \(PASS\|FAIL\)" | sort
+  grep -h "^elapsed" "$work"-*.log
+  done=$(grep -l '^tlfstest: done' "$work"-*/results.txt | wc -l)
+  ! grep -q "^tlfstest: FAIL" "$work"-*.log && [ "$done" -eq "$shards" ]
+  exit
+fi
 rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases,extra}
 cd "$work/initramfs"
 cp "$busybox" bin/busybox
