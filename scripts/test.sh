@@ -6,8 +6,13 @@ kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 busybox=${BUSYBOX:-$(command -v busybox)}
 work="${TLFS_TEST_RUN:-$root/logs/test}"
 shards=${TLFS_TEST_SHARDS:-2}
-if [ $# -eq 0 ] && [ "$shards" -gt 1 ]; then
+if [ "${1:-}" = "-g" ] && [ $# -eq 2 ]; then
+  mapfile -t all <"$root/tests/groups/$2"
+  set -- "${all[@]}"
+elif [ $# -eq 0 ]; then
   mapfile -t all < <(ls "$root/tests/cases" | sed 's/\.sh$//')
+fi
+if [ -n "${all+x}" ] && [ "$shards" -gt 1 ]; then
   for ((s = 0; s < shards; s++)); do
     part=()
     for ((i = s; i < ${#all[@]}; i += shards)); do part+=("${all[i]}"); done
