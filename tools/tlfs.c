@@ -34,6 +34,9 @@ static int usage(void)
 			"       tlfs branch create [-p parent] <name> <any path on the volume>\n"
 			"       tlfs branch delete <name> <any path on the volume>\n"
 			"       tlfs branch list <any path on the volume>\n"
+			"       tlfs worktree add [-b branch] <source directory> <new directory>\n"
+			"       tlfs worktree remove <worktree directory>\n"
+			"       tlfs worktree list <any path on the volume>\n"
 			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
@@ -667,6 +670,109 @@ static int cmd_branch(int argc, char **argv)
 	return 0;
 }
 
+static int worktree_add(const char *branch, const char *src, const char *path)
+{
+	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_ADD };
+	char *full;
+	int sfd, fd, made = 0, rc = 1;
+
+	if (mkdir(path, 0755) == 0)
+		made = 1;
+	else if (errno != EEXIST)
+		return fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno)), 1;
+	sfd = open(src, O_RDONLY | O_DIRECTORY);
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	full = realpath(path, NULL);
+	if (sfd < 0 || fd < 0 || !full) {
+		fprintf(stderr, "tlfs: worktree add: %s\n", strerror(errno));
+		goto out;
+	}
+	arg.src_fd = sfd;
+	arg.path = (uintptr_t)full;
+	arg.path_len = (uint32_t)strlen(full);
+	if (branch) {
+		arg.name = (uintptr_t)branch;
+		arg.name_len = (uint32_t)strlen(branch);
+	}
+	if (ioctl(fd, TLFS_IOC_WORKTREE, &arg)) {
+		fprintf(stderr, "tlfs: worktree add %s %s: %s\n", src, path, strerror(errno));
+		goto out;
+	}
+	if (arg.flags & TLFS_WORKTREE_GIT)
+		fprintf(stderr, "tlfs: warning: %s contains .git; a system worktree treats it as ordinary files, "
+				"use git worktree for git repositories\n", src);
+	printf("worktree %s  branch %llu\n", full, (unsigned long long)arg.branch);
+	rc = 0;
+out:
+	if (sfd >= 0)
+		close(sfd);
+	if (fd >= 0)
+		close(fd);
+	if (rc && made)
+		rmdir(path);
+	free(full);
+	return rc;
+}
+
+static int worktree_remove(const char *path)
+{
+	char *dcopy = strdup(path), *bcopy = strdup(path), *base;
+	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_REMOVE };
+	int fd = -1, rc = 1;
+
+	if (!dcopy || !bcopy)
+		goto out;
+	base = basename(bcopy);
+	fd = open_file(dirname(dcopy));
+	if (fd < 0)
+		goto out;
+	arg.name = (uintptr_t)base;
+	arg.name_len = (uint32_t)strlen(base);
+	if (ioctl(fd, TLFS_IOC_WORKTREE, &arg))
+		fprintf(stderr, "tlfs: worktree remove %s: %s\n", path, strerror(errno));
+	else
+		rc = 0;
+out:
+	if (fd >= 0)
+		close(fd);
+	free(dcopy);
+	free(bcopy);
+	return rc;
+}
+
+static int worktree_list(const char *path)
+{
+	static struct tlfs_worktree_info buf[BATCH];
+	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_LIST, .list = (uintptr_t)buf, .count = BATCH };
+	int fd = open_file(path);
+
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, TLFS_IOC_WORKTREE, &arg)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		close(fd);
+		return 1;
+	}
+	for (unsigned int i = 0; i < arg.filled; i++)
+		printf("worktree %.*s  branch %llu  root %llu\n", (int)buf[i].path_len, buf[i].path,
+		       (unsigned long long)buf[i].branch, (unsigned long long)buf[i].root);
+	close(fd);
+	return 0;
+}
+
+static int cmd_worktree(int argc, char **argv)
+{
+	if (argc == 2 && !strcmp(argv[0], "list"))
+		return worktree_list(argv[1]);
+	if (argc == 2 && !strcmp(argv[0], "remove"))
+		return worktree_remove(argv[1]);
+	if (argc == 3 && !strcmp(argv[0], "add"))
+		return worktree_add(NULL, argv[1], argv[2]);
+	if (argc == 5 && !strcmp(argv[0], "add") && !strcmp(argv[1], "-b"))
+		return worktree_add(argv[2], argv[3], argv[4]);
+	return usage();
+}
+
 static int cmd_versions(const char *path, const char *mode)
 {
 	int fd = open_file(path), flags = 0, rc = 0;
@@ -758,6 +864,8 @@ int main(int argc, char **argv)
 		return cmd_ls_snapshot(argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-s"))
 		return cmd_cat_snapshot(argv[3], argv[4]);
+	if (argc >= 4 && !strcmp(argv[1], "worktree"))
+		return cmd_worktree(argc - 2, argv + 2);
 	if (argc >= 4 && !strcmp(argv[1], "branch"))
 		return cmd_branch(argc - 2, argv + 2);
 	if (argc == 3 && !strcmp(argv[1], "df"))

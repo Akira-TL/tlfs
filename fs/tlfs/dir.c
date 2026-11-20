@@ -121,6 +121,8 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 		inode = tlfs_iget_br(TLFS_BR(dir), e.ino);
 	else if (err != -ENOENT)
 		inode = ERR_PTR(err);
+	if (!IS_ERR_OR_NULL(inode) && TLFS_I(inode)->worktree)
+		inode = tlfs_worktree_enter(inode);
 	return d_splice_alias(inode, dentry);
 }
 
@@ -283,7 +285,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		err = tlfs_op_write_inode(&op, dir, false);
 	}
 	if (!err) {
-		op.fs->inode_count++;
+		op.br->inode_count++;
 		names_changed(&op, inode);
 	}
 	err = tlfs_op_end(&op, err);
@@ -336,7 +338,7 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	if (!err)
 		err = tlfs_op_add_orphan(&op, inode);
 	if (!err) {
-		op.fs->inode_count++;
+		op.br->inode_count++;
 		names_changed(&op, inode);
 	}
 	err = tlfs_op_end(&op, err);
@@ -372,6 +374,19 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	ihold(inode);
 	d_instantiate(dentry, inode);
 	return 0;
+}
+
+int tlfs_dir_find(struct inode *dir, const struct qstr *name, u64 *ino)
+{
+	u8 *buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	struct entry e;
+	u16 size, at;
+	int err = buf ? find_entry(NULL, dir, name, buf, &e, &size, &at) : -ENOMEM;
+
+	if (!err)
+		*ino = e.ino;
+	kfree(buf);
+	return err;
 }
 
 int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
@@ -440,6 +455,8 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(dentry);
 
+	if (TLFS_BR(inode) != TLFS_BR(dir))
+		return -EBUSY;
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
 		tlfs_version_seal(inode);
 	return drop_entry(dir, dentry);
@@ -447,6 +464,8 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 
 static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
+	if (TLFS_BR(d_inode(dentry)) != TLFS_BR(dir))
+		return -EBUSY;
 	if (d_inode(dentry)->i_size)
 		return -ENOTEMPTY;
 	return drop_entry(dir, dentry);
@@ -570,6 +589,8 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		return -EINVAL;
 	if (TLFS_BR(old_dir) != TLFS_BR(new_dir))
 		return -EXDEV;
+	if (TLFS_BR(old) != TLFS_BR(old_dir) || (new && TLFS_BR(new) != TLFS_BR(new_dir)))
+		return -EBUSY;
 	if (!(flags & RENAME_EXCHANGE) && new && S_ISDIR(new->i_mode) && new->i_size)
 		return -ENOTEMPTY;
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);

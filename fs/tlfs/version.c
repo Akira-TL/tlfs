@@ -58,7 +58,7 @@ int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count,
 		err = tlfs_put_extent(op, ti->history, first, count, bytenr, flags);
 	if (!err) {
 		note_change(op->br, inode->i_ino, ti->versions);
-		op->fs->history_blocks += count;
+		op->br->history_blocks += count;
 		tlfs_history_check(op->fs);
 	}
 	return err;
@@ -201,7 +201,7 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 	u64 blocks = 0;
 	int err = item->history ? tlfs_op_delete_object(op, le64_to_cpu(item->history), &blocks) : 0;
 
-	op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+	op->br->history_blocks -= min(blocks, op->br->history_blocks);
 	if (!err)
 		err = tlfs_op_delete(op, &key);
 	if (err == -ENOENT)
@@ -292,7 +292,7 @@ static int copy_extents(struct tlfs_op *op, u64 ino, u64 oid, u64 version)
 			err = tlfs_put_extent(op, oid, key.offset + 1 - count, count, bytenr, le64_to_cpu(ext.flags));
 		if (err)
 			return err;
-		op->fs->history_blocks += count;
+		op->br->history_blocks += count;
 	}
 }
 
@@ -350,9 +350,27 @@ int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode)
 	return tlfs_op_write_inode(op, inode, false);
 }
 
+void tlfs_volume_counts(struct tlfs_fs *fs, u64 *inodes, u64 *history, u64 *lines)
+{
+	struct tlfs_branch *br;
+	unsigned long id;
+
+	*inodes = *history = *lines = 0;
+	rcu_read_lock();
+	xa_for_each(&fs->branches, id, br) {
+		*inodes += READ_ONCE(br->inode_count);
+		*history += READ_ONCE(br->history_blocks);
+		*lines += READ_ONCE(br->line_bytes);
+	}
+	rcu_read_unlock();
+}
+
 u64 tlfs_history_used(struct tlfs_fs *fs)
 {
-	return READ_ONCE(fs->history_blocks) + READ_ONCE(fs->line_bytes) / TLFS_BLOCK_SIZE;
+	u64 inodes, history, lines;
+
+	tlfs_volume_counts(fs, &inodes, &history, &lines);
+	return history + lines / TLFS_BLOCK_SIZE;
 }
 
 static bool want_trim(struct tlfs_fs *fs)

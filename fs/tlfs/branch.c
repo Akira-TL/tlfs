@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/capability.h>
+#include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
@@ -25,8 +26,10 @@ static void branch_free(struct tlfs_branch *br)
 	xa_destroy(&br->name_changed);
 	xa_destroy(&br->vers_changed);
 	xa_destroy(&br->lines_pending);
+	if (br->dev)
+		free_anon_bdev(br->dev);
 	if (br != &br->fs->main)
-		kfree(br);
+		kfree_rcu(br, rcu);
 }
 
 static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
@@ -38,6 +41,11 @@ static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
 	br->ctime.tv_nsec = le32_to_cpu(it->ctime.nsec);
 	br->name_len = min_t(u8, it->name_len, TLFS_BRANCH_NAME_LEN);
 	memcpy(br->name, it->name, br->name_len);
+	if (br == &br->fs->main)
+		return;
+	br->inode_count = le64_to_cpu(it->inode_count);
+	br->history_blocks = le64_to_cpu(it->history_blocks);
+	br->line_bytes = le64_to_cpu(it->line_bytes);
 }
 
 static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
@@ -53,6 +61,9 @@ static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
 	it->ctime.nsec = cpu_to_le32(br->ctime.tv_nsec);
 	it->name_len = br->name_len;
 	memcpy(it->name, br->name, br->name_len);
+	it->inode_count = cpu_to_le64(br->inode_count);
+	it->history_blocks = cpu_to_le64(br->history_blocks);
+	it->line_bytes = cpu_to_le64(br->line_bytes);
 }
 
 int tlfs_branches_load(struct tlfs_fs *fs)
@@ -77,6 +88,11 @@ int tlfs_branches_load(struct tlfs_fs *fs)
 			if (!br)
 				return -ENOMEM;
 			tlfs_branch_init(fs, br, key.objectid);
+			err = get_anon_bdev(&br->dev);
+			if (err) {
+				kfree(br);
+				return err;
+			}
 		}
 		main |= br == &fs->main;
 		from_item(br, &it);
@@ -146,7 +162,7 @@ static struct tlfs_branch *by_name(struct tlfs_fs *fs, const char *name, u32 len
 	return NULL;
 }
 
-static int create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id)
+int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id)
 {
 	struct tlfs_branch *br;
 	struct tlfs_op op;
@@ -158,8 +174,12 @@ static int create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *na
 	br = kzalloc(sizeof(*br), GFP_KERNEL);
 	if (!br)
 		return -ENOMEM;
-	err = tlfs_op_begin(parent, &op);
+	err = get_anon_bdev(&br->dev);
+	if (!err)
+		err = tlfs_op_begin(parent, &op);
 	if (err) {
+		if (br->dev)
+			free_anon_bdev(br->dev);
 		kfree(br);
 		return err;
 	}
@@ -176,6 +196,9 @@ static int create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *na
 		ktime_get_real_ts64(&br->ctime);
 		br->name_len = len;
 		memcpy(br->name, name, len);
+		br->inode_count = parent->inode_count;
+		br->history_blocks = parent->history_blocks;
+		br->line_bytes = parent->line_bytes;
 		br->fresh = true;
 		fs->changed = true;
 		err = xa_err(xa_store(&fs->branches, br->id, br, GFP_NOFS));
@@ -196,7 +219,7 @@ static int delete(struct tlfs_fs *fs, struct tlfs_branch *br)
 
 	if (br == &fs->main)
 		return -EINVAL;
-	if (atomic_read(&br->inodes))
+	if (atomic_read(&br->inodes) || tlfs_worktree_uses(fs, br->id))
 		return -EBUSY;
 	err = tlfs_tx_begin(fs);
 	if (err)
@@ -264,7 +287,7 @@ static int change(struct file *file, struct tlfs_branch_arg *arg)
 	mutex_lock(&fs->branch_lock);
 	if (arg->op == TLFS_BRANCH_CREATE) {
 		br = arg->parent ? xa_load(&fs->branches, arg->parent) : TLFS_BR(file_inode(file));
-		err = br ? create(fs, br, name, arg->name_len, &arg->id) : -ENOENT;
+		err = br ? tlfs_branch_create(fs, br, name, arg->name_len, &arg->id) : -ENOENT;
 	} else {
 		br = by_name(fs, name, arg->name_len);
 		err = br ? delete(fs, br) : -ENOENT;

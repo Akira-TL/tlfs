@@ -297,6 +297,37 @@ struct tlfs_branch_arg {
 	__u32 filled;
 };
 
+#define TLFS_WORKTREE_ADD	1
+#define TLFS_WORKTREE_REMOVE	2
+#define TLFS_WORKTREE_LIST	3
+#define TLFS_WORKTREE_GIT	1
+
+struct tlfs_worktree_info {
+	__u64 ino;
+	__u64 branch;
+	__u64 root;
+	__u64 link_branch;
+	__u32 path_len;
+	__u32 reserved;
+	char path[512];
+};
+
+struct tlfs_worktree_arg {
+	__u32 op;
+	__u32 flags;
+	__s32 src_fd;
+	__u32 name_len;
+	__u64 name;
+	__u64 path;
+	__u32 path_len;
+	__u32 count;
+	__u64 branch;
+	__u64 list;
+	__u64 start;
+	__u32 filled;
+	__u32 reserved;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -319,6 +350,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_READ_AT	_IOW('T', 0xec, struct tlfs_read_at_arg)
 #define TLFS_IOC_HISTORY	_IOWR('T', 0xed, struct tlfs_history_arg)
 #define TLFS_IOC_BRANCH		_IOWR('T', 0xee, struct tlfs_branch_arg)
+#define TLFS_IOC_WORKTREE	_IOWR('T', 0xef, struct tlfs_worktree_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

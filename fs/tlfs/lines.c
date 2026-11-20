@@ -44,9 +44,9 @@ void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16
 	if (!is_line_item(key->type))
 		return;
 	if (sign > 0)
-		op->fs->line_bytes += size;
+		op->br->line_bytes += size;
 	else
-		op->fs->line_bytes -= min_t(u64, size, op->fs->line_bytes);
+		op->br->line_bytes -= min_t(u64, size, op->br->line_bytes);
 }
 
 static int put_item(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size)
@@ -677,7 +677,7 @@ static int drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 		if (!item.history)
 			continue;
 		err = tlfs_op_delete_object(op, le64_to_cpu(item.history), &blocks);
-		op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+		op->br->history_blocks -= min(blocks, op->br->history_blocks);
 		item.history = 0;
 		if (!err)
 			err = tlfs_op_put(op, &key, &item, sizeof(item), true);
@@ -867,8 +867,10 @@ void tlfs_lines_queue(struct inode *inode)
 void tlfs_lines_work(struct work_struct *work)
 {
 	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, lines_work);
+	struct inode **todo = NULL, **more;
 	struct tlfs_branch *br;
 	unsigned long id, ino;
+	u32 n = 0, cap = 0, i;
 	void *entry;
 	int err;
 
@@ -877,22 +879,32 @@ void tlfs_lines_work(struct work_struct *work)
 	mutex_lock(&fs->branch_lock);
 	xa_for_each(&fs->branches, id, br) {
 		xa_for_each(&br->lines_pending, ino, entry) {
-			struct inode *inode;
+			struct inode *inode = tlfs_ilookup(br, ino);
 
 			xa_erase(&br->lines_pending, ino);
-			if (READ_ONCE(fs->stopping))
-				break;
-			inode = tlfs_ilookup(br, ino);
 			if (!inode)
 				continue;
-			err = convert_inode(inode);
-			if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
-			    !READ_ONCE(fs->error))
-				tlfs_err(fs->sb, "inode %lu: line conversion failed (%d)", ino, err);
-			iput(inode);
+			if (n == cap) {
+				more = krealloc(todo, (cap ? cap * 2 : 16) * sizeof(*todo), GFP_NOFS);
+				if (!more) {
+					iput(inode);
+					continue;
+				}
+				todo = more;
+				cap = cap ? cap * 2 : 16;
+			}
+			todo[n++] = inode;
 		}
 	}
 	mutex_unlock(&fs->branch_lock);
+	for (i = 0; i < n; i++) {
+		err = READ_ONCE(fs->stopping) ? 0 : convert_inode(todo[i]);
+		if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
+		    !READ_ONCE(fs->error))
+			tlfs_err(fs->sb, "inode %llu: line conversion failed (%d)", (u64)todo[i]->i_ino, err);
+		iput(todo[i]);
+	}
+	kfree(todo);
 	sb_end_write(fs->sb);
 }
 

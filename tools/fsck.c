@@ -545,7 +545,13 @@ static int by_seq(const void *a, const void *b)
 	return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
-static void check_index(struct ns *ns, bool main_branch)
+struct counts {
+	u64 inodes;
+	u64 history;
+	u64 lines;
+};
+
+static void check_index(struct ns *ns, const struct counts *want)
 {
 	const struct tlfs_super *sb = &ns->c->sb;
 	char what[96];
@@ -563,14 +569,14 @@ static void check_index(struct ns *ns, bool main_branch)
 	}
 	if (ns->nvrefs && ns->vrefs[ns->nvrefs - 1].seq >= le64_to_cpu(sb->next_seq))
 		report(ns->c, TLFS_SB_FIRST, "version sequence number not below the superblock counter");
-	if (main_branch && ns->line_sum != le64_to_cpu(sb->line_bytes)) {
-		snprintf(what, sizeof(what), "superblock counts %llu line byte(s), found %llu",
-			 (unsigned long long)le64_to_cpu(sb->line_bytes), (unsigned long long)ns->line_sum);
+	if (ns->line_sum != want->lines) {
+		snprintf(what, sizeof(what), "branch counts %llu line byte(s), found %llu",
+			 (unsigned long long)want->lines, (unsigned long long)ns->line_sum);
 		report(ns->c, TLFS_SB_FIRST, what);
 	}
-	if (main_branch && ns->history_sum != le64_to_cpu(sb->history_blocks)) {
-		snprintf(what, sizeof(what), "superblock counts %llu history block(s), found %llu",
-			 (unsigned long long)le64_to_cpu(sb->history_blocks), (unsigned long long)ns->history_sum);
+	if (ns->history_sum != want->history) {
+		snprintf(what, sizeof(what), "branch counts %llu history block(s), found %llu",
+			 (unsigned long long)want->history, (unsigned long long)ns->history_sum);
 		report(ns->c, TLFS_SB_FIRST, what);
 	}
 }
@@ -869,16 +875,16 @@ static void check_snapshots(struct ns *ns)
 		}
 }
 
-static void check_namespace(struct checker *c, u64 root, unsigned int level, bool main_branch)
+static void check_namespace(struct checker *c, u64 root, unsigned int level, const struct counts *want)
 {
 	struct ns ns = { .c = c };
 
 	collect(&ns, root, level);
-	if (main_branch && ns.ninodes != le64_to_cpu(c->sb.inode_count)) {
+	if (ns.ninodes != want->inodes) {
 		char what[96];
 
-		snprintf(what, sizeof(what), "superblock counts %llu inode(s), found %zu",
-			 (unsigned long long)le64_to_cpu(c->sb.inode_count), ns.ninodes);
+		snprintf(what, sizeof(what), "branch counts %llu inode(s), found %zu", (unsigned long long)want->inodes,
+			 ns.ninodes);
 		report(c, TLFS_SB_FIRST, what);
 	}
 	if (!find_inode(&ns, TLFS_ROOT_INO))
@@ -890,7 +896,7 @@ static void check_namespace(struct checker *c, u64 root, unsigned int level, boo
 	check_lineages(&ns);
 	check_snapshots(&ns);
 	check_histories(&ns);
-	check_index(&ns, main_branch);
+	check_index(&ns, want);
 	free(ns.vrefs);
 	free(ns.irefs);
 	free(ns.lineages);
@@ -909,6 +915,7 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
 		struct tlfs_key key;
 		const struct tlfs_branch_item *branch;
+		struct counts want;
 		u16 size;
 
 		tlfs_node_key(block, i, &key);
@@ -924,7 +931,13 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 			walk(c, le64_to_cpu(branch->base_root), branch->base_level, NULL, NULL, NULL);
 		if (key.objectid >= le64_to_cpu(c->sb.next_branch))
 			report(c, bnr, "branch number not below the superblock counter");
-		check_namespace(c, le64_to_cpu(branch->root), branch->level, key.objectid == TLFS_MAIN_BRANCH);
+		if (key.objectid == TLFS_MAIN_BRANCH)
+			want = (struct counts){ le64_to_cpu(c->sb.inode_count), le64_to_cpu(c->sb.history_blocks),
+						le64_to_cpu(c->sb.line_bytes) };
+		else
+			want = (struct counts){ le64_to_cpu(branch->inode_count), le64_to_cpu(branch->history_blocks),
+						le64_to_cpu(branch->line_bytes) };
+		check_namespace(c, le64_to_cpu(branch->root), branch->level, &want);
 	}
 }
 

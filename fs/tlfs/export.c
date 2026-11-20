@@ -46,8 +46,17 @@ static struct dentry *tlfs_get_parent(struct dentry *child)
 	return d_obtain_alias(tlfs_iget_br(TLFS_BR(dir), TLFS_I(dir)->parent));
 }
 
+static int tlfs_encode_fh(struct inode *inode, u32 *fh, int *len, struct inode *parent)
+{
+	struct tlfs_branch *main = &TLFS_FS(inode->i_sb)->main;
+
+	if (TLFS_BR(inode) != main || (parent && TLFS_BR(parent) != main))
+		return FILEID_INVALID;
+	return generic_encode_ino32_fh(inode, fh, len, parent);
+}
+
 const struct export_operations tlfs_export_ops = {
-	.encode_fh = generic_encode_ino32_fh,
+	.encode_fh = tlfs_encode_fh,
 	.fh_to_dentry = tlfs_fh_to_dentry,
 	.fh_to_parent = tlfs_fh_to_parent,
 	.get_parent = tlfs_get_parent,

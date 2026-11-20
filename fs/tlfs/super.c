@@ -51,9 +51,9 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->rc_pages = le64_to_cpu(best.rc_pages);
 	fs->data_start = TLFS_DATA_START(fs->rc_pages);
 	fs->next_ino = le64_to_cpu(best.next_ino);
-	fs->inode_count = le64_to_cpu(best.inode_count);
-	fs->history_blocks = le64_to_cpu(best.history_blocks);
-	fs->line_bytes = le64_to_cpu(best.line_bytes);
+	fs->main.inode_count = le64_to_cpu(best.inode_count);
+	fs->main.history_blocks = le64_to_cpu(best.history_blocks);
+	fs->main.line_bytes = le64_to_cpu(best.line_bytes);
 	fs->next_group = le64_to_cpu(best.next_group) ?: 1;
 	fs->next_conflict = le64_to_cpu(best.next_conflict) ?: 1;
 	fs->next_snapshot = le64_to_cpu(best.next_snapshot) ?: 1;
@@ -74,6 +74,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 
 static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 {
+	u64 inodes, history, lines;
 	struct super_block *sb = dentry->d_sb;
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
@@ -83,7 +84,8 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_bfree = fs->free_blocks + tlfs_history_used(fs);
 	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0) + tlfs_history_used(fs);
 	buf->f_ffree = buf->f_bavail;
-	buf->f_files = fs->inode_count + buf->f_ffree;
+	tlfs_volume_counts(fs, &inodes, &history, &lines);
+	buf->f_files = inodes + buf->f_ffree;
 	buf->f_namelen = TLFS_NAME_LEN;
 	buf->f_fsid = u64_to_fsid(huge_encode_dev(sb->s_bdev->bd_dev));
 	return 0;
@@ -183,6 +185,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_snapshot_ioctl(file, (struct tlfs_snapshot_arg __user *)arg);
 	case TLFS_IOC_READ_AT:
 		return tlfs_read_at_ioctl(file, (struct tlfs_read_at_arg __user *)arg);
+	case TLFS_IOC_WORKTREE:
+		return tlfs_worktree_ioctl(file, (struct tlfs_worktree_arg __user *)arg);
 	case TLFS_IOC_BRANCH:
 		return tlfs_branch_ioctl(file, (struct tlfs_branch_arg __user *)arg);
 	case TLFS_IOC_HISTORY:
@@ -223,8 +227,15 @@ static int tlfs_unfreeze_fs(struct super_block *sb)
 	return 0;
 }
 
+static int tlfs_drop_inode(struct inode *inode)
+{
+	return TLFS_BR(inode) != &TLFS_FS(inode->i_sb)->main ? inode_just_drop(inode) : inode_generic_drop(inode);
+}
+
 static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
+	.drop_inode = tlfs_drop_inode,
+	.destroy_inode = tlfs_destroy_inode,
 	.free_inode = tlfs_free_inode,
 	.evict_inode = tlfs_evict_inode,
 	.write_inode = tlfs_write_inode,

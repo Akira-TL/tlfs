@@ -45,6 +45,11 @@ struct tlfs_branch {
 	char name[TLFS_BRANCH_NAME_LEN];
 	bool fresh;
 	atomic_t inodes;
+	dev_t dev;
+	u64 inode_count;
+	u64 history_blocks;
+	u64 line_bytes;
+	struct rcu_head rcu;
 	struct xarray name_changed;
 	struct xarray vers_changed;
 	struct xarray lines_pending;
@@ -79,9 +84,6 @@ struct tlfs_fs {
 	u64 rc_pages;
 	u64 data_start;
 	u64 next_ino;
-	u64 inode_count;
-	u64 history_blocks;
-	u64 line_bytes;
 	u64 next_group;
 	u64 next_conflict;
 	u64 next_snapshot;
@@ -134,6 +136,7 @@ struct tlfs_inode {
 	u64 history;
 	u64 lineage;
 	bool retired;
+	bool worktree;
 	u64 changes;
 };
 
@@ -266,6 +269,11 @@ int tlfs_branches_load(struct tlfs_fs *fs);
 int tlfs_branches_save(struct tlfs_fs *fs);
 void tlfs_branches_free(struct tlfs_fs *fs);
 long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg);
+int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id);
+struct tlfs_worktree_arg;
+long tlfs_worktree_ioctl(struct file *file, struct tlfs_worktree_arg __user *uarg);
+struct inode *tlfs_worktree_enter(struct inode *link);
+bool tlfs_worktree_uses(struct tlfs_fs *fs, u64 branch);
 long tlfs_history_ioctl(struct file *file, struct tlfs_history_arg __user *uarg);
 u32 tlfs_snapshot_count(struct tlfs_fs *fs);
 void tlfs_history_work(struct work_struct *work);
@@ -273,6 +281,7 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
 int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born);
 u64 tlfs_history_used(struct tlfs_fs *fs);
+void tlfs_volume_counts(struct tlfs_fs *fs, u64 *inodes, u64 *history, u64 *lines);
 int tlfs_lookup_version(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_version_item *item);
 int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
 long tlfs_read_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size,
@@ -314,6 +323,7 @@ struct tlfs_runs {
 };
 
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size);
+int tlfs_dir_find(struct inode *dir, const struct qstr *name, u64 *ino);
 int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
 int tlfs_op_link_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
 int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
@@ -359,6 +369,7 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
 		 unsigned int query_flags);
 struct inode *tlfs_alloc_inode(struct super_block *sb);
+void tlfs_destroy_inode(struct inode *inode);
 void tlfs_free_inode(struct inode *inode);
 int tlfs_inode_cache_init(void);
 void tlfs_inode_cache_exit(void);

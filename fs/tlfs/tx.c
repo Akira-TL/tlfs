@@ -245,9 +245,9 @@ static int write_super(struct tlfs_fs *fs)
 	sb->root_tree = cpu_to_le64(fs->roots.root.bnr);
 	sb->root_level = fs->roots.root.level;
 	sb->next_ino = cpu_to_le64(fs->next_ino);
-	sb->inode_count = cpu_to_le64(fs->inode_count);
-	sb->history_blocks = cpu_to_le64(fs->history_blocks);
-	sb->line_bytes = cpu_to_le64(fs->line_bytes);
+	sb->inode_count = cpu_to_le64(fs->main.inode_count);
+	sb->history_blocks = cpu_to_le64(fs->main.history_blocks);
+	sb->line_bytes = cpu_to_le64(fs->main.line_bytes);
 	sb->next_group = cpu_to_le64(fs->next_group);
 	sb->next_conflict = cpu_to_le64(fs->next_conflict);
 	sb->next_snapshot = cpu_to_le64(fs->next_snapshot);

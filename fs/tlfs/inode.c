@@ -23,8 +23,15 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->history = 0;
 	ti->lineage = 0;
 	ti->retired = false;
+	ti->worktree = false;
 	ti->changes = 0;
 	return &ti->vfs;
+}
+
+void tlfs_destroy_inode(struct inode *inode)
+{
+	if (TLFS_BR(inode))
+		atomic_dec(&TLFS_BR(inode)->inodes);
 }
 
 void tlfs_free_inode(struct inode *inode)
@@ -131,6 +138,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->history = le64_to_cpu(it->history);
 	ti->lineage = le64_to_cpu(it->lineage);
 	ti->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
+	ti->worktree = le64_to_cpu(it->state) & TLFS_INODE_WORKTREE;
 	ti->changes = le64_to_cpu(it->changes);
 }
 
@@ -150,7 +158,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->versions = cpu_to_le64(ti->versions);
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);
-	item->state = cpu_to_le64(ti->retired ? TLFS_INODE_RETIRED : 0);
+	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0));
 	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
@@ -390,10 +398,10 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 		if (!err || err == -EOVERFLOW)
 			err = tlfs_op_delete(op, &key);
 		if (!err && key.type == TLFS_INODE_KEY)
-			op->fs->inode_count--;
+			op->br->inode_count--;
 	}
 	if (history)
-		op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+		op->br->history_blocks -= min(blocks, op->br->history_blocks);
 	return err ? err : tlfs_op_drop_orphan(op, ino);
 }
 
@@ -419,8 +427,6 @@ void tlfs_evict_inode(struct inode *inode)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);
 	}
 	clear_inode(inode);
-	if (TLFS_BR(inode))
-		atomic_dec(&TLFS_BR(inode)->inodes);
 }
 
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
@@ -463,6 +469,8 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 	u32 fl = TLFS_I(inode)->flags;
 
 	generic_fillattr(idmap, request_mask, inode, stat);
+	if (TLFS_BR(inode)->dev)
+		stat->dev = TLFS_BR(inode)->dev;
 	stat->blocks += (u64)atomic_long_read(&TLFS_I(inode)->npending) << (TLFS_BLOCK_SHIFT - 9);
 	if (fl & FS_APPEND_FL)
 		stat->attributes |= STATX_ATTR_APPEND;

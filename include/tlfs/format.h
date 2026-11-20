@@ -33,6 +33,7 @@
 #define TLFS_HISTORY_OBJECTID	3
 #define TLFS_GROUP_OBJECTID	4
 #define TLFS_SNAP_OBJECTID	5
+#define TLFS_WORKTREE_OBJECTID	6
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -57,6 +58,7 @@
 #define TLFS_GROUP_KEY		16
 #define TLFS_CONFLICT_KEY	17
 #define TLFS_SNAP_KEY		18
+#define TLFS_WORKTREE_KEY	19
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -257,6 +259,7 @@ struct tlfs_history_item {
 };
 
 #define TLFS_INODE_RETIRED	1
+#define TLFS_INODE_WORKTREE	2
 
 struct tlfs_lineage_item {
 	__le64 owner;
@@ -378,6 +381,16 @@ struct tlfs_conflict {
 	__le32 theirs_len;
 };
 
+#define TLFS_WORKTREE_PATH	512
+
+struct tlfs_worktree {
+	__le64 branch;
+	__le64 root;
+	__le64 home;
+	__le16 path_len;
+	__u8 reserved[6];
+};
+
 #define TLFS_SNAP_NAME		64
 
 struct tlfs_snapshot {
@@ -405,9 +418,11 @@ struct tlfs_branch_item {
 	__le64 base_root;
 	__u8 base_level;
 	__u8 reserved1[7];
-	__le64 reserved[2];
+	__le64 inode_count;
+	__le64 history_blocks;
 	__u8 name_len;
 	char name[TLFS_BRANCH_NAME_LEN];
+	__le64 line_bytes;
 };
 
 #define TLFS_NODE_HEADER	sizeof(struct tlfs_node_header)

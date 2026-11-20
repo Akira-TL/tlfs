@@ -205,7 +205,7 @@ int tlfs_retire(struct inode *inode)
 	if (!err)
 		err = tlfs_op_drop_orphan(&op, inode->i_ino);
 	if (!err)
-		op.fs->history_blocks += blocks;
+		op.br->history_blocks += blocks;
 	err = tlfs_op_end(&op, err);
 	if (!err)
 		tlfs_history_check(op.fs);
@@ -245,7 +245,7 @@ int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 	err = drop_graves_of(op, dir, inode->i_ino);
 	if (!err && !tlfs_op_retiring(op, inode->i_ino)) {
 		err = extent_blocks(op, inode->i_ino, &blocks);
-		op->fs->history_blocks -= min(blocks, op->fs->history_blocks);
+		op->br->history_blocks -= min(blocks, op->br->history_blocks);
 	}
 	if (!err)
 		TLFS_I(inode)->retired = false;
