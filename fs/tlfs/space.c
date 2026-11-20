@@ -401,7 +401,7 @@ s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)
 		tlfs_commit(fs);
 		avail = tlfs_avail_blocks(fs);
 	}
-	if (avail < need && READ_ONCE(fs->history_blocks) && tlfs_history_trim(fs, need - avail)) {
+	if (avail < need && READ_ONCE(fs->history_blocks) && tlfs_history_trim(fs, need - avail, true)) {
 		tlfs_commit(fs);
 		avail = tlfs_avail_blocks(fs);
 	}

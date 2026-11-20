@@ -69,6 +69,7 @@ struct tlfs_fs {
 	struct work_struct lines_work;
 	u64 next_seq;
 	u64 history_limit;
+	u64 keep_versions;
 	struct work_struct history_work;
 	u64 reserve_blocks;
 	u64 alloc_hint;
@@ -228,7 +229,10 @@ long tlfs_dir_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struct qstr *n1, struct inode *i1,
 		     const struct qstr *n2, struct inode *i2, struct inode *removed);
 void tlfs_history_check(struct tlfs_fs *fs);
-u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
+u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent);
+struct tlfs_history_arg;
+long tlfs_history_ioctl(struct file *file, struct tlfs_history_arg __user *uarg);
+u32 tlfs_snapshot_count(struct tlfs_fs *fs);
 void tlfs_history_work(struct work_struct *work);
 int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);

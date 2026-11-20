@@ -30,6 +30,8 @@ static int usage(void)
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
 			"       tlfs snapshot list <any path on the volume>\n"
+			"       tlfs df <any path on the volume>\n"
+			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
 			"       tlfs blame [-v version] <file>\n"
@@ -519,6 +521,83 @@ static int cmd_cat(const char *path, const char *want)
 	return rc;
 }
 
+static int history_call(const char *path, struct tlfs_history_arg *arg)
+{
+	int fd = open_file(path), rc = 0;
+
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, TLFS_IOC_HISTORY, arg)) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		rc = 1;
+	}
+	close(fd);
+	return rc;
+}
+
+static void print_history(const struct tlfs_history_arg *h)
+{
+	unsigned long long kib = TLFS_BLOCK_SIZE / 1024;
+
+	printf("total %llu KiB  free %llu KiB\n", (unsigned long long)h->total_blocks * kib,
+	       (unsigned long long)h->free_blocks * kib);
+	printf("history %llu KiB  lines %llu KiB  limit %llu KiB (%llu%%)\n",
+	       (unsigned long long)h->history_blocks * kib, (unsigned long long)h->line_bytes / 1024,
+	       (unsigned long long)h->limit_blocks * kib, (unsigned long long)h->percent);
+	printf("keep-versions %llu  snapshots %llu\n", (unsigned long long)h->keep_versions,
+	       (unsigned long long)h->snapshots);
+}
+
+static int cmd_df(const char *path)
+{
+	struct tlfs_history_arg h = { .op = TLFS_HISTORY_GET };
+
+	if (history_call(path, &h))
+		return 1;
+	print_history(&h);
+	return 0;
+}
+
+static int cmd_gc(int argc, char **argv)
+{
+	struct tlfs_history_arg h = { .op = TLFS_HISTORY_GET };
+	const char *percent = NULL, *keep = NULL, *path;
+	bool all = false;
+	int i = 0;
+
+	for (; i < argc - 1; i++) {
+		if (!strcmp(argv[i], "-a"))
+			all = true;
+		else if (!strcmp(argv[i], "-p") && i + 2 < argc)
+			percent = argv[++i];
+		else if (!strcmp(argv[i], "-k") && i + 2 < argc)
+			keep = argv[++i];
+		else
+			return usage();
+	}
+	if (i != argc - 1)
+		return usage();
+	path = argv[i];
+	if (percent || keep) {
+		if (history_call(path, &h))
+			return 1;
+		h.op = TLFS_HISTORY_SET;
+		if (percent)
+			h.percent = strtoull(percent, NULL, 0);
+		if (keep)
+			h.keep_versions = strtoull(keep, NULL, 0);
+		if (history_call(path, &h))
+			return 1;
+	} else {
+		h = (struct tlfs_history_arg){ .op = TLFS_HISTORY_GC, .flags = all ? TLFS_HISTORY_GC_ALL : 0 };
+		if (history_call(path, &h))
+			return 1;
+		printf("freed %llu KiB\n", (unsigned long long)h.freed_blocks * (TLFS_BLOCK_SIZE / 1024));
+	}
+	print_history(&h);
+	return 0;
+}
+
 static int cmd_versions(const char *path, const char *mode)
 {
 	int fd = open_file(path), flags = 0, rc = 0;
@@ -610,6 +689,10 @@ int main(int argc, char **argv)
 		return cmd_ls_snapshot(argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-s"))
 		return cmd_cat_snapshot(argv[3], argv[4]);
+	if (argc == 3 && !strcmp(argv[1], "df"))
+		return cmd_df(argv[2]);
+	if (argc >= 3 && !strcmp(argv[1], "gc"))
+		return cmd_gc(argc - 2, argv + 2);
 	if (argc == 4 && !strcmp(argv[1], "snapshot") && !strcmp(argv[2], "list"))
 		return cmd_snapshot_list(argv[3]);
 	if (argc == 5 && !strcmp(argv[1], "snapshot"))

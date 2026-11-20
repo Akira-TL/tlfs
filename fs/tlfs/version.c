@@ -383,8 +383,39 @@ static bool protected(struct tlfs_op *op, u64 lineage, u64 version, u64 seq, con
 	return false;
 }
 
-static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool *dropped, const u64 *snaps,
-		    u32 nsnaps)
+struct trim_rules {
+	u64 *snaps;
+	u32 nsnaps;
+	u64 keep;
+	bool urgent;
+	u8 *buf;
+};
+
+static bool held_by_conflict(struct tlfs_op *op, u64 lineage, u64 version, u8 *buf)
+{
+	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL }, key;
+	const struct tlfs_conflict *c = (const struct tlfs_conflict *)buf;
+	u16 size;
+	int err;
+
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, buf, TLFS_CONFLICT_PART, &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != lineage || key.type != TLFS_CONFLICT_KEY)))
+			return false;
+		if (err)
+			return true;
+		after = key;
+		if ((key.offset & 0xff) || size < sizeof(*c) || c->state != TLFS_CONFLICT_OPEN)
+			continue;
+		if (min3(le64_to_cpu(c->base) ?: U64_MAX, le64_to_cpu(c->theirs) ?: U64_MAX,
+			 le64_to_cpu(c->ours) ?: U64_MAX) <= version)
+			return true;
+	}
+}
+
+static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool *dropped,
+		    const struct trim_rules *r)
 {
 	u64 lineage = le64_to_cpu(hi->lineage), version = le64_to_cpu(hi->version), owner;
 	struct tlfs_key k = { lineage, TLFS_LINEAGE_KEY, 0 };
@@ -412,9 +443,13 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version - 1 };
 	if (version > 1 && !tlfs_op_lookup(op, &k, &item, sizeof(item), &size))
 		return 0;
+	if (!r->urgent && r->keep && !retired && version + r->keep > le64_to_cpu(it.versions))
+		return 0;
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version };
 	err = tlfs_op_lookup(op, &k, &item, sizeof(item), &size);
-	if (!err && protected(op, lineage, version, le64_to_cpu(item.seq), snaps, nsnaps))
+	if (!err && protected(op, lineage, version, le64_to_cpu(item.seq), r->snaps, r->nsnaps))
+		return 0;
+	if (!err && held_by_conflict(op, lineage, version, r->buf))
 		return 0;
 	if (!err && !(retired && version >= le64_to_cpu(it.versions)))
 		err = tlfs_op_trim_lines(op, lineage, version);
@@ -426,23 +461,26 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	return err;
 }
 
-static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
+static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, bool *more)
 {
 	struct tlfs_key after = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL }, key;
-	u64 target = fs->history_limit - fs->history_limit / 10;
+	u64 limit = READ_ONCE(fs->history_limit), target = limit - limit / 10;
+	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .urgent = urgent };
 	unsigned int done = 0;
 	struct tlfs_op op;
-	u64 *snaps = NULL;
-	u32 nsnaps = 0;
-	int err = tlfs_op_begin(fs, &op);
+	int err;
 
 	*more = false;
-	if (err)
+	r.buf = kmalloc(TLFS_CONFLICT_PART, GFP_NOFS);
+	if (!r.buf)
+		return -ENOMEM;
+	err = tlfs_op_begin(fs, &op);
+	if (err) {
+		kfree(r.buf);
 		return err;
-	err = tlfs_op_snapshot_seqs(&op, &snaps, &nsnaps);
-	if (err)
-		return tlfs_op_end(&op, err);
-	while (done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
+	}
+	err = tlfs_op_snapshot_seqs(&op, &r.snaps, &r.nsnaps);
+	while (!err && done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
 		struct tlfs_history_item hi;
 		u64 before = tlfs_history_used(fs);
 		bool dropped;
@@ -457,7 +495,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 		if (err)
 			break;
 		after = key;
-		err = trim_one(&op, &hi, &dropped, snaps, nsnaps);
+		err = trim_one(&op, &hi, &dropped, &r);
 		if (err)
 			break;
 		if (!dropped)
@@ -466,16 +504,17 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 		*more = true;
 		done++;
 	}
-	kfree(snaps);
+	kfree(r.snaps);
+	kfree(r.buf);
 	return tlfs_op_end(&op, err);
 }
 
-u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want)
+u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent)
 {
 	u64 freed = 0;
 	bool more = true;
 
-	while (more && !trim_batch(fs, want, &freed, &more))
+	while (more && !trim_batch(fs, want, urgent, &freed, &more))
 		;
 	return freed;
 }
@@ -486,7 +525,7 @@ void tlfs_history_work(struct work_struct *work)
 
 	if (!sb_start_write_trylock(fs->sb))
 		return;
-	if (tlfs_history_trim(fs, 0))
+	if (tlfs_history_trim(fs, 0, false))
 		tlfs_commit(fs);
 	sb_end_write(fs->sb);
 }

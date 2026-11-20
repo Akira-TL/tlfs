@@ -58,6 +58,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->next_conflict = le64_to_cpu(best.next_conflict) ?: 1;
 	fs->next_snapshot = le64_to_cpu(best.next_snapshot) ?: 1;
 	fs->next_seq = le64_to_cpu(best.next_seq);
+	fs->keep_versions = le64_to_cpu(best.keep_versions);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
 	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
@@ -201,6 +202,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_snapshot_ioctl(file, (struct tlfs_snapshot_arg __user *)arg);
 	case TLFS_IOC_READ_AT:
 		return tlfs_read_at_ioctl(file, (struct tlfs_read_at_arg __user *)arg);
+	case TLFS_IOC_HISTORY:
+		return tlfs_history_ioctl(file, (struct tlfs_history_arg __user *)arg);
 	case TLFS_IOC_REVERT:
 		return tlfs_revert_ioctl(file, (struct tlfs_revert_arg __user *)arg);
 	default:

@@ -68,6 +68,18 @@ static int find_snap(struct tlfs_fs *fs, struct tlfs_op *op, const char *name, u
 	return err;
 }
 
+u32 tlfs_snapshot_count(struct tlfs_fs *fs)
+{
+	struct tlfs_key after = { TLFS_SNAP_OBJECTID, TLFS_SNAP_KEY - 1, ~0ULL }, key;
+	u8 buf[SNAP_ROOM];
+	u32 n = 0;
+	u16 size;
+
+	while (!next_snap(fs, NULL, &after, &key, buf, &size))
+		n++;
+	return n;
+}
+
 int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at)
 {
 	struct tlfs_key key = { TLFS_SNAP_OBJECTID, TLFS_SNAP_KEY, id };

@@ -254,6 +254,25 @@ struct tlfs_read_at_arg {
 	__u64 buf;
 };
 
+#define TLFS_HISTORY_GET	1
+#define TLFS_HISTORY_SET	2
+#define TLFS_HISTORY_GC		3
+#define TLFS_HISTORY_GC_ALL	1
+
+struct tlfs_history_arg {
+	__u32 op;
+	__u32 flags;
+	__u64 percent;
+	__u64 keep_versions;
+	__u64 total_blocks;
+	__u64 free_blocks;
+	__u64 history_blocks;
+	__u64 line_bytes;
+	__u64 limit_blocks;
+	__u64 snapshots;
+	__u64 freed_blocks;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -274,6 +293,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_REVERT		_IOWR('T', 0xea, struct tlfs_revert_arg)
 #define TLFS_IOC_SNAPSHOT	_IOWR('T', 0xeb, struct tlfs_snapshot_arg)
 #define TLFS_IOC_READ_AT	_IOW('T', 0xec, struct tlfs_read_at_arg)
+#define TLFS_IOC_HISTORY	_IOWR('T', 0xed, struct tlfs_history_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

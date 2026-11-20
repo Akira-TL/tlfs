@@ -171,6 +171,8 @@ struct ns_lineage {
 	u64 last_history;
 	u64 born;
 	u64 first_seq;
+	u64 first_version;
+	u64 held;
 };
 
 struct ns_snap {
@@ -382,8 +384,10 @@ static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *dat
 		report_ino(ns->c, key->objectid, "version item has the wrong size");
 		return;
 	}
-	if (!l->seen_versions)
+	if (!l->seen_versions) {
 		l->first_seq = le64_to_cpu(v->seq);
+		l->first_version = key->offset;
+	}
 	if (l->seen_versions && key->offset != l->seen_versions + 1)
 		report_ino(ns->c, key->objectid, "version numbers are not consecutive");
 	l->seen_versions = key->offset;
@@ -408,6 +412,27 @@ static void add_head(struct ns *ns, const struct tlfs_key *key, const u8 *data, 
 	l->head = true;
 	l->owner = le64_to_cpu(li->owner);
 	l->born = le64_to_cpu(li->born);
+}
+
+static u64 nonzero(u64 v)
+{
+	return v ? v : ~0ULL;
+}
+
+static void hold_versions(struct ns_lineage *l, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_conflict *c = (const struct tlfs_conflict *)data;
+	u64 low;
+
+	if ((key->offset & 0xff) || size < sizeof(*c) || c->state != TLFS_CONFLICT_OPEN)
+		return;
+	low = nonzero(le64_to_cpu(c->base));
+	if (nonzero(le64_to_cpu(c->theirs)) < low)
+		low = nonzero(le64_to_cpu(c->theirs));
+	if (nonzero(le64_to_cpu(c->ours)) < low)
+		low = nonzero(le64_to_cpu(c->ours));
+	if (low != ~0ULL && (!l->held || low < l->held))
+		l->held = low;
 }
 
 static void add_snapshot(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -602,7 +627,7 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			continue;
 		}
 		if (key.type == TLFS_CONFLICT_KEY) {
-			lineage_of(ns, key.objectid);
+			hold_versions(lineage_of(ns, key.objectid), &key, data, size);
 			if (!size || size > TLFS_CONFLICT_PART ||
 			    (!(key.offset & 0xff) && (size < sizeof(struct tlfs_conflict) ||
 						       !data[0] || data[0] > TLFS_CONFLICT_RESOLVED)))
@@ -825,6 +850,11 @@ static void check_lineages(struct ns *ns)
 static void check_snapshots(struct ns *ns)
 {
 	char what[96];
+
+	for (size_t i = 0; i < ns->nlineages; i++)
+		if (ns->lineages[i].held && ns->lineages[i].head &&
+		    (!ns->lineages[i].seen_versions || ns->lineages[i].held < ns->lineages[i].first_version))
+			report_ino(ns->c, ns->lineages[i].oid, "version used by an open conflict was removed");
 
 	for (size_t s = 0; s < ns->nsnaps; s++)
 		for (size_t i = 0; i < ns->nlineages; i++) {

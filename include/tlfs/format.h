@@ -96,7 +96,8 @@ struct tlfs_super {
 	__le64 next_group;
 	__le64 next_conflict;
 	__le64 next_snapshot;
-	__le64 reserved[24];
+	__le64 keep_versions;
+	__le64 reserved[23];
 };
 
 struct tlfs_rc_page {
