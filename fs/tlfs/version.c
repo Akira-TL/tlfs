@@ -688,6 +688,10 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return read_version(file, (struct tlfs_read_version_arg __user *)arg);
 	case TLFS_IOC_LINES:
 		return tlfs_lines_ioctl(file, (struct tlfs_lines_arg __user *)arg);
+	case TLFS_IOC_CONFLICTS:
+		return tlfs_conflicts_ioctl(file, (struct tlfs_conflicts_arg __user *)arg);
+	case TLFS_IOC_RESOLVE:
+		return tlfs_resolve_ioctl(file, (struct tlfs_resolve_arg __user *)arg);
 	default:
 		return -ENOTTY;
 	}

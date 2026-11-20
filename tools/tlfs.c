@@ -30,7 +30,9 @@ static int usage(void)
 			"       tlfs diff [-v from [-v to]] <file>\n"
 			"       tlfs blame [-v version] <file>\n"
 			"       tlfs edit [-a agent] <file> <base> <start> <count> <new lines|-> ...\n"
-			"       tlfs group <id> <any path on the volume>\n");
+			"       tlfs group <id> <any path on the volume>\n"
+			"       tlfs conflicts <file>\n"
+			"       tlfs resolve <id> ours|theirs <file>\n");
 	return 2;
 }
 
@@ -386,6 +388,10 @@ int main(int argc, char **argv)
 		if (rc != 2)
 			return rc;
 	}
+	if (argc == 3 && !strcmp(argv[1], "conflicts"))
+		return cmd_conflicts(argv[2]);
+	if (argc == 5 && !strcmp(argv[1], "resolve"))
+		return cmd_resolve(argv[2], argv[3], argv[4]);
 	if (argc == 4 && !strcmp(argv[1], "group"))
 		return cmd_group(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "blame"))

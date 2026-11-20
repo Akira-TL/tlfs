@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
 #include "tlfs-lines.h"
@@ -310,6 +311,7 @@ int cmd_edit(int argc, char **argv)
 {
 	struct tlfs_edit_file files[64];
 	struct tlfs_edit_range *ranges[64];
+	static uint64_t conflicts[64][64];
 	const char *paths[64], *agent = "";
 	struct tlfs_edit_arg arg = { 0 };
 	int i = 0, nfiles = 0;
@@ -345,8 +347,11 @@ int cmd_edit(int argc, char **argv)
 		*r = (struct tlfs_edit_range){ .start = start ? start - 1 : 0, .count = (uint32_t)strtoul(argv[i + 3], NULL, 0) };
 		r->text = (uintptr_t)read_all(argv[i + 4], &r->len, &r->lines);
 	}
-	for (int k = 0; k < nfiles; k++)
+	for (int k = 0; k < nfiles; k++) {
 		files[k].ranges = (uintptr_t)ranges[k];
+		files[k].conflicts = (uintptr_t)conflicts[k];
+		files[k].max_conflicts = 64;
+	}
 	arg.files = (uintptr_t)files;
 	arg.nfiles = nfiles;
 	arg.agent = (uintptr_t)agent;
@@ -356,8 +361,11 @@ int cmd_edit(int argc, char **argv)
 		return 1;
 	}
 	printf("group %llu\n", (unsigned long long)arg.group);
-	for (int k = 0; k < nfiles; k++)
+	for (int k = 0; k < nfiles; k++) {
 		printf("%s version %llu\n", paths[k], (unsigned long long)files[k].version);
+		for (uint32_t c = 0; c < files[k].nconflicts && c < 64; c++)
+			printf("%s conflict %llu\n", paths[k], (unsigned long long)conflicts[k][c]);
+	}
 	return 0;
 }
 
@@ -379,6 +387,76 @@ int cmd_group(const char *id, const char *path)
 	       info.pid, TLFS_COMM_LEN, info.comm, (int)sizeof(info.agent), info.agent);
 	for (uint32_t i = 0; i < info.nfiles; i++)
 		printf("  inode %llu version %llu\n", (unsigned long long)info.ino[i], (unsigned long long)info.version[i]);
+	close(fd);
+	return 0;
+}
+
+static void show_text(const char *title, const char *text, uint32_t len)
+{
+	const char *s = text, *end = text + len;
+
+	printf("  %s:\n", title);
+	while (s < end) {
+		const char *nl = memchr(s, '\n', end - s);
+
+		if (!nl)
+			nl = end;
+		printf("  | %.*s\n", (int)(nl - s), s);
+		s = nl + 1;
+	}
+}
+
+int cmd_conflicts(const char *path)
+{
+	struct tlfs_conflict_info *info = must(calloc(PAGE_LINES, sizeof(*info)));
+	struct tlfs_conflicts_arg arg = { .count = PAGE_LINES, .text_len = PAGE_TEXT };
+	char *text = must(malloc(PAGE_TEXT));
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	arg.info = (uintptr_t)info;
+	arg.text = (uintptr_t)text;
+	do {
+		if (ioctl(fd, TLFS_IOC_CONFLICTS, &arg)) {
+			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+			return 1;
+		}
+		for (uint32_t i = 0; i < arg.filled; i++) {
+			const struct tlfs_conflict_info *c = &info[i];
+
+			printf("conflict %llu  %s  %s  base v%llu lines %u-%u  current v%llu  written v%llu  uid %u  pid %u"
+			       "  %.*s\n", (unsigned long long)c->id,
+			       c->state == TLFS_CONFLICT_OPEN ? "open" : "resolved",
+			       c->kind == TLFS_CONFLICT_HINT ? "same-place-insert" : "conflict", (unsigned long long)c->base,
+			       c->base_start + 1, c->base_start + c->base_count, (unsigned long long)c->theirs,
+			       (unsigned long long)c->ours, c->uid, c->pid, TLFS_COMM_LEN, c->comm);
+			show_text("current", text + c->theirs_off, c->theirs_len);
+			show_text("not written", text + c->ours_off, c->ours_len);
+		}
+		if (arg.filled)
+			arg.start = info[arg.filled - 1].id + 1;
+	} while (arg.filled == arg.count);
+	free(info);
+	free(text);
+	close(fd);
+	return 0;
+}
+
+int cmd_resolve(const char *id, const char *choice, const char *path)
+{
+	struct tlfs_resolve_arg arg = { .id = strtoull(id, NULL, 0),
+					.choice = !strcmp(choice, "ours") ? TLFS_RESOLVE_OURS : TLFS_RESOLVE_THEIRS };
+	int fd = open(path, O_RDWR);
+
+	if (strcmp(choice, "ours") && strcmp(choice, "theirs"))
+		return 2;
+	if (fd < 0 || ioctl(fd, TLFS_IOC_RESOLVE, &arg)) {
+		fprintf(stderr, "tlfs: resolve %s: %s\n", id, strerror(errno));
+		return 1;
+	}
 	close(fd);
 	return 0;
 }

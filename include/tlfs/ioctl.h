@@ -113,6 +113,9 @@ struct tlfs_edit_file {
 	__u64 base;
 	__u64 ranges;
 	__u64 version;
+	__u64 conflicts;
+	__u32 max_conflicts;
+	__u32 nconflicts;
 };
 
 struct tlfs_edit_arg {
@@ -136,11 +139,53 @@ struct tlfs_group_info {
 	__u64 version[64];
 };
 
+struct tlfs_conflict_info {
+	__u64 id;
+	__u64 base;
+	__u64 theirs;
+	__u64 ours;
+	__u64 group;
+	__s64 time_sec;
+	__u32 uid;
+	__u32 pid;
+	__u32 base_start;
+	__u32 base_count;
+	__u32 ours_off;
+	__u32 ours_len;
+	__u32 theirs_off;
+	__u32 theirs_len;
+	__u8 state;
+	__u8 kind;
+	__u8 reserved[6];
+	char comm[TLFS_COMM_LEN];
+};
+
+struct tlfs_conflicts_arg {
+	__u64 start;
+	__u64 info;
+	__u64 text;
+	__u32 count;
+	__u32 filled;
+	__u32 text_len;
+	__u32 reserved;
+};
+
+struct tlfs_resolve_arg {
+	__u64 id;
+	__u32 choice;
+	__u32 reserved;
+};
+
+#define TLFS_RESOLVE_OURS	1
+#define TLFS_RESOLVE_THEIRS	2
+
 #define TLFS_IOC_VERSIONS	_IOWR('T', 0xe0, struct tlfs_versions_arg)
 #define TLFS_IOC_READ_VERSION	_IOW('T', 0xe1, struct tlfs_read_version_arg)
 #define TLFS_IOC_LINES		_IOWR('T', 0xe4, struct tlfs_lines_arg)
 #define TLFS_IOC_EDIT		_IOWR('T', 0xe5, struct tlfs_edit_arg)
 #define TLFS_IOC_GROUP		_IOWR('T', 0xe6, struct tlfs_group_info)
+#define TLFS_IOC_CONFLICTS	_IOWR('T', 0xe7, struct tlfs_conflicts_arg)
+#define TLFS_IOC_RESOLVE	_IOW('T', 0xe8, struct tlfs_resolve_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

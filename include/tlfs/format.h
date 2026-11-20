@@ -54,6 +54,7 @@
 #define TLFS_LINEVER_KEY	14
 #define TLFS_LINESTATE_KEY	15
 #define TLFS_GROUP_KEY		16
+#define TLFS_CONFLICT_KEY	17
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -91,7 +92,8 @@ struct tlfs_super {
 	__le64 history_percent;
 	__le64 line_bytes;
 	__le64 next_group;
-	__le64 reserved[26];
+	__le64 next_conflict;
+	__le64 reserved[25];
 };
 
 struct tlfs_rc_page {
@@ -343,6 +345,32 @@ struct tlfs_group {
 	__le16 nfiles;
 	__le16 agent_len;
 	__u8 reserved[4];
+};
+
+#define TLFS_CONFLICT_OPEN	1
+#define TLFS_CONFLICT_RESOLVED	2
+#define TLFS_CONFLICT_CONFLICT	1
+#define TLFS_CONFLICT_HINT	2
+#define TLFS_CONFLICT_PART	896
+
+struct tlfs_conflict {
+	__u8 state;
+	__u8 kind;
+	__le16 reserved0;
+	__le32 base_start;
+	__le32 base_count;
+	__le32 nrecs;
+	__le64 base;
+	__le64 theirs;
+	__le64 ours;
+	__le64 group;
+	__le64 anchor;
+	struct tlfs_timespec time;
+	__le32 uid;
+	__le32 pid;
+	char comm[16];
+	__le32 ours_len;
+	__le32 theirs_len;
 };
 
 struct tlfs_log_version {

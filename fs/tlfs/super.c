@@ -55,6 +55,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->history_blocks = le64_to_cpu(best.history_blocks);
 	fs->line_bytes = le64_to_cpu(best.line_bytes);
 	fs->next_group = le64_to_cpu(best.next_group) ?: 1;
+	fs->next_conflict = le64_to_cpu(best.next_conflict) ?: 1;
 	fs->next_seq = le64_to_cpu(best.next_seq);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };

@@ -560,6 +560,14 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_head(ns, &key, data, size);
 			continue;
 		}
+		if (key.type == TLFS_CONFLICT_KEY) {
+			lineage_of(ns, key.objectid);
+			if (!size || size > TLFS_CONFLICT_PART ||
+			    (!(key.offset & 0xff) && (size < sizeof(struct tlfs_conflict) ||
+						       !data[0] || data[0] > TLFS_CONFLICT_RESOLVED)))
+				report_ino(ns->c, key.objectid, "conflict record is malformed");
+			continue;
+		}
 		if (key.type == TLFS_LINE_KEY || key.type == TLFS_LINEVER_KEY || key.type == TLFS_LINESTATE_KEY) {
 			add_line_item(ns, &key, data, size);
 			continue;

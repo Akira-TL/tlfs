@@ -44,6 +44,20 @@ struct tlfs_plan {
 	bool prev;
 };
 
+struct tlfs_conflict_rec {
+	u8 kind;
+	u32 base_start;
+	u32 base_count;
+	u64 anchor;
+	u64 *recs;
+	u32 nrecs;
+	char *ours;
+	u32 ours_len;
+	char *theirs;
+	u32 theirs_len;
+	u64 id;
+};
+
 struct tlfs_edit_job {
 	struct file *file;
 	struct inode *inode;
@@ -55,6 +69,10 @@ struct tlfs_edit_job {
 	u64 run_count[EDIT_RUNS];
 	u32 nruns;
 	u64 version;
+	u64 base;
+	struct tlfs_conflict_rec *conflicts;
+	u32 nconflicts;
+	bool loaded;
 };
 
 void tlfs_free_order(struct tlfs_order *o);
@@ -63,5 +81,12 @@ int tlfs_read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 rec,
 		   u32 *line_id);
 int tlfs_fill_lines(struct tlfs_fs *fs, u64 lineage, struct tlfs_order *o);
 int tlfs_add_hunk(struct tlfs_hunk **list, u32 *n, u32 *cap, struct tlfs_hunk h);
+int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
+	       struct tlfs_order *cur);
+void tlfs_free_conflicts(struct tlfs_edit_job *f);
+int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job *f, u64 group);
+int tlfs_op_resolve_touched(struct tlfs_op *op, u64 lineage, u64 version);
+int tlfs_read_conflict(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size);
+int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state);
 
 #endif

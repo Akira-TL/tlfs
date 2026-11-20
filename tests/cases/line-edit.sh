@@ -25,13 +25,13 @@ expect_eq "$(tlfs group 2 . | tail -n +2 | awk '{ print $2 "@" $4 }' | sort | tr
 	"$(stat -c %i a)@3 $(stat -c %i b)@2 " "files and versions in the group"
 
 err() { tlfs edit "$@" 2>&1 >/dev/null | sed 's/^tlfs: edit: //'; }
-expect_eq "$(err a 2 1 1 /tmp/x)" "Stale file handle" "edit on a base that is not current"
+expect_eq "$(err a 9 1 1 /tmp/x)" "Stale file handle" "edit on a base newer than the current version"
 expect_eq "$(err c 1 1 1 /tmp/x)" "Invalid or incomplete multibyte or wide character" "edit of a binary file"
 expect_eq "$(err a 3 30 1 /tmp/x)" "Numerical result out of range" "line out of range"
 awk 'BEGIN { for (i = 0; i < 5000; i++) printf "z"; print "" }' >/tmp/long
 expect_eq "$(err a 3 1 1 /tmp/long)" "Argument list too long" "line too long"
 expect_eq "$(err a 3 5 2 /tmp/x a 3 6 1 /tmp/x)" "Invalid argument" "overlapping ranges"
-expect_eq "$(err b 2 1 1 /tmp/x a 1 1 1 /tmp/x)" "Stale file handle" "one stale file in a group"
+expect_eq "$(err b 2 1 1 /tmp/x a 9 1 1 /tmp/x)" "Stale file handle" "one bad base in a group"
 expect_eq "$(tlfs log b | wc -l)" "2" "no new version after a failed group"
 expect_eq "$(head -1 b)" "b1" "content after a failed group"
 
