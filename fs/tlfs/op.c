@@ -1,30 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "tlfs.h"
 
-int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
+void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 {
-	struct tlfs_fs *fs = br->fs;
-	int err = tlfs_tx_begin(fs);
-
-	if (err)
-		return err;
 	down_write(&br->tree.lock);
-	op->fs = fs;
+	op->fs = br->fs;
 	op->br = br;
 	op->before = br->tree.root.bnr;
 	op->changed = false;
-	return 0;
+}
+
+int tlfs_op_leave(struct tlfs_op *op, int err)
+{
+	if (op->br->tree.root.bnr != op->before)
+		op->br->tree.moved = true;
+	if (err && op->changed)
+		tlfs_abort(op->fs, err);
+	up_write(&op->br->tree.lock);
+	return err;
+}
+
+int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
+{
+	int err = tlfs_tx_begin(br->fs);
+
+	if (!err)
+		tlfs_op_enter(br, op);
+	return err;
 }
 
 int tlfs_op_end(struct tlfs_op *op, int err)
 {
 	struct tlfs_fs *fs = op->fs;
 
-	if (op->br->tree.root.bnr != op->before)
-		op->br->tree.moved = true;
-	if (err && op->changed)
-		tlfs_abort(fs, err);
-	up_write(&op->br->tree.lock);
+	err = tlfs_op_leave(op, err);
 	tlfs_tx_end(fs);
 	return err;
 }

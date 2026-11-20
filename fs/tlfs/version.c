@@ -851,14 +851,7 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
-struct run {
-	u64 first;
-	u64 count;
-	u64 bytenr;
-	u64 flags;
-};
-
-static int collect_runs(struct inode *inode, u64 version, u64 size, struct run **out, u32 *n)
+static int collect_runs(struct inode *inode, u64 version, u64 size, struct tlfs_run **out, u32 *n)
 {
 	struct version_view v = { TLFS_BR(inode), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage), version };
 	u64 b, nb = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
@@ -886,7 +879,7 @@ static int collect_runs(struct inode *inode, u64 version, u64 size, struct run *
 			continue;
 		}
 		if (*n == cap) {
-			struct run *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
+			struct tlfs_run *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
 
 			if (!more) {
 				err = -ENOMEM;
@@ -898,7 +891,7 @@ static int collect_runs(struct inode *inode, u64 version, u64 size, struct run *
 			*out = more;
 			cap = cap ? cap * 2 : 64;
 		}
-		(*out)[(*n)++] = (struct run){ b, 1, bytenr, flags };
+		(*out)[(*n)++] = (struct tlfs_run){ b, 1, bytenr, flags };
 	}
 	kvfree(v.history);
 	return err;
@@ -908,13 +901,13 @@ int tlfs_revert_prepare(struct inode *inode, u64 version, u64 size, struct tlfs_
 {
 	memset(r, 0, sizeof(*r));
 	r->size = size;
-	return collect_runs(inode, version, size, (struct run **)&r->runs, &r->n);
+	return collect_runs(inode, version, size, (struct tlfs_run **)&r->runs, &r->n);
 }
 
 int tlfs_op_apply_runs(struct tlfs_op *op, struct inode *inode, struct tlfs_runs *r)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
-	struct run *runs = r->runs;
+	struct tlfs_run *runs = r->runs;
 	u32 i;
 	int err;
 

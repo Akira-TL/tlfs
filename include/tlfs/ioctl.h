@@ -328,6 +328,29 @@ struct tlfs_worktree_arg {
 	__u32 reserved;
 };
 
+#define TLFS_MERGE_CHECK		1
+#define TLFS_MERGE_CONFLICT_NAME	1
+#define TLFS_MERGE_CONFLICT_DELETE	2
+#define TLFS_MERGE_CONFLICT_CONTENT	3
+
+struct tlfs_merge_conflict {
+	__u64 ino;
+	__u32 kind;
+	__u32 reserved;
+};
+
+struct tlfs_merge_arg {
+	__s32 src_fd;
+	__u32 flags;
+	__u64 conflicts;
+	__u32 max_conflicts;
+	__u32 nconflicts;
+	__u32 created;
+	__u32 added;
+	__u32 removed;
+	__u32 updated;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -351,6 +374,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_HISTORY	_IOWR('T', 0xed, struct tlfs_history_arg)
 #define TLFS_IOC_BRANCH		_IOWR('T', 0xee, struct tlfs_branch_arg)
 #define TLFS_IOC_WORKTREE	_IOWR('T', 0xef, struct tlfs_worktree_arg)
+#define TLFS_IOC_MERGE		_IOWR('T', 0xf0, struct tlfs_merge_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

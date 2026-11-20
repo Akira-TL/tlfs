@@ -185,6 +185,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_snapshot_ioctl(file, (struct tlfs_snapshot_arg __user *)arg);
 	case TLFS_IOC_READ_AT:
 		return tlfs_read_at_ioctl(file, (struct tlfs_read_at_arg __user *)arg);
+	case TLFS_IOC_MERGE:
+		return tlfs_merge_ioctl(file, (struct tlfs_merge_arg __user *)arg);
 	case TLFS_IOC_WORKTREE:
 		return tlfs_worktree_ioctl(file, (struct tlfs_worktree_arg __user *)arg);
 	case TLFS_IOC_BRANCH:
@@ -301,6 +303,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->branches);
 	xa_init(&fs->gone);
 	mutex_init(&fs->branch_lock);
+	mutex_init(&fs->merge_lock);
 	mutex_init(&fs->alloc_lock);
 	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);

@@ -311,6 +311,43 @@ struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
 	return inode;
 }
 
+struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlfs_inode_item *it, u64 parent)
+{
+	struct inode *inode = new_inode(br->fs->sb);
+	struct tlfs_inode *ti;
+
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	ti = TLFS_I(inode);
+	ti->br = br;
+	atomic_inc(&br->inodes);
+	inode->i_ino = ino;
+	fill_inode(inode, it);
+	set_nlink(inode, 0);
+	inode->i_blocks = 0;
+	ti->parent = parent;
+	ti->versions = 0;
+	ti->history = 0;
+	ti->lineage = 0;
+	ti->changes = 0;
+	ti->retired = false;
+	ti->worktree = false;
+	if (S_ISDIR(inode->i_mode)) {
+		inode->i_size = 0;
+		ti->dir_seq = 2;
+	} else if (S_ISREG(inode->i_mode)) {
+		inode->i_size = 0;
+	}
+	ti->disk_size = inode->i_size;
+	set_ops(inode);
+	if (insert_inode_locked4(inode, inode_hash(br, ino), same_inode, &(struct inode_id){ br, ino })) {
+		make_bad_inode(inode);
+		iput(inode);
+		return ERR_PTR(-EEXIST);
+	}
+	return inode;
+}
+
 struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev)
 {
 	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);

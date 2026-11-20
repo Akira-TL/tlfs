@@ -37,6 +37,7 @@ static int usage(void)
 			"       tlfs worktree add [-b branch] <source directory> <new directory>\n"
 			"       tlfs worktree remove <worktree directory>\n"
 			"       tlfs worktree list <any path on the volume>\n"
+			"       tlfs worktree merge [-n] <from directory> <into directory>\n"
 			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
@@ -760,8 +761,43 @@ static int worktree_list(const char *path)
 	return 0;
 }
 
+static int worktree_merge(bool check, const char *from, const char *into)
+{
+	static const char *const kinds[] = { "?", "name", "delete", "content" };
+	static struct tlfs_merge_conflict list[256];
+	struct tlfs_merge_arg arg = { .flags = check ? TLFS_MERGE_CHECK : 0, .conflicts = (uintptr_t)list,
+				      .max_conflicts = 256 };
+	int sfd = open(from, O_RDONLY | O_DIRECTORY), fd = open(into, O_RDONLY | O_DIRECTORY), rc = 1;
+
+	if (sfd < 0 || fd < 0) {
+		fprintf(stderr, "tlfs: worktree merge: %s\n", strerror(errno));
+		goto out;
+	}
+	arg.src_fd = sfd;
+	if (ioctl(fd, TLFS_IOC_MERGE, &arg)) {
+		fprintf(stderr, "tlfs: worktree merge %s %s: %s\n", from, into, strerror(errno));
+		goto out;
+	}
+	printf("%s: created %u added %u removed %u updated %u conflicts %u\n", check ? "would merge" : "merged",
+	       arg.created, arg.added, arg.removed, arg.updated, arg.nconflicts);
+	for (uint32_t i = 0; i < arg.nconflicts && i < 256; i++)
+		printf("conflict ino %llu %s\n", (unsigned long long)list[i].ino,
+		       list[i].kind < 4 ? kinds[list[i].kind] : "?");
+	rc = 0;
+out:
+	if (sfd >= 0)
+		close(sfd);
+	if (fd >= 0)
+		close(fd);
+	return rc;
+}
+
 static int cmd_worktree(int argc, char **argv)
 {
+	if (argc == 3 && !strcmp(argv[0], "merge"))
+		return worktree_merge(false, argv[1], argv[2]);
+	if (argc == 4 && !strcmp(argv[0], "merge") && !strcmp(argv[1], "-n"))
+		return worktree_merge(true, argv[2], argv[3]);
 	if (argc == 2 && !strcmp(argv[0], "list"))
 		return worktree_list(argv[1]);
 	if (argc == 2 && !strcmp(argv[0], "remove"))
