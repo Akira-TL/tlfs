@@ -51,6 +51,16 @@ grep -q "^conflict ino .* delete" /tmp/merge || fail "no conflict for a change t
 [ -e s/k2 ] && fail "a file deleted in the target came back"
 check "conflicts"
 
+echo z >wt/a && echo zz >wt/new2 && chmod 777 s && settle || fail "setup for permissions failed"
+tlfs-test as 1000 tlfs worktree merge wt s >/dev/null 2>&1 && fail "a merge into a file without write permission ran"
+expect_eq "$(cat s/a)$([ -e s/new2 ] && echo leaked)" "a3" "target after a refused merge"
+tlfs worktree add s wt2 >/dev/null && echo sib >wt2/sib && settle || fail "adding a sibling worktree failed"
+merge wt2 wt >/dev/null
+expect_eq "$(cat wt/sib)" "sib" "merging between sibling worktrees"
+merge wt s >/dev/null
+expect_eq "$(cat s/a s/new2 s/sib | tr '\n' ' ')" "z zz sib " "merging the worktree back after a sibling merge"
+check "permissions and sibling merges"
+
 cd / && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
-expect_eq "$(cat "$MNT/s/a" "$MNT/s/nd/y" "$MNT/wt/p" | tr '\n' ' ')" "a3 y p " "content after remount"
+expect_eq "$(cat "$MNT/s/a" "$MNT/s/nd/y" "$MNT/wt/p" | tr '\n' ' ')" "z y p " "content after remount"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after remount"; }
