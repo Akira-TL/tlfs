@@ -76,6 +76,11 @@ int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, str
 		   const struct tlfs_key *key);
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root);
 
+typedef int (*tlfs_diff_fn)(void *arg, const struct tlfs_key *key, const void *a, u16 asize, const void *b,
+			    u16 bsize);
+int tlfs_tree_diff(const struct tlfs_block_ops *ops, void *ctx, u64 a, unsigned int la, u64 b, unsigned int lb,
+		   tlfs_diff_fn fn, void *arg);
+
 u64 tlfs_name_hash(const char *name, u16 len);
 u16 tlfs_dirent_size(u16 name_len);
 int tlfs_dirent_next(const void *item, u16 size, u16 *pos, const struct tlfs_dirent **de, const char **name);

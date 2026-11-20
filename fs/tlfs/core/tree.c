@@ -736,3 +736,179 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 		ops->put(ctx, handle);
 	}
 }
+
+struct diff {
+	const struct tlfs_block_ops *ops;
+	void *ctx;
+	tlfs_diff_fn fn;
+	void *arg;
+};
+
+static bool key_in_range(const struct tlfs_key *k, const struct tlfs_key *lo, const struct tlfs_key *hi)
+{
+	return (!lo || tlfs_key_cmp(k, lo) >= 0) && (!hi || tlfs_key_cmp(k, hi) < 0);
+}
+
+static unsigned int first_in(const void *leaf, const struct tlfs_key *lo)
+{
+	unsigned int n = tlfs_node_nritems(leaf), slot = 0;
+	struct tlfs_key k;
+
+	while (slot < n && lo) {
+		tlfs_node_key(leaf, slot, &k);
+		if (tlfs_key_cmp(&k, lo) >= 0)
+			break;
+		slot++;
+	}
+	return slot;
+}
+
+static int diff_leaves(struct diff *d, const void *a, const void *b, const struct tlfs_key *lo,
+		       const struct tlfs_key *hi)
+{
+	unsigned int i = first_in(a, lo), j = first_in(b, lo), na = tlfs_node_nritems(a), nb = tlfs_node_nritems(b);
+	int err = 0;
+
+	while (!err) {
+		struct tlfs_key ka, kb;
+		bool has_a = i < na, has_b = j < nb;
+		const void *da = NULL, *db = NULL;
+		u16 sa = 0, sb = 0;
+		int cmp;
+
+		if (has_a) {
+			tlfs_node_key(a, i, &ka);
+			has_a = key_in_range(&ka, lo, hi);
+		}
+		if (has_b) {
+			tlfs_node_key(b, j, &kb);
+			has_b = key_in_range(&kb, lo, hi);
+		}
+		if (!has_a && !has_b)
+			break;
+		cmp = !has_a ? 1 : !has_b ? -1 : tlfs_key_cmp(&ka, &kb);
+		if (cmp <= 0)
+			da = tlfs_item_data(a, i++, &sa);
+		if (cmp >= 0)
+			db = tlfs_item_data(b, j++, &sb);
+		if (cmp || sa != sb || memcmp(da, db, sa))
+			err = d->fn(d->arg, cmp <= 0 ? &ka : &kb, da, sa, db, sb);
+	}
+	return err;
+}
+
+static void child_range(const void *block, unsigned int i, const struct tlfs_key *lo, const struct tlfs_key *hi,
+			struct tlfs_key *from, struct tlfs_key *to, const struct tlfs_key **clo, const struct tlfs_key **chi)
+{
+	unsigned int n = tlfs_node_nritems(block);
+
+	*clo = lo;
+	*chi = hi;
+	if (i > 0) {
+		tlfs_node_key(block, i, from);
+		if (!lo || tlfs_key_cmp(from, lo) > 0)
+			*clo = from;
+	}
+	if (i + 1 < n) {
+		tlfs_node_key(block, i + 1, to);
+		if (!hi || tlfs_key_cmp(to, hi) < 0)
+			*chi = to;
+	}
+}
+
+static bool empty_range(const struct tlfs_key *lo, const struct tlfs_key *hi)
+{
+	return lo && hi && tlfs_key_cmp(lo, hi) >= 0;
+}
+
+static int end_cmp(const struct tlfs_key *x, const struct tlfs_key *y)
+{
+	return !x ? (y ? 1 : 0) : !y ? -1 : tlfs_key_cmp(x, y);
+}
+
+static int diff_nodes(struct diff *d, u64 a, int la, u64 b, int lb, const struct tlfs_key *lo,
+		      const struct tlfs_key *hi);
+
+static int get_node(struct diff *d, u64 bnr, int level, const void **block, void **handle)
+{
+	int err = d->ops->get(d->ctx, bnr, block, handle);
+
+	if (!err && tlfs_node_problem(*block, bnr, level)) {
+		d->ops->put(d->ctx, *handle);
+		err = -EUCLEAN;
+	}
+	return err;
+}
+
+static int diff_join(struct diff *d, const void *na, int la, const void *nb, int lb, const struct tlfs_key *lo,
+		     const struct tlfs_key *hi)
+{
+	unsigned int i = 0, j = 0, n = tlfs_node_nritems(na), m = tlfs_node_nritems(nb);
+	int err = 0;
+
+	while (!err && i < n && j < m) {
+		struct tlfs_key fa, ta, fb, tb;
+		const struct tlfs_key *alo, *ahi, *blo, *bhi, *clo, *chi;
+		int c;
+
+		child_range(na, i, lo, hi, &fa, &ta, &alo, &ahi);
+		child_range(nb, j, lo, hi, &fb, &tb, &blo, &bhi);
+		clo = !alo ? blo : !blo ? alo : tlfs_key_cmp(alo, blo) >= 0 ? alo : blo;
+		c = end_cmp(ahi, bhi);
+		chi = c <= 0 ? ahi : bhi;
+		if (!empty_range(clo, chi))
+			err = diff_nodes(d, tlfs_node_child(na, i), la - 1, tlfs_node_child(nb, j), lb - 1, clo, chi);
+		i += c <= 0;
+		j += c >= 0;
+	}
+	return err;
+}
+
+static int diff_nodes(struct diff *d, u64 a, int la, u64 b, int lb, const struct tlfs_key *lo,
+		      const struct tlfs_key *hi)
+{
+	const void *block, *other;
+	void *handle, *other_handle;
+	bool expand_a = la > lb;
+	unsigned int i, n;
+	int err;
+
+	if (a == b && la == lb)
+		return 0;
+	if (la == lb) {
+		err = get_node(d, a, la, &block, &handle);
+		if (err)
+			return err;
+		err = get_node(d, b, lb, &other, &other_handle);
+		if (!err) {
+			err = la ? diff_join(d, block, la, other, lb, lo, hi) : diff_leaves(d, block, other, lo, hi);
+			d->ops->put(d->ctx, other_handle);
+		}
+		d->ops->put(d->ctx, handle);
+		return err;
+	}
+	err = get_node(d, expand_a ? a : b, expand_a ? la : lb, &block, &handle);
+	if (err)
+		return err;
+	n = tlfs_node_nritems(block);
+	for (i = 0, err = 0; i < n && !err; i++) {
+		struct tlfs_key from, to;
+		const struct tlfs_key *clo, *chi;
+
+		child_range(block, i, lo, hi, &from, &to, &clo, &chi);
+		if (empty_range(clo, chi))
+			continue;
+		err = expand_a ? diff_nodes(d, tlfs_node_child(block, i), la - 1, b, lb, clo, chi) :
+				 diff_nodes(d, a, la, tlfs_node_child(block, i), lb - 1, clo, chi);
+	}
+	d->ops->put(d->ctx, handle);
+	return err;
+}
+
+int tlfs_tree_diff(const struct tlfs_block_ops *ops, void *ctx, u64 a, unsigned int la, u64 b, unsigned int lb,
+		   tlfs_diff_fn fn, void *arg)
+{
+	struct diff d = { ops, ctx, fn, arg };
+
+	return diff_nodes(&d, a, (int)la, b, (int)lb, NULL, NULL);
+}

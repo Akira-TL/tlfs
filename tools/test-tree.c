@@ -168,6 +168,15 @@ static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
 }
 
 static const struct tlfs_block_ops ro_ops = { .get = ro_get, .put = st_put };
+static unsigned long reads;
+
+static int counting_get(void *ctx, u64 bnr, const void **data, void **handle)
+{
+	reads++;
+	return ro_get(ctx, bnr, data, handle);
+}
+
+static const struct tlfs_block_ops counting_ops = { .get = counting_get, .put = st_put };
 
 static void commit(void)
 {
@@ -327,6 +336,57 @@ static void check_structure(void)
 		assert(s.ext[e] == expect_ext[e]);
 }
 
+struct diff_state {
+	const struct model *a, *b;
+	unsigned int found;
+	struct tlfs_key last;
+};
+
+static bool same_item(const struct item *x, const struct item *y)
+{
+	return x->size == y->size && !memcmp(x->data, y->data, x->size);
+}
+
+static int diff_cb(void *arg, const struct tlfs_key *key, const void *a, u16 asize, const void *b, u16 bsize)
+{
+	struct diff_state *st = arg;
+	unsigned int pa, pb;
+	int in_a = model_find(st->a, key, &pa), in_b = model_find(st->b, key, &pb);
+
+	assert(!st->found || tlfs_key_cmp(&st->last, key) < 0);
+	st->last = *key;
+	assert(in_a == (a != NULL) && in_b == (b != NULL));
+	assert(!a || (asize == st->a->items[pa].size && !memcmp(a, st->a->items[pa].data, asize)));
+	assert(!b || (bsize == st->b->items[pb].size && !memcmp(b, st->b->items[pb].data, bsize)));
+	assert(!(in_a && in_b && same_item(&st->a->items[pa], &st->b->items[pb])));
+	st->found++;
+	return 0;
+}
+
+static unsigned int expected_diff(const struct model *a, const struct model *b)
+{
+	unsigned int i = 0, j = 0, n = 0;
+
+	while (i < a->n || j < b->n) {
+		int c = i == a->n ? 1 : j == b->n ? -1 : tlfs_key_cmp(&a->items[i].key, &b->items[j].key);
+
+		if (c != 0 || !same_item(&a->items[i], &b->items[j]))
+			n++;
+		i += c <= 0;
+		j += c >= 0;
+	}
+	return n;
+}
+
+static void check_diff(int x, int y)
+{
+	struct diff_state st = { &models[x], &models[y], 0, { 0, 0, 0 } };
+
+	assert(tlfs_tree_diff(&counting_ops, NULL, roots[x].bnr, roots[x].level, roots[y].bnr, roots[y].level,
+			      diff_cb, &st) == 0);
+	assert(st.found == expected_diff(&models[x], &models[y]));
+}
+
 static void random_item(struct item *it)
 {
 	u32 e = rnd() % 4 ? 0 : 1 + rnd() % (EXTENTS - 1);
@@ -458,6 +518,8 @@ int main(int argc, char **argv)
 		}
 		if (i % 97 == 0)
 			check_contents(t);
+		if (i % 500 == 0)
+			check_diff((int)(rnd() % TREES), (int)(rnd() % TREES));
 		if (i % 1000 == 0) {
 			commit();
 			check_structure();
@@ -469,6 +531,15 @@ int main(int argc, char **argv)
 	check_structure();
 	for (int t = 0; t < TREES; t++)
 		check_contents(t);
+	while (models[0].n < 5000)
+		do_put(0, false);
+	do_clone(0, 1);
+	for (int k = 0; k < 5; k++)
+		do_put(1, true);
+	reads = 0;
+	check_diff(0, 1);
+	assert(reads <= 2 * (unsigned long)(roots[0].level + 1) * 5 + 2);
+	printf("test-tree: diff of a clone with 5 changes read %lu block(s)\n", reads);
 	printf("test-tree: %lu operations, %lu root splits, %lu crashes, levels %u/%u/%u, items %u/%u/%u\n",
 	       ops, splits, crashes, roots[0].level, roots[1].level, roots[2].level, models[0].n,
 	       models[1].n, models[2].n);
