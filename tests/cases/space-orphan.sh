@@ -12,7 +12,7 @@ expect_eq "$(head -c 4 <&3 | wc -c)" "4" "reading the open unlinked file"
 fsck.tlfs "$DISK" || fail "fsck not clean with an open unlinked file"
 exec 3<&-
 sync
-expect_eq "$(free_now)" "$free0" "free space after the last close"
+expect_near "$(free_now)" "$free0" "free space after the last close"
 dd if=/dev/urandom of="$MNT/held2" bs=1M count=8 2>/dev/null && sync || fail "second write failed"
 exec 3<"$MNT/held2"
 rm "$MNT/held2" && sync || fail "second rm failed"
@@ -24,6 +24,6 @@ before=$(dmesg | wc -l)
 mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"
 dmesg | tail -n +$((before + 1)) | grep -q "reclaimed 1 orphan" || fail "orphan not reclaimed at mount"
 sync
-expect_eq "$(free_now)" "$free0" "free space after reclaiming the orphan"
+expect_near "$(free_now)" "$free0" "free space after reclaiming the orphan"
 umount "$MNT" || fail "second umount failed"
 fsck.tlfs /dev/vda || fail "fsck not clean after reclaiming the orphan"

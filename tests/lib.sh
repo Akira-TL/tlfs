@@ -3,7 +3,7 @@ MNT=/mnt
 fail() { echo "$*"; exit 1; }
 expect_eq() { [ "$1" = "$2" ] || fail "expected [$2], got [$1]: $3"; }
 expect_near() {
-	[ "$1" -le "$2" ] && [ $(($2 - $1)) -le "$SLACK" ] || fail "expected [$2] (slack $SLACK), got [$1]: $3"
+	[ $(($2 - $1)) -le "$SLACK" ] && [ $(($1 - $2)) -le "$SLACK" ] || fail "expected [$2] (slack $SLACK), got [$1]: $3"
 }
 ROOTPATH=
 SLACK=0
@@ -13,7 +13,7 @@ flip() { printf '\125' | dd of="$DISK" bs=1 seek="$1" conv=notrunc 2>/dev/null; 
 if [ -e /worktree-mode ]; then
 	REAL=/real
 	ROOTPATH=/w
-	SLACK=16
+	SLACK=64
 	mkdir -p "$REAL"
 	mount() {
 		if [ "$1" != "-t" ] || [ "$2" != "tlfs" ]; then

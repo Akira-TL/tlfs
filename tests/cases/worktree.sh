@@ -8,6 +8,7 @@ check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail 
 branch_of() { awk '{ print $NF }' "$1"; }
 name_of() { tlfs branch list . | awk -v id="$1" '$2 == id { print $3 }'; }
 
+wt0=$(tlfs worktree list . | wc -l)
 mkdir -p src/sub && echo a >src/a && echo s >src/sub/s && echo keep >src/k && settle || fail "setup of src failed"
 tlfs worktree add src wt >/tmp/wt || fail "adding the worktree failed"
 grep -q "^worktree .*/wt  branch [0-9]" /tmp/wt || fail "unexpected output: $(cat /tmp/wt)"
@@ -33,7 +34,7 @@ b2=$(branch_of /tmp/nest)
 expect_eq "$(tlfs branch list . | awk -v id="$b2" '$2 == id { print $5 }')" "$b1" "parent of the nested branch"
 echo n >wt/nest/n && [ -e wt/sub/n ] && fail "the nested worktree leaked into its source"
 expect_eq "$(cat wt/nest/s2)" "s" "nested worktree content"
-expect_eq "$(tlfs worktree list . | wc -l)" "2" "worktrees listed"
+expect_eq "$(tlfs worktree list . | wc -l)" "$((wt0 + 2))" "worktrees listed"
 tlfs branch delete "$(name_of "$b1")" . 2>/dev/null && fail "a branch used by a worktree was deleted"
 
 cd / && umount "$MNT" && mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" || fail "remount failed"
@@ -52,5 +53,5 @@ grep -q "warning" /tmp/err || fail "no warning for a source with .git"
 tlfs worktree remove wt/nest || fail "removing the nested worktree failed"
 [ -e wt/nest ] && fail "the nested worktree is still there"
 tlfs branch delete "$(name_of "$b2")" . || fail "deleting the branch of a removed worktree failed"
-expect_eq "$(tlfs worktree list . | wc -l)" "3" "worktrees after removing one"
+expect_eq "$(tlfs worktree list . | wc -l)" "$((wt0 + 3))" "worktrees after removing one"
 check "removing a worktree"
