@@ -272,6 +272,7 @@ static int write_super(struct tlfs_fs *fs)
 	sb->line_bytes = cpu_to_le64(fs->line_bytes);
 	sb->next_group = cpu_to_le64(fs->next_group);
 	sb->next_conflict = cpu_to_le64(fs->next_conflict);
+	sb->next_snapshot = cpu_to_le64(fs->next_snapshot);
 	sb->next_seq = cpu_to_le64(fs->next_seq);
 	sb->free_blocks = cpu_to_le64(tlfs_space_disk_free(fs));
 	tlfs_block_seal(sb);

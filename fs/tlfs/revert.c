@@ -44,7 +44,7 @@ struct plan_dir {
 	u32 nacts;
 	struct content *files;
 	u32 nfiles;
-	u64 time;
+	struct tlfs_point at;
 };
 
 static struct name_ent *find_name(struct names *l, const char *s, u16 len)
@@ -143,17 +143,18 @@ static int undo(struct names *l, const struct tlfs_dir_change *c)
 	}
 }
 
-static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target, struct plan_dir *p)
+static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target, const struct tlfs_point *at,
+		       struct plan_dir *p)
 {
 	size_t room = sizeof(struct tlfs_dir_change) + 2 * TLFS_NAME_LEN;
 	struct tlfs_key after = { dir->i_ino, TLFS_DIRLOG_KEY, 0 }, key;
 	u8 **later = NULL, *buf = kmalloc(room, GFP_KERNEL);
 	u32 n = 0, cap = 0, i;
-	bool found = by == TLFS_REVERT_BY_TIME || !target;
+	bool by_version = by == TLFS_REVERT_BY_VERSION, found = !by_version || !target;
 	u16 size;
 	int err = buf ? 0 : -ENOMEM;
 
-	p->time = by == TLFS_REVERT_BY_TIME ? target : 0;
+	p->at = by_version ? (struct tlfs_point){ 0 } : *at;
 	while (!err) {
 		const struct tlfs_dir_change *c = (const struct tlfs_dir_change *)buf;
 		bool after_point;
@@ -167,11 +168,11 @@ static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target
 		if (err)
 			break;
 		after = key;
-		if (by == TLFS_REVERT_BY_VERSION && key.offset == target) {
+		if (by_version && key.offset == target) {
 			found = true;
-			p->time = le64_to_cpu(c->time.sec);
+			p->at.ns = tlfs_ns(&c->time);
 		}
-		after_point = by == TLFS_REVERT_BY_TIME ? le64_to_cpu(c->time.sec) > target : key.offset > target;
+		after_point = by_version ? key.offset > target : tlfs_ns(&c->time) > at->ns;
 		if (!after_point)
 			continue;
 		if (n == cap) {
@@ -190,8 +191,8 @@ static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target
 	}
 	if (!err && !found)
 		err = -ENOENT;
-	if (!err && by == TLFS_REVERT_BY_VERSION && !target && n)
-		p->time = le64_to_cpu(((struct tlfs_dir_change *)later[0])->time.sec) - 1;
+	if (!err && by_version && !target && n)
+		p->at.ns = tlfs_ns(&((struct tlfs_dir_change *)later[0])->time) - 1;
 	for (i = 0; !err && i < p->cur.n; i++)
 		if (p->cur.e[i].used)
 			err = put_name(&p->want, p->cur.e[i].name, p->cur.e[i].len, p->cur.e[i].ino, p->cur.e[i].type);
@@ -287,7 +288,8 @@ static bool get_inode_exists(struct super_block *sb, u64 ino)
 	return !tlfs_main_lookup(TLFS_FS(sb), &key, &it, sizeof(it), &size);
 }
 
-static int version_before(struct tlfs_fs *fs, u64 lineage, u64 time, u64 *version, struct tlfs_version_item *out)
+int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point *at, u64 *version,
+			struct tlfs_version_item *out)
 {
 	struct tlfs_key after = { lineage, TLFS_VERSION_KEY - 1, ~0ULL }, key;
 	struct tlfs_version_item item;
@@ -303,7 +305,7 @@ static int version_before(struct tlfs_fs *fs, u64 lineage, u64 time, u64 *versio
 		if (err)
 			return err;
 		after = key;
-		if (le64_to_cpu(item.time.sec) <= time) {
+		if (at->seq ? le64_to_cpu(item.seq) < at->seq : tlfs_ns(&item.time) <= at->ns) {
 			*version = key.offset;
 			*out = item;
 		}
@@ -336,7 +338,7 @@ static int plan_contents(struct super_block *sb, struct plan_dir *p)
 		if (!err)
 			err = filemap_write_and_wait(inode->i_mapping);
 		if (!err && !(TLFS_I(inode)->flags & FS_NOCOW_FL) && TLFS_I(inode)->lineage)
-			err = version_before(fs, TLFS_I(inode)->lineage, p->time, &version, &item);
+			err = tlfs_version_before(fs, TLFS_I(inode)->lineage, &p->at, &version, &item);
 		else
 			version = 0;
 		if (!err && version && version < TLFS_I(inode)->versions) {
@@ -424,7 +426,7 @@ static int cmp_inode(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-int tlfs_revert_dir(struct file *file, u32 by, u64 target, struct tlfs_revert_arg *arg)
+int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_point *at, struct tlfs_revert_arg *arg)
 {
 	struct inode *dir = file_inode(file);
 	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
@@ -443,7 +445,7 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, struct tlfs_revert_ar
 	inode_lock_nested(dir, I_MUTEX_PARENT);
 	err = load_current(fs, dir, &p.cur);
 	if (!err)
-		err = load_target(fs, dir, by, target, &p);
+		err = load_target(fs, dir, by, target, at, &p);
 	if (!err)
 		err = plan_names(dir->i_sb, &p, arg);
 	if (!err)

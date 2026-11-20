@@ -32,6 +32,7 @@
 #define TLFS_ORPHAN_OBJECTID	2
 #define TLFS_HISTORY_OBJECTID	3
 #define TLFS_GROUP_OBJECTID	4
+#define TLFS_SNAP_OBJECTID	5
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -55,6 +56,7 @@
 #define TLFS_LINESTATE_KEY	15
 #define TLFS_GROUP_KEY		16
 #define TLFS_CONFLICT_KEY	17
+#define TLFS_SNAP_KEY		18
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -93,7 +95,8 @@ struct tlfs_super {
 	__le64 line_bytes;
 	__le64 next_group;
 	__le64 next_conflict;
-	__le64 reserved[25];
+	__le64 next_snapshot;
+	__le64 reserved[24];
 };
 
 struct tlfs_rc_page {
@@ -256,6 +259,7 @@ struct tlfs_history_item {
 
 struct tlfs_lineage_item {
 	__le64 owner;
+	__le64 born;
 };
 
 struct tlfs_grave {
@@ -371,6 +375,17 @@ struct tlfs_conflict {
 	char comm[16];
 	__le32 ours_len;
 	__le32 theirs_len;
+};
+
+#define TLFS_SNAP_NAME		64
+
+struct tlfs_snapshot {
+	__le64 seq;
+	struct tlfs_timespec time;
+	__le64 scope;
+	__le32 uid;
+	__le16 name_len;
+	__u8 reserved[2];
 };
 
 struct tlfs_log_version {

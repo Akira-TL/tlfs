@@ -203,6 +203,7 @@ struct tlfs_event {
 #define TLFS_REVERT_GROUP	3
 #define TLFS_REVERT_BY_VERSION	1
 #define TLFS_REVERT_BY_TIME	2
+#define TLFS_REVERT_BY_SNAPSHOT	3
 
 struct tlfs_revert_arg {
 	__u32 kind;
@@ -217,6 +218,40 @@ struct tlfs_revert_arg {
 	__u32 removed;
 	__u32 reverted;
 	__u32 skipped;
+};
+
+#define TLFS_SNAPSHOT_CREATE	1
+#define TLFS_SNAPSHOT_DELETE	2
+#define TLFS_SNAPSHOT_LIST	3
+
+struct tlfs_snapshot_info {
+	__u64 id;
+	__s64 time_sec;
+	__u64 scope;
+	__u64 seq;
+	__u32 time_nsec;
+	__u32 uid;
+	__u32 name_len;
+	__u32 reserved;
+	char name[64];
+};
+
+struct tlfs_snapshot_arg {
+	__u32 op;
+	__u32 name_len;
+	__u64 name;
+	__u64 id;
+	__u64 list;
+	__u32 count;
+	__u32 filled;
+};
+
+struct tlfs_read_at_arg {
+	__u64 ino;
+	__u64 snapshot;
+	__u64 offset;
+	__u64 len;
+	__u64 buf;
 };
 
 struct tlfs_resolve_arg {
@@ -237,6 +272,8 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_RESOLVE	_IOW('T', 0xe8, struct tlfs_resolve_arg)
 #define TLFS_IOC_WATCH		_IO('T', 0xe9)
 #define TLFS_IOC_REVERT		_IOWR('T', 0xea, struct tlfs_revert_arg)
+#define TLFS_IOC_SNAPSHOT	_IOWR('T', 0xeb, struct tlfs_snapshot_arg)
+#define TLFS_IOC_READ_AT	_IOW('T', 0xec, struct tlfs_read_at_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

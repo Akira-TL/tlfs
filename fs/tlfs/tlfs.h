@@ -62,6 +62,7 @@ struct tlfs_fs {
 	u64 line_bytes;
 	u64 next_group;
 	u64 next_conflict;
+	u64 next_snapshot;
 	struct list_head watchers;
 	struct mutex edit_lock;
 	struct xarray lines_pending;
@@ -231,6 +232,7 @@ u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want);
 void tlfs_history_work(struct work_struct *work);
 int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
+int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born);
 u64 tlfs_history_used(struct tlfs_fs *fs);
 int tlfs_lookup_version(struct tlfs_fs *fs, u64 lineage, u64 version, struct tlfs_version_item *item);
 int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
@@ -247,6 +249,24 @@ struct tlfs_resolve_arg;
 long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *uarg);
 long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg);
 long tlfs_watch_ioctl(struct file *file);
+int tlfs_op_snapshot_seqs(struct tlfs_op *op, u64 **seqs, u32 *n);
+struct tlfs_snapshot_arg;
+struct tlfs_read_at_arg;
+long tlfs_snapshot_ioctl(struct file *file, struct tlfs_snapshot_arg __user *uarg);
+long tlfs_read_at_ioctl(struct file *file, struct tlfs_read_at_arg __user *uarg);
+struct tlfs_point {
+	u64 ns;
+	u64 seq;
+};
+
+static inline u64 tlfs_ns(const struct tlfs_timespec *t)
+{
+	return le64_to_cpu(t->sec) * NSEC_PER_SEC + le32_to_cpu(t->nsec);
+}
+
+int tlfs_version_before(struct tlfs_fs *fs, u64 lineage, const struct tlfs_point *at, u64 *version,
+			struct tlfs_version_item *out);
+int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at);
 struct tlfs_runs {
 	void *runs;
 	u32 n;

@@ -10,6 +10,7 @@
 #include <linux/fs.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <libgen.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -25,7 +26,10 @@ static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
 			"       tlfs versions [on|off] <file or directory>\n"
-			"       tlfs ls [-c change | -t seconds] <directory>\n"
+			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
+			"       tlfs cat -s snapshot <path>\n"
+			"       tlfs snapshot create|delete <name> <directory>\n"
+			"       tlfs snapshot list <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
 			"       tlfs blame [-v version] <file>\n"
@@ -36,7 +40,8 @@ static int usage(void)
 			"       tlfs watch [-n count] [-t seconds] [-d delay] <any path on the volume>\n"
 			"       tlfs revert -v version|-t seconds <file>\n"
 			"       tlfs revert -v change|-t seconds <directory>\n"
-			"       tlfs revert -g group <any path on the volume>\n");
+			"       tlfs revert -g group <any path on the volume>\n"
+			"       tlfs revert -s snapshot <file or directory>\n");
 	return 2;
 }
 
@@ -208,37 +213,202 @@ static int by_name(const void *a, const void *b)
 	return strcmp(((const struct entry *)a)->name, ((const struct entry *)b)->name);
 }
 
-static int cmd_ls(const char *path, int mode, unsigned long long at)
+static bool after_point(const struct tlfs_dir_change_info *c, int mode, unsigned long long at)
 {
-	static const char types[] = "?pc?d?b?-?l?s?w";
-	struct listing l = { 0 };
-	struct tlfs_dir_change_info *list;
+	unsigned long long ns = (unsigned long long)c->time_sec * 1000000000ULL + c->time_nsec;
+
+	return mode == 'c' ? c->change > at : mode == 'n' ? ns > at : (unsigned long long)c->time_sec > at;
+}
+
+static int listing_at(const char *path, int mode, unsigned long long at, struct listing *l)
+{
+	struct tlfs_dir_change_info *list = NULL;
 	struct dirent *d;
 	size_t n;
 	DIR *dir = opendir(path);
 
 	if (!dir || load_changes(dirfd(dir), &list, &n)) {
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		free(list);
+		if (dir)
+			closedir(dir);
 		return 1;
 	}
 	while ((d = readdir(dir)))
 		if (strcmp(d->d_name, ".") && strcmp(d->d_name, ".."))
-			put(&l, d->d_name, strlen(d->d_name), d->d_ino, d->d_type);
-	for (size_t i = n; i > 0; i--) {
-		const struct tlfs_dir_change_info *c = &list[i - 1];
+			put(l, d->d_name, strlen(d->d_name), d->d_ino, d->d_type);
+	for (size_t i = n; i > 0 && after_point(&list[i - 1], mode, at); i--)
+		undo(l, &list[i - 1]);
+	free(list);
+	closedir(dir);
+	return 0;
+}
 
-		if (mode == 'c' ? c->change <= at : (unsigned long long)c->time_sec <= at)
-			break;
-		undo(&l, c);
-	}
+static int cmd_ls(const char *path, int mode, unsigned long long at)
+{
+	static const char types[] = "?pc?d?b?-?l?s?w";
+	struct listing l = { 0 };
+
+	if (listing_at(path, mode, at, &l))
+		return 1;
 	qsort(l.e, l.n, sizeof(*l.e), by_name);
 	for (size_t i = 0; i < l.n; i++)
 		if (l.e[i].used)
 			printf("%c %llu %s\n", l.e[i].type < 15 ? types[l.e[i].type] : '?', l.e[i].ino, l.e[i].name);
 	free(l.e);
-	free(list);
-	closedir(dir);
 	return 0;
+}
+
+static int load_snapshots(const char *path, struct tlfs_snapshot_info **out, size_t *n)
+{
+	struct tlfs_snapshot_arg arg = { .op = TLFS_SNAPSHOT_LIST, .id = 1, .count = BATCH };
+	int fd = open_file(path), rc = 0;
+	size_t cap = 0;
+
+	*out = NULL;
+	*n = 0;
+	while (fd >= 0 && !rc) {
+		if (*n + BATCH > cap) {
+			cap = cap ? cap * 2 : BATCH;
+			*out = realloc(*out, cap * sizeof(**out));
+			if (!*out)
+				exit(1);
+		}
+		arg.list = (uintptr_t)(*out + *n);
+		if (ioctl(fd, TLFS_IOC_SNAPSHOT, &arg)) {
+			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+			rc = 1;
+		} else {
+			*n += arg.filled;
+			if (arg.filled < BATCH)
+				break;
+			arg.id = (*out)[*n - 1].id + 1;
+		}
+	}
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 || rc;
+}
+
+static int find_snapshot(const char *path, const char *name, struct tlfs_snapshot_info *found)
+{
+	struct tlfs_snapshot_info *list;
+	size_t n;
+	int rc = load_snapshots(path, &list, &n);
+
+	for (size_t i = 0; !rc && i < n; i++)
+		if (list[i].name_len == strlen(name) && !memcmp(list[i].name, name, list[i].name_len)) {
+			*found = list[i];
+			free(list);
+			return 0;
+		}
+	if (!rc)
+		fprintf(stderr, "tlfs: no snapshot named %s\n", name);
+	free(list);
+	return 1;
+}
+
+static unsigned long long snapshot_ns(const struct tlfs_snapshot_info *s)
+{
+	return (unsigned long long)s->time_sec * 1000000000ULL + s->time_nsec;
+}
+
+static int cmd_snapshot_list(const char *path)
+{
+	struct tlfs_snapshot_info *list;
+	size_t n;
+
+	if (load_snapshots(path, &list, &n))
+		return 1;
+	for (size_t i = 0; i < n; i++) {
+		char when[32];
+		time_t sec = (time_t)list[i].time_sec;
+		struct tm tm;
+
+		strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
+		printf("snapshot %llu  %.*s  %s.%09u  scope %llu  uid %u\n", (unsigned long long)list[i].id,
+		       (int)list[i].name_len, list[i].name, when, list[i].time_nsec, (unsigned long long)list[i].scope,
+		       list[i].uid);
+	}
+	free(list);
+	return 0;
+}
+
+static int cmd_snapshot(const char *op, const char *name, const char *path)
+{
+	struct tlfs_snapshot_arg arg = { .name = (uintptr_t)name, .name_len = (uint32_t)strlen(name) };
+	int fd;
+
+	if (!strcmp(op, "create"))
+		arg.op = TLFS_SNAPSHOT_CREATE;
+	else if (!strcmp(op, "delete"))
+		arg.op = TLFS_SNAPSHOT_DELETE;
+	else
+		return usage();
+	fd = open_file(path);
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, TLFS_IOC_SNAPSHOT, &arg)) {
+		fprintf(stderr, "tlfs: snapshot %s %s: %s\n", op, name, strerror(errno));
+		close(fd);
+		return 1;
+	}
+	if (arg.op == TLFS_SNAPSHOT_CREATE)
+		printf("snapshot %llu\n", (unsigned long long)arg.id);
+	close(fd);
+	return 0;
+}
+
+static int cmd_ls_snapshot(const char *name, const char *path)
+{
+	struct tlfs_snapshot_info s;
+
+	return find_snapshot(path, name, &s) ? 1 : cmd_ls(path, 'n', snapshot_ns(&s));
+}
+
+static int cmd_cat_snapshot(const char *name, const char *path)
+{
+	char *dcopy = strdup(path), *bcopy = strdup(path), *dir, *base, *buf = malloc(CHUNK);
+	struct tlfs_read_at_arg arg = { .len = CHUNK, .buf = (uintptr_t)buf };
+	struct tlfs_snapshot_info s;
+	struct listing l = { 0 };
+	struct entry *e = NULL;
+	int fd = -1, rc = 1;
+
+	if (!dcopy || !bcopy || !buf)
+		goto out;
+	dir = dirname(dcopy);
+	base = basename(bcopy);
+	if (find_snapshot(dir, name, &s) || listing_at(dir, 'n', snapshot_ns(&s), &l))
+		goto out;
+	e = find(&l, base, (unsigned int)strlen(base));
+	if (!e) {
+		fprintf(stderr, "tlfs: %s: not in snapshot %s\n", path, name);
+		goto out;
+	}
+	arg.ino = e->ino;
+	arg.snapshot = s.id;
+	fd = open_file(dir);
+	for (rc = fd < 0; !rc;) {
+		long got = ioctl(fd, TLFS_IOC_READ_AT, &arg);
+
+		if (got < 0) {
+			fprintf(stderr, "tlfs: %s: snapshot %s: %s\n", path, name, strerror(errno));
+			rc = 1;
+		} else if (got == 0 || fwrite(buf, 1, (size_t)got, stdout) != (size_t)got) {
+			break;
+		} else {
+			arg.offset += (unsigned long long)got;
+		}
+	}
+out:
+	if (fd >= 0)
+		close(fd);
+	free(l.e);
+	free(dcopy);
+	free(bcopy);
+	free(buf);
+	return rc;
 }
 
 static int cmd_cat_removed(const char *path, const char *change)
@@ -407,6 +577,15 @@ int main(int argc, char **argv)
 		if (i == argc - 1)
 			return cmd_watch(argv[i], count, seconds, delay);
 	}
+	if (argc == 5 && !strcmp(argv[1], "revert") && !strcmp(argv[2], "-s")) {
+		struct tlfs_snapshot_info s;
+		char id[24];
+
+		if (find_snapshot(argv[4], argv[3], &s))
+			return 1;
+		snprintf(id, sizeof(id), "%llu", (unsigned long long)s.id);
+		return cmd_revert("-s", id, argv[4]);
+	}
 	if (argc == 5 && !strcmp(argv[1], "revert")) {
 		int rc = cmd_revert(argv[2], argv[3], argv[4]);
 
@@ -427,6 +606,14 @@ int main(int argc, char **argv)
 		return cmd_ls(argv[2], 'c', ~0ULL);
 	if (argc == 5 && !strcmp(argv[1], "ls") && (!strcmp(argv[2], "-c") || !strcmp(argv[2], "-t")))
 		return cmd_ls(argv[4], argv[2][1], strtoull(argv[3], NULL, 0));
+	if (argc == 5 && !strcmp(argv[1], "ls") && !strcmp(argv[2], "-s"))
+		return cmd_ls_snapshot(argv[3], argv[4]);
+	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-s"))
+		return cmd_cat_snapshot(argv[3], argv[4]);
+	if (argc == 4 && !strcmp(argv[1], "snapshot") && !strcmp(argv[2], "list"))
+		return cmd_snapshot_list(argv[3]);
+	if (argc == 5 && !strcmp(argv[1], "snapshot"))
+		return cmd_snapshot(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-r"))
 		return cmd_cat_removed(argv[4], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "versions"))

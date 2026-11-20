@@ -223,7 +223,8 @@ static void show_item(const struct tlfs_key *key, const u8 *data, u16 size)
 		       (unsigned long long)le64_to_cpu(c->ino1), (unsigned long long)le64_to_cpu(c->ino2),
 		       (unsigned long long)le64_to_cpu(c->lineage), (unsigned long long)le64_to_cpu(c->version), c->comm);
 	} else if (key->type == TLFS_LINEAGE_KEY && size == sizeof(struct tlfs_lineage_item)) {
-		printf(" owner %llu", (unsigned long long)le64_to_cpu(((const struct tlfs_lineage_item *)data)->owner));
+		printf(" owner %llu born %llu", (unsigned long long)le64_to_cpu(((const struct tlfs_lineage_item *)data)->owner),
+		       (unsigned long long)le64_to_cpu(((const struct tlfs_lineage_item *)data)->born));
 	}
 	printf("\n");
 }

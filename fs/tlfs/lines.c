@@ -1784,29 +1784,7 @@ static int revert_content(struct inode *inode, char *content, u64 size)
 	return err;
 }
 
-static int version_at(struct tlfs_fs *fs, u64 lineage, u64 time, u64 *version)
-{
-	struct tlfs_key after = { lineage, TLFS_VERSION_KEY - 1, ~0ULL }, key;
-	struct tlfs_version_item item;
-	u16 size;
-	int err;
-
-	*version = 0;
-	for (;;) {
-		err = tlfs_main_next(fs, &after, &key, &item, sizeof(item), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != lineage || key.type != TLFS_VERSION_KEY)))
-			break;
-		if (err)
-			return err;
-		after = key;
-		if (le64_to_cpu(item.time.sec) <= time)
-			*version = key.offset;
-	}
-	return *version ? 0 : -ENOENT;
-}
-
-static int revert_file(struct inode *inode, u32 by, u64 target, u64 *out)
+static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlfs_point *at, u64 *out)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -1822,8 +1800,8 @@ static int revert_file(struct inode *inode, u32 by, u64 target, u64 *out)
 	err = tlfs_version_seal(inode);
 	if (!err)
 		err = filemap_write_and_wait(inode->i_mapping);
-	if (!err && by == TLFS_REVERT_BY_TIME)
-		err = version_at(fs, ti->lineage, target, &version);
+	if (!err && by != TLFS_REVERT_BY_VERSION)
+		err = tlfs_version_before(fs, ti->lineage, at, &version, &item);
 	if (!err && (!version || version > ti->versions))
 		err = -ENOENT;
 	if (!err)
@@ -1970,10 +1948,28 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 	return err;
 }
 
+static int revert_point(struct tlfs_fs *fs, struct tlfs_revert_arg *arg, struct tlfs_point *at)
+{
+	*at = (struct tlfs_point){ 0 };
+	switch (arg->kind == TLFS_REVERT_GROUP ? TLFS_REVERT_BY_VERSION : arg->by) {
+	case TLFS_REVERT_BY_VERSION:
+		return 0;
+	case TLFS_REVERT_BY_TIME:
+		at->ns = arg->target >= U64_MAX / NSEC_PER_SEC ? U64_MAX : (arg->target + 1) * NSEC_PER_SEC - 1;
+		return 0;
+	case TLFS_REVERT_BY_SNAPSHOT:
+		return tlfs_snapshot_point(fs, arg->target, at);
+	default:
+		return -EINVAL;
+	}
+}
+
 long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg)
 {
 	struct inode *inode = file_inode(file);
 	struct tlfs_revert_arg arg;
+	struct tlfs_point at;
+	u32 by;
 	int err;
 
 	if (copy_from_user(&arg, uarg, sizeof(arg)))
@@ -1983,21 +1979,22 @@ long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg)
 	arg.removed = 0;
 	arg.reverted = 0;
 	arg.skipped = 0;
+	err = revert_point(TLFS_FS(inode->i_sb), &arg, &at);
+	if (err)
+		return err;
+	by = arg.by == TLFS_REVERT_BY_VERSION ? arg.by : TLFS_REVERT_BY_TIME;
 	if (arg.kind == TLFS_REVERT_FILE) {
 		if (!(file->f_mode & FMODE_WRITE))
 			return -EBADF;
-		if (arg.by != TLFS_REVERT_BY_VERSION && arg.by != TLFS_REVERT_BY_TIME)
-			return -EINVAL;
 		err = mnt_want_write_file(file);
 		if (!err) {
-			err = revert_file(inode, arg.by, arg.target, &arg.version);
+			err = revert_file(inode, by, arg.target, &at, &arg.version);
 			mnt_drop_write_file(file);
 		}
 	} else if (arg.kind == TLFS_REVERT_GROUP) {
 		err = revert_group(file, arg.target, &arg);
 	} else if (arg.kind == TLFS_REVERT_DIR) {
-		err = arg.by == TLFS_REVERT_BY_VERSION || arg.by == TLFS_REVERT_BY_TIME ?
-			      tlfs_revert_dir(file, arg.by, arg.target, &arg) : -EINVAL;
+		err = tlfs_revert_dir(file, by, arg.target, &at, &arg);
 	} else {
 		err = -EINVAL;
 	}

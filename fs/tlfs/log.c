@@ -477,20 +477,21 @@ static int apply_version(struct tlfs_op *op, u64 lineage, const struct tlfs_log_
 		op->fs->next_seq = seq + 1;
 	key = (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq };
 	hi = (struct tlfs_history_item){ cpu_to_le64(lineage), rec->version };
-	return tlfs_op_put(op, &key, &hi, sizeof(hi), true);
+	err = tlfs_op_put(op, &key, &hi, sizeof(hi), true);
+	if (!err && le64_to_cpu(rec->version) == 1)
+		err = tlfs_op_put_lineage(op, lineage, 0, seq);
+	return err;
 }
 
 static int apply_owner(struct tlfs_op *op, u64 ino, const struct tlfs_inode_item *it)
 {
 	u64 lineage = le64_to_cpu(it->lineage);
-	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
-	struct tlfs_lineage_item li = { cpu_to_le64(ino) };
 
 	if (!lineage)
 		return 0;
 	if (lineage >= op->fs->next_ino)
 		op->fs->next_ino = lineage + 1;
-	return tlfs_op_put(op, &key, &li, sizeof(li), true);
+	return tlfs_op_put_lineage(op, lineage, ino, 0);
 }
 
 static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, unsigned int *records)

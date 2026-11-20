@@ -74,11 +74,19 @@ u64 tlfs_new_oid(struct tlfs_fs *fs)
 	return oid;
 }
 
-static int put_owner(struct tlfs_op *op, u64 lineage, u64 owner)
+int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born)
 {
 	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
-	struct tlfs_lineage_item li = { cpu_to_le64(owner) };
+	struct tlfs_lineage_item li = { 0 };
+	u16 size;
+	int err = tlfs_op_lookup(op, &key, &li, sizeof(li), &size);
 
+	if (err && err != -ENOENT)
+		return err;
+	if (owner)
+		li.owner = cpu_to_le64(owner);
+	if (born)
+		li.born = cpu_to_le64(born);
 	return tlfs_op_put(op, &key, &li, sizeof(li), true);
 }
 
@@ -89,7 +97,7 @@ static int ensure_lineage(struct tlfs_op *op, struct inode *inode)
 	if (ti->lineage)
 		return 0;
 	ti->lineage = tlfs_new_oid(op->fs);
-	return put_owner(op, ti->lineage, inode->i_ino);
+	return tlfs_op_put_lineage(op, ti->lineage, inode->i_ino, op->fs->next_seq);
 }
 
 static int put_index(struct tlfs_op *op, u64 lineage, u64 version, u64 seq)
@@ -315,7 +323,7 @@ int tlfs_op_take_lineage(struct tlfs_op *op, const struct tlfs_heir *from, struc
 	if (!err)
 		err = restamp(op, to->i_ino, from->versions + 1);
 	if (!err)
-		err = put_owner(op, from->lineage, to->i_ino);
+		err = tlfs_op_put_lineage(op, from->lineage, to->i_ino, 0);
 	if (err)
 		return err;
 	ti->lineage = from->lineage;
@@ -359,7 +367,24 @@ void tlfs_history_check(struct tlfs_fs *fs)
 		queue_work(system_unbound_wq, &fs->history_work);
 }
 
-static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool *dropped)
+static bool protected(struct tlfs_op *op, u64 lineage, u64 version, u64 seq, const u64 *snaps, u32 n)
+{
+	struct tlfs_key k = { lineage, TLFS_VERSION_KEY, version + 1 };
+	struct tlfs_version_item next;
+	u64 next_seq = U64_MAX;
+	u16 size;
+	u32 i;
+
+	if (!tlfs_op_lookup(op, &k, &next, sizeof(next), &size))
+		next_seq = le64_to_cpu(next.seq);
+	for (i = 0; i < n; i++)
+		if (seq < snaps[i] && next_seq >= snaps[i])
+			return true;
+	return false;
+}
+
+static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool *dropped, const u64 *snaps,
+		    u32 nsnaps)
 {
 	u64 lineage = le64_to_cpu(hi->lineage), version = le64_to_cpu(hi->version), owner;
 	struct tlfs_key k = { lineage, TLFS_LINEAGE_KEY, 0 };
@@ -384,8 +409,13 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 		return 0;
 	if (le64_to_cpu(it.lineage) != lineage || (version >= le64_to_cpu(it.versions) && !retired))
 		return 0;
+	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version - 1 };
+	if (version > 1 && !tlfs_op_lookup(op, &k, &item, sizeof(item), &size))
+		return 0;
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version };
 	err = tlfs_op_lookup(op, &k, &item, sizeof(item), &size);
+	if (!err && protected(op, lineage, version, le64_to_cpu(item.seq), snaps, nsnaps))
+		return 0;
 	if (!err && !(retired && version >= le64_to_cpu(it.versions)))
 		err = tlfs_op_trim_lines(op, lineage, version);
 	if (!err)
@@ -402,11 +432,16 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 	u64 target = fs->history_limit - fs->history_limit / 10;
 	unsigned int done = 0;
 	struct tlfs_op op;
+	u64 *snaps = NULL;
+	u32 nsnaps = 0;
 	int err = tlfs_op_begin(fs, &op);
 
 	*more = false;
 	if (err)
 		return err;
+	err = tlfs_op_snapshot_seqs(&op, &snaps, &nsnaps);
+	if (err)
+		return tlfs_op_end(&op, err);
 	while (done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
 		struct tlfs_history_item hi;
 		u64 before = tlfs_history_used(fs);
@@ -422,7 +457,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 		if (err)
 			break;
 		after = key;
-		err = trim_one(&op, &hi, &dropped);
+		err = trim_one(&op, &hi, &dropped, snaps, nsnaps);
 		if (err)
 			break;
 		if (!dropped)
@@ -431,6 +466,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, u64 *freed, bool *more)
 		*more = true;
 		done++;
 	}
+	kfree(snaps);
 	return tlfs_op_end(&op, err);
 }
 

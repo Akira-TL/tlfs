@@ -521,9 +521,9 @@ int cmd_revert(const char *flag, const char *target, const char *path)
 				       .max_conflicts = 256 };
 	int fd;
 
-	if (!strcmp(flag, "-v") || !strcmp(flag, "-t")) {
+	if (!strcmp(flag, "-v") || !strcmp(flag, "-t") || !strcmp(flag, "-s")) {
 		arg.kind = TLFS_REVERT_FILE;
-		arg.by = flag[1] == 'v' ? TLFS_REVERT_BY_VERSION : TLFS_REVERT_BY_TIME;
+		arg.by = flag[1] == 'v' ? TLFS_REVERT_BY_VERSION : flag[1] == 't' ? TLFS_REVERT_BY_TIME : TLFS_REVERT_BY_SNAPSHOT;
 	} else if (!strcmp(flag, "-g")) {
 		arg.kind = TLFS_REVERT_GROUP;
 	} else {

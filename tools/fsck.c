@@ -169,6 +169,15 @@ struct ns_lineage {
 	bool head;
 	u64 seen_versions;
 	u64 last_history;
+	u64 born;
+	u64 first_seq;
+};
+
+struct ns_snap {
+	u64 id;
+	u64 seq;
+	u16 len;
+	char name[TLFS_SNAP_NAME];
 };
 
 struct ns_grave {
@@ -208,6 +217,8 @@ struct ns {
 	size_t nlineages, cap_lineages;
 	struct ns_grave *graves;
 	size_t ngraves, cap_graves;
+	struct ns_snap *snaps;
+	size_t nsnaps, cap_snaps;
 	u64 history_sum;
 	u64 line_sum;
 	size_t nhash, cap_hash, nindex, cap_index;
@@ -371,6 +382,8 @@ static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *dat
 		report_ino(ns->c, key->objectid, "version item has the wrong size");
 		return;
 	}
+	if (!l->seen_versions)
+		l->first_seq = le64_to_cpu(v->seq);
 	if (l->seen_versions && key->offset != l->seen_versions + 1)
 		report_ino(ns->c, key->objectid, "version numbers are not consecutive");
 	l->seen_versions = key->offset;
@@ -394,6 +407,30 @@ static void add_head(struct ns *ns, const struct tlfs_key *key, const u8 *data, 
 	}
 	l->head = true;
 	l->owner = le64_to_cpu(li->owner);
+	l->born = le64_to_cpu(li->born);
+}
+
+static void add_snapshot(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_snapshot *s = (const struct tlfs_snapshot *)data;
+	u16 len = size >= sizeof(*s) ? le16_to_cpu(s->name_len) : 0;
+	struct ns_snap *e;
+
+	if (size < sizeof(*s) || size != sizeof(*s) + len || !len || len > TLFS_SNAP_NAME) {
+		report(ns->c, 0, "snapshot item is malformed");
+		return;
+	}
+	if (key->offset >= le64_to_cpu(ns->c->sb.next_snapshot))
+		report(ns->c, TLFS_SB_FIRST, "snapshot number not below the superblock counter");
+	if (le64_to_cpu(s->seq) > le64_to_cpu(ns->c->sb.next_seq))
+		report(ns->c, TLFS_SB_FIRST, "snapshot taken after the superblock sequence counter");
+	for (size_t i = 0; i < ns->nsnaps; i++)
+		if (ns->snaps[i].len == len && !memcmp(ns->snaps[i].name, s + 1, len))
+			report(ns->c, 0, "two snapshots share a name");
+	ns->snaps = grow(ns->snaps, &ns->cap_snaps, ns->nsnaps, sizeof(*ns->snaps));
+	e = &ns->snaps[ns->nsnaps++];
+	*e = (struct ns_snap){ key->offset, le64_to_cpu(s->seq), len, { 0 } };
+	memcpy(e->name, s + 1, len);
 }
 
 static void add_dirlog(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -545,6 +582,10 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 		after = key;
 		if (key.objectid == TLFS_HISTORY_OBJECTID && key.type == TLFS_HISTORY_KEY) {
 			add_index(ns, &key, data, size);
+			continue;
+		}
+		if (key.objectid == TLFS_SNAP_OBJECTID && key.type == TLFS_SNAP_KEY) {
+			add_snapshot(ns, &key, data, size);
 			continue;
 		}
 		if (key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
@@ -781,6 +822,23 @@ static void check_lineages(struct ns *ns)
 	}
 }
 
+static void check_snapshots(struct ns *ns)
+{
+	char what[96];
+
+	for (size_t s = 0; s < ns->nsnaps; s++)
+		for (size_t i = 0; i < ns->nlineages; i++) {
+			const struct ns_lineage *l = &ns->lineages[i];
+
+			if (!l->born || l->born >= ns->snaps[s].seq ||
+			    (l->seen_versions && l->first_seq < ns->snaps[s].seq))
+				continue;
+			snprintf(what, sizeof(what), "version seen by snapshot %llu was removed",
+				 (unsigned long long)ns->snaps[s].id);
+			report_ino(ns->c, l->oid, what);
+		}
+}
+
 static void check_namespace(struct checker *c, u64 root, unsigned int level, bool main_branch)
 {
 	struct ns ns = { .c = c };
@@ -800,12 +858,14 @@ static void check_namespace(struct checker *c, u64 root, unsigned int level, boo
 	mark_orphans(&ns);
 	check_inodes(&ns);
 	check_lineages(&ns);
+	check_snapshots(&ns);
 	check_histories(&ns);
 	check_index(&ns, main_branch);
 	free(ns.vrefs);
 	free(ns.irefs);
 	free(ns.lineages);
 	free(ns.graves);
+	free(ns.snaps);
 	free(ns.histories);
 	free(ns.loose);
 	free(ns.inodes);
