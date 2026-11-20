@@ -135,7 +135,7 @@ sharded() {
   cat "$work"/shard*.log | grep -a "^tlfsxfs: generic\|^tlfsxfs: tlfs" | grep -av "not run" |
     grep -a "failed\|mismatch\|_check" || true
   grep -ah "^tlfsxfs: Failures:" "$work"/shard*.log | sed 's/^tlfsxfs: Failures://' | tr ' ' '\n' | grep . | sort |
-    tr '\n' ' ' | sed 's/^/tlfsxfs: Failures: /'
+    tr '\n' ' ' | sed 's/^/tlfsxfs: Failures: /' || true
   echo
   echo "tlfsxfs: not run $(grep -ach '\[not run\]' "$work"/shard*.log | paste -sd+ | bc)," \
     "shards without a summary: $(grep -L '^tlfsxfs: done' "$work"/shard*.log | wc -l)"
