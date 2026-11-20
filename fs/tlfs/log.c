@@ -265,6 +265,8 @@ int tlfs_log_inode(struct inode *inode)
 	u64 head;
 	int err;
 
+	if (w.br != &fs->main)
+		return tlfs_commit(fs);
 	err = tlfs_tx_begin(fs);
 	if (err)
 		return err;

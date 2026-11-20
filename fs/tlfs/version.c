@@ -358,9 +358,10 @@ void tlfs_volume_counts(struct tlfs_fs *fs, u64 *inodes, u64 *history, u64 *line
 	*inodes = *history = *lines = 0;
 	rcu_read_lock();
 	xa_for_each(&fs->branches, id, br) {
-		*inodes += READ_ONCE(br->inode_count);
-		*history += READ_ONCE(br->history_blocks);
-		*lines += READ_ONCE(br->line_bytes);
+		*inodes += READ_ONCE(br->inode_count) - min(READ_ONCE(br->inode_count), READ_ONCE(br->inherited_inodes));
+		*history += READ_ONCE(br->history_blocks) -
+			    min(READ_ONCE(br->history_blocks), READ_ONCE(br->inherited_history));
+		*lines += READ_ONCE(br->line_bytes) - min(READ_ONCE(br->line_bytes), READ_ONCE(br->inherited_lines));
 	}
 	rcu_read_unlock();
 }
@@ -479,8 +480,17 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	return err;
 }
 
-static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, bool *more)
+static void forget_inherited(struct tlfs_branch *br, u64 seq, u64 history, u64 lines)
 {
+	if (seq >= br->fork_seq)
+		return;
+	br->inherited_history -= min(br->inherited_history, history - min(history, br->history_blocks));
+	br->inherited_lines -= min(br->inherited_lines, lines - min(lines, br->line_bytes));
+}
+
+static int trim_batch(struct tlfs_branch *br, u64 want, bool urgent, u64 *freed, bool *more)
+{
+	struct tlfs_fs *fs = br->fs;
 	struct tlfs_key after = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL }, key;
 	u64 limit = READ_ONCE(fs->history_limit), target = limit - limit / 10;
 	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .urgent = urgent };
@@ -492,7 +502,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, boo
 	r.buf = kmalloc(TLFS_CONFLICT_PART, GFP_NOFS);
 	if (!r.buf)
 		return -ENOMEM;
-	err = tlfs_op_begin(&fs->main, &op);
+	err = tlfs_op_begin(br, &op);
 	if (err) {
 		kfree(r.buf);
 		return err;
@@ -500,7 +510,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, boo
 	err = tlfs_op_snapshot_seqs(&op, &r.snaps, &r.nsnaps);
 	while (!err && done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
 		struct tlfs_history_item hi;
-		u64 before = tlfs_history_used(fs);
+		u64 before = tlfs_history_used(fs), history = br->history_blocks, lines = br->line_bytes;
 		bool dropped;
 		u16 size;
 
@@ -518,6 +528,7 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, boo
 			break;
 		if (!dropped)
 			continue;
+		forget_inherited(br, key.offset, history, lines);
 		*freed += before - min(before, tlfs_history_used(fs));
 		*more = true;
 		done++;
@@ -527,13 +538,64 @@ static int trim_batch(struct tlfs_fs *fs, u64 want, bool urgent, u64 *freed, boo
 	return tlfs_op_end(&op, err);
 }
 
+static u64 oldest_seq(struct tlfs_branch *br)
+{
+	struct tlfs_key after = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL }, key;
+	struct tlfs_history_item hi;
+	u16 size;
+	int err = tlfs_br_next(br, &after, &key, &hi, sizeof(hi), &size);
+
+	if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+			       (key.objectid != TLFS_HISTORY_OBJECTID || key.type != TLFS_HISTORY_KEY)))
+		return U64_MAX;
+	return err ? U64_MAX : key.offset;
+}
+
+static struct tlfs_branch *pick_branch(struct tlfs_fs *fs, struct xarray *done)
+{
+	struct tlfs_branch *br, *best = NULL;
+	u64 best_seq = U64_MAX, seq;
+	unsigned long id;
+
+	mutex_lock(&fs->branch_lock);
+	xa_for_each(&fs->branches, id, br) {
+		if (xa_load(done, id))
+			continue;
+		seq = oldest_seq(br);
+		if (seq < best_seq) {
+			best = br;
+			best_seq = seq;
+		}
+	}
+	if (best)
+		atomic_inc(&best->inodes);
+	mutex_unlock(&fs->branch_lock);
+	return best;
+}
+
+static bool need_more(struct tlfs_fs *fs, u64 want, u64 freed)
+{
+	u64 limit = READ_ONCE(fs->history_limit);
+
+	return tlfs_history_used(fs) > limit - limit / 10 || freed < want || want_trim(fs);
+}
+
 u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent)
 {
+	struct tlfs_branch *br;
+	struct xarray done;
 	u64 freed = 0;
-	bool more = true;
+	bool more;
+	int err = 0;
 
-	while (more && !trim_batch(fs, want, urgent, &freed, &more))
-		;
+	xa_init(&done);
+	while (!err && need_more(fs, want, freed) && (br = pick_branch(fs, &done))) {
+		err = trim_batch(br, want, urgent, &freed, &more);
+		if (!err && !more)
+			err = xa_err(xa_store(&done, br->id, xa_mk_value(1), GFP_NOFS));
+		atomic_dec(&br->inodes);
+	}
+	xa_destroy(&done);
 	return freed;
 }
 

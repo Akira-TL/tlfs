@@ -49,6 +49,10 @@ struct tlfs_branch {
 	u64 inode_count;
 	u64 history_blocks;
 	u64 line_bytes;
+	u64 fork_seq;
+	u64 inherited_inodes;
+	u64 inherited_history;
+	u64 inherited_lines;
 	struct rcu_head rcu;
 	struct xarray name_changed;
 	struct xarray vers_changed;
@@ -226,6 +230,8 @@ int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out,
+			u16 room, u16 *size);
 int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		   u16 *size);
 

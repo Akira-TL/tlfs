@@ -423,6 +423,10 @@ struct tlfs_branch_item {
 	__u8 name_len;
 	char name[TLFS_BRANCH_NAME_LEN];
 	__le64 line_bytes;
+	__le64 fork_seq;
+	__le64 inherited_inodes;
+	__le64 inherited_history;
+	__le64 inherited_lines;
 };
 
 #define TLFS_NODE_HEADER	sizeof(struct tlfs_node_header)

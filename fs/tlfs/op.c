@@ -95,3 +95,18 @@ int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tl
 	up_read(&br->tree.lock);
 	return err;
 }
+
+int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
+			u16 *size)
+{
+	struct tlfs_fs *fs = br->fs;
+	int err;
+
+	if (READ_ONCE(fs->shutdown))
+		return -EIO;
+	down_read_nested(&br->tree.lock, SINGLE_DEPTH_NESTING);
+	err = tlfs_tree_next(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, key, out, room,
+			     size);
+	up_read(&br->tree.lock);
+	return err;
+}

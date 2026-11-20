@@ -229,7 +229,9 @@ static int tlfs_unfreeze_fs(struct super_block *sb)
 
 static int tlfs_drop_inode(struct inode *inode)
 {
-	return TLFS_BR(inode) != &TLFS_FS(inode->i_sb)->main ? inode_just_drop(inode) : inode_generic_drop(inode);
+	if (TLFS_BR(inode) != &TLFS_FS(inode->i_sb)->main)
+		inode_state_set(inode, I_DONTCACHE);
+	return inode_generic_drop(inode);
 }
 
 static const struct super_operations tlfs_super_ops = {

@@ -46,6 +46,10 @@ static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
 	br->inode_count = le64_to_cpu(it->inode_count);
 	br->history_blocks = le64_to_cpu(it->history_blocks);
 	br->line_bytes = le64_to_cpu(it->line_bytes);
+	br->fork_seq = le64_to_cpu(it->fork_seq);
+	br->inherited_inodes = le64_to_cpu(it->inherited_inodes);
+	br->inherited_history = le64_to_cpu(it->inherited_history);
+	br->inherited_lines = le64_to_cpu(it->inherited_lines);
 }
 
 static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
@@ -64,6 +68,10 @@ static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
 	it->inode_count = cpu_to_le64(br->inode_count);
 	it->history_blocks = cpu_to_le64(br->history_blocks);
 	it->line_bytes = cpu_to_le64(br->line_bytes);
+	it->fork_seq = cpu_to_le64(br->fork_seq);
+	it->inherited_inodes = cpu_to_le64(br->inherited_inodes);
+	it->inherited_history = cpu_to_le64(br->inherited_history);
+	it->inherited_lines = cpu_to_le64(br->inherited_lines);
 }
 
 int tlfs_branches_load(struct tlfs_fs *fs)
@@ -199,6 +207,10 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 		br->inode_count = parent->inode_count;
 		br->history_blocks = parent->history_blocks;
 		br->line_bytes = parent->line_bytes;
+		br->fork_seq = fs->next_seq;
+		br->inherited_inodes = parent->inode_count;
+		br->inherited_history = parent->history_blocks;
+		br->inherited_lines = parent->line_bytes;
 		br->fresh = true;
 		fs->changed = true;
 		err = xa_err(xa_store(&fs->branches, br->id, br, GFP_NOFS));

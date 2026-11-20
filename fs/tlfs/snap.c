@@ -13,8 +13,14 @@
 static int next_snap(struct tlfs_fs *fs, struct tlfs_op *op, struct tlfs_key *after, struct tlfs_key *key, u8 *buf,
 		     u16 *size)
 {
-	int err = op ? tlfs_op_next(op, after, key, buf, SNAP_ROOM, size) :
-		       tlfs_br_next(&fs->main, after, key, buf, SNAP_ROOM, size);
+	int err;
+
+	if (op && op->br == &fs->main)
+		err = tlfs_op_next(op, after, key, buf, SNAP_ROOM, size);
+	else if (op)
+		err = tlfs_br_next_nested(&fs->main, after, key, buf, SNAP_ROOM, size);
+	else
+		err = tlfs_br_next(&fs->main, after, key, buf, SNAP_ROOM, size);
 
 	if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 			       (key->objectid != TLFS_SNAP_OBJECTID || key->type != TLFS_SNAP_KEY)))
