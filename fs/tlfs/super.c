@@ -322,8 +322,11 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = read_super(sb, fs);
 	if (!err)
 		err = tlfs_tx_load(fs);
-	if (!err)
+	if (!err) {
 		err = tlfs_branches_load(fs);
+		if (err)
+			tlfs_err(sb, "root tree at block %llu: cannot read the branches (%d)", fs->roots.root.bnr, err);
+	}
 	if (!err)
 		err = tlfs_log_replay(fs);
 	if (err)
