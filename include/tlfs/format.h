@@ -402,7 +402,10 @@ struct tlfs_branch_item {
 	__le64 flags;
 	__le64 generation;
 	struct tlfs_timespec ctime;
-	__le64 reserved[4];
+	__le64 base_root;
+	__u8 base_level;
+	__u8 reserved1[7];
+	__le64 reserved[2];
 	__u8 name_len;
 	char name[TLFS_BRANCH_NAME_LEN];
 };

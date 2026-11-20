@@ -303,6 +303,17 @@ int tlfs_log_inode(struct inode *inode)
 	return err;
 }
 
+static void forget_changes(struct tlfs_fs *fs)
+{
+	struct tlfs_branch *br;
+	unsigned long id;
+
+	xa_for_each(&fs->branches, id, br) {
+		xa_destroy(&br->name_changed);
+		xa_destroy(&br->vers_changed);
+	}
+}
+
 void tlfs_log_release(struct tlfs_fs *fs)
 {
 	unsigned int i;
@@ -313,15 +324,13 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_seq = 0;
 	fs->log_head = 0;
 	tlfs_clear_logged(fs);
-	xa_destroy(&fs->main.name_changed);
-	xa_destroy(&fs->main.vers_changed);
+	forget_changes(fs);
 	fs->names_lost = false;
 }
 
 void tlfs_log_free(struct tlfs_fs *fs)
 {
-	xa_destroy(&fs->main.name_changed);
-	xa_destroy(&fs->main.vers_changed);
+	forget_changes(fs);
 	kfree(fs->log_blocks);
 	fs->log_blocks = NULL;
 	fs->log_cap = 0;

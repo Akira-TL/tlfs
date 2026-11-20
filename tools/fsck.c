@@ -920,6 +920,10 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 			continue;
 		}
 		walk(c, le64_to_cpu(branch->root), branch->level, NULL, NULL, NULL);
+		if (branch->base_root)
+			walk(c, le64_to_cpu(branch->base_root), branch->base_level, NULL, NULL, NULL);
+		if (key.objectid >= le64_to_cpu(c->sb.next_branch))
+			report(c, bnr, "branch number not below the superblock counter");
 		check_namespace(c, le64_to_cpu(branch->root), branch->level, key.objectid == TLFS_MAIN_BRANCH);
 	}
 }

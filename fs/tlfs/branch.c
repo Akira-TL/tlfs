@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/capability.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+
+#include <tlfs/ioctl.h>
+
+#include "tlfs.h"
+
+#define LIST_LIMIT 256
+
+void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
+{
+	br->fs = fs;
+	br->id = id;
+	init_rwsem(&br->tree.lock);
+	xa_init(&br->name_changed);
+	xa_init(&br->vers_changed);
+	xa_init(&br->lines_pending);
+	atomic_set(&br->inodes, 0);
+}
+
+static void branch_free(struct tlfs_branch *br)
+{
+	xa_destroy(&br->name_changed);
+	xa_destroy(&br->vers_changed);
+	xa_destroy(&br->lines_pending);
+	if (br != &br->fs->main)
+		kfree(br);
+}
+
+static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
+{
+	br->tree.root = (struct tlfs_root){ le64_to_cpu(it->root), it->level, br->id };
+	br->base = (struct tlfs_root){ le64_to_cpu(it->base_root), it->base_level, br->id };
+	br->parent = le64_to_cpu(it->parent);
+	br->ctime.tv_sec = le64_to_cpu(it->ctime.sec);
+	br->ctime.tv_nsec = le32_to_cpu(it->ctime.nsec);
+	br->name_len = min_t(u8, it->name_len, TLFS_BRANCH_NAME_LEN);
+	memcpy(br->name, it->name, br->name_len);
+}
+
+static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
+{
+	memset(it, 0, sizeof(*it));
+	it->root = cpu_to_le64(br->tree.root.bnr);
+	it->level = br->tree.root.level;
+	it->base_root = cpu_to_le64(br->base.bnr);
+	it->base_level = br->base.level;
+	it->parent = cpu_to_le64(br->parent);
+	it->generation = cpu_to_le64(br->fs->generation);
+	it->ctime.sec = cpu_to_le64(br->ctime.tv_sec);
+	it->ctime.nsec = cpu_to_le32(br->ctime.tv_nsec);
+	it->name_len = br->name_len;
+	memcpy(it->name, br->name, br->name_len);
+}
+
+int tlfs_branches_load(struct tlfs_fs *fs)
+{
+	struct tlfs_key after = { 0, 0, 0 }, key;
+	struct tlfs_branch_item it;
+	bool main = false;
+	u16 size;
+	int err;
+
+	while (!(err = tlfs_tree_next(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &after, &key,
+				      &it, sizeof(it), &size))) {
+		struct tlfs_branch *br = &fs->main;
+
+		after = key;
+		if (key.type != TLFS_BRANCH_KEY)
+			continue;
+		if (size != sizeof(it))
+			return -EUCLEAN;
+		if (key.objectid != TLFS_MAIN_BRANCH) {
+			br = kzalloc(sizeof(*br), GFP_KERNEL);
+			if (!br)
+				return -ENOMEM;
+			tlfs_branch_init(fs, br, key.objectid);
+		}
+		main |= br == &fs->main;
+		from_item(br, &it);
+		err = xa_err(xa_store(&fs->branches, key.objectid, br, GFP_KERNEL));
+		if (err) {
+			branch_free(br);
+			return err;
+		}
+		if (key.objectid >= fs->next_branch)
+			fs->next_branch = key.objectid + 1;
+	}
+	if (err != -ENOENT)
+		return err;
+	return main ? 0 : -EUCLEAN;
+}
+
+int tlfs_branches_save(struct tlfs_fs *fs)
+{
+	struct tlfs_branch_item it;
+	struct tlfs_branch *br;
+	unsigned long id;
+	void *entry;
+	int err = 0;
+
+	xa_for_each(&fs->gone, id, entry) {
+		struct tlfs_key key = { id, TLFS_BRANCH_KEY, 0 };
+
+		err = tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key);
+		if (err && err != -ENOENT)
+			return err;
+		xa_erase(&fs->gone, id);
+	}
+	xa_for_each(&fs->branches, id, br) {
+		struct tlfs_key key = { id, TLFS_BRANCH_KEY, 0 };
+
+		if (!br->tree.moved && !br->fresh)
+			continue;
+		to_item(br, &it);
+		err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key, &it, sizeof(it), true);
+		if (err)
+			return err;
+		br->tree.moved = false;
+		br->fresh = false;
+	}
+	return 0;
+}
+
+void tlfs_branches_free(struct tlfs_fs *fs)
+{
+	struct tlfs_branch *br;
+	unsigned long id;
+
+	xa_for_each(&fs->branches, id, br)
+		branch_free(br);
+	xa_destroy(&fs->branches);
+	xa_destroy(&fs->gone);
+}
+
+static struct tlfs_branch *by_name(struct tlfs_fs *fs, const char *name, u32 len)
+{
+	struct tlfs_branch *br;
+	unsigned long id;
+
+	xa_for_each(&fs->branches, id, br)
+		if (br->name_len == len && !memcmp(br->name, name, len))
+			return br;
+	return NULL;
+}
+
+static int create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id)
+{
+	struct tlfs_branch *br;
+	struct tlfs_op op;
+	u64 bnr;
+	int err;
+
+	if (by_name(fs, name, len))
+		return -EEXIST;
+	br = kzalloc(sizeof(*br), GFP_KERNEL);
+	if (!br)
+		return -ENOMEM;
+	err = tlfs_op_begin(parent, &op);
+	if (err) {
+		kfree(br);
+		return err;
+	}
+	tlfs_branch_init(fs, br, fs->next_branch);
+	bnr = parent->tree.root.bnr;
+	err = tlfs_ref_range(fs, bnr, 1, 1);
+	if (!err)
+		err = tlfs_ref_range(fs, bnr, 1, 1);
+	op.changed = true;
+	if (!err) {
+		br->tree.root = (struct tlfs_root){ bnr, parent->tree.root.level, br->id };
+		br->base = br->tree.root;
+		br->parent = parent->id;
+		ktime_get_real_ts64(&br->ctime);
+		br->name_len = len;
+		memcpy(br->name, name, len);
+		br->fresh = true;
+		fs->changed = true;
+		err = xa_err(xa_store(&fs->branches, br->id, br, GFP_NOFS));
+	}
+	if (!err)
+		*id = fs->next_branch++;
+	err = tlfs_op_end(&op, err);
+	if (err) {
+		xa_erase(&fs->branches, br->id);
+		branch_free(br);
+	}
+	return err;
+}
+
+static int delete(struct tlfs_fs *fs, struct tlfs_branch *br)
+{
+	int err;
+
+	if (br == &fs->main)
+		return -EINVAL;
+	if (atomic_read(&br->inodes))
+		return -EBUSY;
+	err = tlfs_tx_begin(fs);
+	if (err)
+		return err;
+	down_write(&br->tree.lock);
+	err = tlfs_tree_drop(&tlfs_tx_ops, fs, &br->tree.root);
+	if (!err && br->base.bnr)
+		err = tlfs_tree_drop(&tlfs_tx_ops, fs, &br->base);
+	if (!err)
+		err = xa_err(xa_store(&fs->gone, br->id, xa_mk_value(1), GFP_NOFS));
+	fs->changed = true;
+	if (err)
+		tlfs_abort(fs, err);
+	else
+		xa_erase(&fs->branches, br->id);
+	up_write(&br->tree.lock);
+	tlfs_tx_end(fs);
+	if (!err)
+		branch_free(br);
+	return err;
+}
+
+static int list(struct tlfs_fs *fs, struct tlfs_branch_arg *arg)
+{
+	struct tlfs_branch *br;
+	unsigned long id;
+
+	arg->count = min_t(u32, arg->count, LIST_LIMIT);
+	arg->filled = 0;
+	mutex_lock(&fs->branch_lock);
+	xa_for_each_start(&fs->branches, id, br, arg->id) {
+		struct tlfs_branch_info info = {
+			.id = br->id, .parent = br->parent, .ctime_sec = br->ctime.tv_sec, .name_len = br->name_len,
+		};
+
+		if (arg->filled == arg->count)
+			break;
+		memcpy(info.name, br->name, br->name_len);
+		if (copy_to_user(u64_to_user_ptr(arg->list + (u64)arg->filled * sizeof(info)), &info, sizeof(info))) {
+			mutex_unlock(&fs->branch_lock);
+			return -EFAULT;
+		}
+		arg->filled++;
+	}
+	mutex_unlock(&fs->branch_lock);
+	return 0;
+}
+
+static int change(struct file *file, struct tlfs_branch_arg *arg)
+{
+	struct tlfs_fs *fs = TLFS_FS(file_inode(file)->i_sb);
+	char name[TLFS_BRANCH_NAME_LEN];
+	struct tlfs_branch *br;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!arg->name_len || arg->name_len > TLFS_BRANCH_NAME_LEN)
+		return -EINVAL;
+	if (copy_from_user(name, u64_to_user_ptr(arg->name), arg->name_len))
+		return -EFAULT;
+	err = mnt_want_write_file(file);
+	if (err)
+		return err;
+	mutex_lock(&fs->branch_lock);
+	if (arg->op == TLFS_BRANCH_CREATE) {
+		br = arg->parent ? xa_load(&fs->branches, arg->parent) : TLFS_BR(file_inode(file));
+		err = br ? create(fs, br, name, arg->name_len, &arg->id) : -ENOENT;
+	} else {
+		br = by_name(fs, name, arg->name_len);
+		err = br ? delete(fs, br) : -ENOENT;
+	}
+	mutex_unlock(&fs->branch_lock);
+	mnt_drop_write_file(file);
+	return err ? err : tlfs_commit(fs);
+}
+
+long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg)
+{
+	struct tlfs_branch_arg arg;
+	int err;
+
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	if (arg.op == TLFS_BRANCH_LIST)
+		err = list(TLFS_FS(file_inode(file)->i_sb), &arg);
+	else if (arg.op == TLFS_BRANCH_CREATE || arg.op == TLFS_BRANCH_DELETE)
+		err = change(file, &arg);
+	else
+		err = -EINVAL;
+	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
+		err = -EFAULT;
+	return err;
+}

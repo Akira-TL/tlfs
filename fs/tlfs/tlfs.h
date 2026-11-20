@@ -37,7 +37,14 @@ struct tlfs_fs;
 struct tlfs_branch {
 	struct tlfs_fs *fs;
 	u64 id;
+	u64 parent;
 	struct tlfs_tree tree;
+	struct tlfs_root base;
+	struct timespec64 ctime;
+	u8 name_len;
+	char name[TLFS_BRANCH_NAME_LEN];
+	bool fresh;
+	atomic_t inodes;
 	struct xarray name_changed;
 	struct xarray vers_changed;
 	struct xarray lines_pending;
@@ -61,6 +68,10 @@ struct tlfs_fs {
 
 	struct tlfs_tree roots;
 	struct tlfs_branch main;
+	struct xarray branches;
+	struct xarray gone;
+	struct mutex branch_lock;
+	u64 next_branch;
 
 	struct mutex alloc_lock;
 	u64 total_blocks;
@@ -249,6 +260,12 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 void tlfs_history_check(struct tlfs_fs *fs);
 u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent);
 struct tlfs_history_arg;
+struct tlfs_branch_arg;
+void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id);
+int tlfs_branches_load(struct tlfs_fs *fs);
+int tlfs_branches_save(struct tlfs_fs *fs);
+void tlfs_branches_free(struct tlfs_fs *fs);
+long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg);
 long tlfs_history_ioctl(struct file *file, struct tlfs_history_arg __user *uarg);
 u32 tlfs_snapshot_count(struct tlfs_fs *fs);
 void tlfs_history_work(struct work_struct *work);

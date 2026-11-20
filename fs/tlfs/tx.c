@@ -193,28 +193,6 @@ void tlfs_tx_end(struct tlfs_fs *fs)
 	up_read(&fs->commit_lock);
 }
 
-static int save_main(struct tlfs_fs *fs)
-{
-	struct tlfs_key key = { TLFS_MAIN_BRANCH, TLFS_BRANCH_KEY, 0 };
-	struct tlfs_branch_item branch;
-	u16 size;
-	int err;
-
-	if (!fs->main.tree.moved)
-		return 0;
-	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, &branch,
-			       sizeof(branch), &size);
-	if (err)
-		return err;
-	branch.root = cpu_to_le64(fs->main.tree.root.bnr);
-	branch.level = fs->main.tree.root.level;
-	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key, &branch, sizeof(branch),
-			    true);
-	if (!err)
-		fs->main.tree.moved = false;
-	return err;
-}
-
 int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
 {
 	unsigned int i;
@@ -273,6 +251,7 @@ static int write_super(struct tlfs_fs *fs)
 	sb->next_group = cpu_to_le64(fs->next_group);
 	sb->next_conflict = cpu_to_le64(fs->next_conflict);
 	sb->next_snapshot = cpu_to_le64(fs->next_snapshot);
+	sb->next_branch = cpu_to_le64(fs->next_branch);
 	sb->keep_versions = cpu_to_le64(fs->keep_versions);
 	sb->next_seq = cpu_to_le64(fs->next_seq);
 	sb->free_blocks = cpu_to_le64(tlfs_space_disk_free(fs));
@@ -321,7 +300,7 @@ int tlfs_commit(struct tlfs_fs *fs)
 		up_write(&fs->commit_lock);
 		return 0;
 	}
-	err = save_main(fs);
+	err = tlfs_branches_save(fs);
 	if (!err)
 		err = sync_blockdev(fs->sb->s_bdev);
 	if (!err)

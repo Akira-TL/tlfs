@@ -17,6 +17,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 		return NULL;
 	xa_init(&ti->pending);
 	atomic_long_set(&ti->npending, 0);
+	ti->br = NULL;
 	ti->state = 0;
 	ti->versions = 0;
 	ti->history = 0;
@@ -235,6 +236,7 @@ static int init_inode(struct inode *inode, void *data)
 
 	inode->i_ino = id->ino;
 	TLFS_I(inode)->br = id->br;
+	atomic_inc(&id->br->inodes);
 	return 0;
 }
 
@@ -313,6 +315,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 		return ERR_PTR(-ENOMEM);
 	ti = TLFS_I(inode);
 	ti->br = TLFS_BR(dir);
+	atomic_inc(&ti->br->inodes);
 	mutex_lock(&fs->alloc_lock);
 	inode->i_ino = fs->next_ino++;
 	mutex_unlock(&fs->alloc_lock);
@@ -416,6 +419,8 @@ void tlfs_evict_inode(struct inode *inode)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);
 	}
 	clear_inode(inode);
+	if (TLFS_BR(inode))
+		atomic_dec(&TLFS_BR(inode)->inodes);
 }
 
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)

@@ -867,28 +867,32 @@ void tlfs_lines_queue(struct inode *inode)
 void tlfs_lines_work(struct work_struct *work)
 {
 	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, lines_work);
-	struct tlfs_branch *br = &fs->main;
-	unsigned long ino;
+	struct tlfs_branch *br;
+	unsigned long id, ino;
 	void *entry;
 	int err;
 
 	if (!sb_start_write_trylock(fs->sb))
 		return;
-	xa_for_each(&br->lines_pending, ino, entry) {
-		struct inode *inode;
+	mutex_lock(&fs->branch_lock);
+	xa_for_each(&fs->branches, id, br) {
+		xa_for_each(&br->lines_pending, ino, entry) {
+			struct inode *inode;
 
-		xa_erase(&br->lines_pending, ino);
-		if (READ_ONCE(fs->stopping))
-			break;
-		inode = tlfs_ilookup(br, ino);
-		if (!inode)
-			continue;
-		err = convert_inode(inode);
-		if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
-		    !READ_ONCE(fs->error))
-			tlfs_err(fs->sb, "inode %lu: line conversion failed (%d)", ino, err);
-		iput(inode);
+			xa_erase(&br->lines_pending, ino);
+			if (READ_ONCE(fs->stopping))
+				break;
+			inode = tlfs_ilookup(br, ino);
+			if (!inode)
+				continue;
+			err = convert_inode(inode);
+			if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
+			    !READ_ONCE(fs->error))
+				tlfs_err(fs->sb, "inode %lu: line conversion failed (%d)", ino, err);
+			iput(inode);
+		}
 	}
+	mutex_unlock(&fs->branch_lock);
 	sb_end_write(fs->sb);
 }
 

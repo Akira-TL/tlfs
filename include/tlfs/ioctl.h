@@ -273,6 +273,30 @@ struct tlfs_history_arg {
 	__u64 freed_blocks;
 };
 
+#define TLFS_BRANCH_CREATE	1
+#define TLFS_BRANCH_DELETE	2
+#define TLFS_BRANCH_LIST	3
+
+struct tlfs_branch_info {
+	__u64 id;
+	__u64 parent;
+	__s64 ctime_sec;
+	__u32 name_len;
+	__u32 reserved;
+	char name[64];
+};
+
+struct tlfs_branch_arg {
+	__u32 op;
+	__u32 name_len;
+	__u64 name;
+	__u64 parent;
+	__u64 id;
+	__u64 list;
+	__u32 count;
+	__u32 filled;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -294,6 +318,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_SNAPSHOT	_IOWR('T', 0xeb, struct tlfs_snapshot_arg)
 #define TLFS_IOC_READ_AT	_IOW('T', 0xec, struct tlfs_read_at_arg)
 #define TLFS_IOC_HISTORY	_IOWR('T', 0xed, struct tlfs_history_arg)
+#define TLFS_IOC_BRANCH		_IOWR('T', 0xee, struct tlfs_branch_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

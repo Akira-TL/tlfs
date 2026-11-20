@@ -31,6 +31,9 @@ static int usage(void)
 			"       tlfs snapshot create|delete <name> <directory>\n"
 			"       tlfs snapshot list <any path on the volume>\n"
 			"       tlfs df <any path on the volume>\n"
+			"       tlfs branch create [-p parent] <name> <any path on the volume>\n"
+			"       tlfs branch delete <name> <any path on the volume>\n"
+			"       tlfs branch list <any path on the volume>\n"
 			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
@@ -598,6 +601,72 @@ static int cmd_gc(int argc, char **argv)
 	return 0;
 }
 
+static int cmd_branch_list(const char *path)
+{
+	struct tlfs_branch_info buf[BATCH];
+	struct tlfs_branch_arg arg = { .op = TLFS_BRANCH_LIST, .list = (uintptr_t)buf, .count = BATCH };
+	int fd = open_file(path);
+
+	if (fd < 0)
+		return 1;
+	for (;;) {
+		if (ioctl(fd, TLFS_IOC_BRANCH, &arg)) {
+			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+			close(fd);
+			return 1;
+		}
+		for (unsigned int i = 0; i < arg.filled; i++) {
+			char when[32];
+			time_t sec = (time_t)buf[i].ctime_sec;
+			struct tm tm;
+
+			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
+			printf("branch %llu  %.*s  parent %llu  %s\n", (unsigned long long)buf[i].id, (int)buf[i].name_len,
+			       buf[i].name, (unsigned long long)buf[i].parent, when);
+		}
+		if (arg.filled < BATCH)
+			break;
+		arg.id = buf[arg.filled - 1].id + 1;
+	}
+	close(fd);
+	return 0;
+}
+
+static int cmd_branch(int argc, char **argv)
+{
+	struct tlfs_branch_arg arg = { 0 };
+	int fd, i = 1;
+
+	if (argc == 2 && !strcmp(argv[0], "list"))
+		return cmd_branch_list(argv[1]);
+	if (!strcmp(argv[0], "create"))
+		arg.op = TLFS_BRANCH_CREATE;
+	else if (!strcmp(argv[0], "delete"))
+		arg.op = TLFS_BRANCH_DELETE;
+	else
+		return usage();
+	if (arg.op == TLFS_BRANCH_CREATE && argc == 5 && !strcmp(argv[1], "-p")) {
+		arg.parent = strtoull(argv[2], NULL, 0);
+		i = 3;
+	}
+	if (argc != i + 2)
+		return usage();
+	arg.name = (uintptr_t)argv[i];
+	arg.name_len = (uint32_t)strlen(argv[i]);
+	fd = open_file(argv[i + 1]);
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, TLFS_IOC_BRANCH, &arg)) {
+		fprintf(stderr, "tlfs: branch %s %s: %s\n", argv[0], argv[i], strerror(errno));
+		close(fd);
+		return 1;
+	}
+	if (arg.op == TLFS_BRANCH_CREATE)
+		printf("branch %llu\n", (unsigned long long)arg.id);
+	close(fd);
+	return 0;
+}
+
 static int cmd_versions(const char *path, const char *mode)
 {
 	int fd = open_file(path), flags = 0, rc = 0;
@@ -689,6 +758,8 @@ int main(int argc, char **argv)
 		return cmd_ls_snapshot(argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-s"))
 		return cmd_cat_snapshot(argv[3], argv[4]);
+	if (argc >= 4 && !strcmp(argv[1], "branch"))
+		return cmd_branch(argc - 2, argv + 2);
 	if (argc == 3 && !strcmp(argv[1], "df"))
 		return cmd_df(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "gc"))
