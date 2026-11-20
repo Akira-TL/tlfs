@@ -512,3 +512,33 @@ int cmd_watch(const char *path, long count, long seconds, long delay)
 	close(fd);
 	return 0;
 }
+
+int cmd_revert(const char *flag, const char *target, const char *path)
+{
+	static uint64_t conflicts[256];
+	struct tlfs_revert_arg arg = { .target = strtoull(target, NULL, 0), .conflicts = (uintptr_t)conflicts,
+				       .max_conflicts = 256 };
+	int fd;
+
+	if (!strcmp(flag, "-v") || !strcmp(flag, "-t")) {
+		arg.kind = TLFS_REVERT_FILE;
+		arg.by = flag[1] == 'v' ? TLFS_REVERT_BY_VERSION : TLFS_REVERT_BY_TIME;
+	} else if (!strcmp(flag, "-g")) {
+		arg.kind = TLFS_REVERT_GROUP;
+	} else {
+		return 2;
+	}
+	fd = open(path, arg.kind == TLFS_REVERT_FILE ? O_RDWR : O_RDONLY);
+	if (fd < 0 || ioctl(fd, TLFS_IOC_REVERT, &arg)) {
+		fprintf(stderr, "tlfs: revert: %s\n", strerror(errno));
+		return 1;
+	}
+	if (arg.kind == TLFS_REVERT_FILE)
+		printf("version %llu\n", (unsigned long long)arg.version);
+	else
+		printf("group %llu\n", (unsigned long long)arg.group);
+	for (uint32_t i = 0; i < arg.nconflicts && i < 256; i++)
+		printf("conflict %llu\n", (unsigned long long)conflicts[i]);
+	close(fd);
+	return 0;
+}

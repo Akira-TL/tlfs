@@ -696,3 +696,96 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -ENOTTY;
 	}
 }
+
+struct run {
+	u64 first;
+	u64 count;
+	u64 bytenr;
+	u64 flags;
+};
+
+static int collect_runs(struct inode *inode, u64 version, u64 size, struct run **out, u32 *n)
+{
+	struct version_view v = { TLFS_FS(inode->i_sb), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage), version };
+	u64 b, nb = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
+	u32 cap = 0;
+	int err = load_view(&v, inode);
+
+	*out = NULL;
+	*n = 0;
+	for (b = 0; !err && b < nb; b++) {
+		struct tlfs_ext x;
+		u64 bytenr, flags;
+
+		err = map_block(&v, b, &x);
+		if (err == -ENOENT) {
+			err = 0;
+			continue;
+		}
+		if (err)
+			break;
+		bytenr = x.bytenr + b - x.first;
+		flags = x.flags & TLFS_EXTENT_UNWRITTEN;
+		if (*n && (*out)[*n - 1].first + (*out)[*n - 1].count == b &&
+		    (*out)[*n - 1].bytenr + (*out)[*n - 1].count == bytenr && (*out)[*n - 1].flags == flags) {
+			(*out)[*n - 1].count++;
+			continue;
+		}
+		if (*n == cap) {
+			struct run *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
+
+			if (!more) {
+				err = -ENOMEM;
+				break;
+			}
+			if (*n)
+				memcpy(more, *out, *n * sizeof(*more));
+			kvfree(*out);
+			*out = more;
+			cap = cap ? cap * 2 : 64;
+		}
+		(*out)[(*n)++] = (struct run){ b, 1, bytenr, flags };
+	}
+	kvfree(v.history);
+	return err;
+}
+
+int tlfs_revert_extents(struct inode *inode, u64 version, u64 size)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct run *runs;
+	struct tlfs_op op;
+	u32 n, i;
+	int err = collect_runs(inode, version, size, &runs, &n);
+
+	if (err)
+		return err;
+	filemap_invalidate_lock(inode->i_mapping);
+	err = tlfs_op_begin(fs, &op);
+	if (!err) {
+		op.changed = true;
+		err = tlfs_set_range(&op, inode, 0, U64_MAX, 0, 0);
+		for (i = 0; !err && i < n; i++) {
+			err = tlfs_ref_range(fs, runs[i].bytenr, runs[i].count, 1);
+			if (!err)
+				err = tlfs_set_range(&op, inode, runs[i].first, runs[i].first + runs[i].count,
+						     runs[i].bytenr, tlfs_stamp(inode, runs[i].flags));
+		}
+		if (!err) {
+			i_size_write(inode, size);
+			ti->disk_size = size;
+			inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+			err = tlfs_op_seal(&op, inode, 0);
+		}
+		err = tlfs_op_end(&op, err);
+	}
+	truncate_inode_pages(inode->i_mapping, 0);
+	filemap_invalidate_unlock(inode->i_mapping);
+	kvfree(runs);
+	if (!err)
+		err = tlfs_commit(fs);
+	if (!err)
+		tlfs_lines_queue(inode);
+	return err;
+}

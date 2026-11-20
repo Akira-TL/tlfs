@@ -196,6 +196,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_group_ioctl(file, (struct tlfs_group_info __user *)arg);
 	case TLFS_IOC_WATCH:
 		return tlfs_watch_ioctl(file);
+	case TLFS_IOC_REVERT:
+		return tlfs_revert_ioctl(file, (struct tlfs_revert_arg __user *)arg);
 	default:
 		if (S_ISDIR(file_inode(file)->i_mode))
 			return tlfs_dir_ioctl(file, cmd, arg);

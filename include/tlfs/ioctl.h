@@ -198,6 +198,23 @@ struct tlfs_event {
 	__u32 theirs_len;
 };
 
+#define TLFS_REVERT_FILE	1
+#define TLFS_REVERT_DIR		2
+#define TLFS_REVERT_GROUP	3
+#define TLFS_REVERT_BY_VERSION	1
+#define TLFS_REVERT_BY_TIME	2
+
+struct tlfs_revert_arg {
+	__u32 kind;
+	__u32 by;
+	__u64 target;
+	__u64 version;
+	__u64 group;
+	__u64 conflicts;
+	__u32 max_conflicts;
+	__u32 nconflicts;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -215,6 +232,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_CONFLICTS	_IOWR('T', 0xe7, struct tlfs_conflicts_arg)
 #define TLFS_IOC_RESOLVE	_IOW('T', 0xe8, struct tlfs_resolve_arg)
 #define TLFS_IOC_WATCH		_IO('T', 0xe9)
+#define TLFS_IOC_REVERT		_IOWR('T', 0xea, struct tlfs_revert_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

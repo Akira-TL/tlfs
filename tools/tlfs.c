@@ -33,7 +33,9 @@ static int usage(void)
 			"       tlfs group <id> <any path on the volume>\n"
 			"       tlfs conflicts <file>\n"
 			"       tlfs resolve <id> ours|theirs <file>\n"
-			"       tlfs watch [-n count] [-t seconds] [-d delay] <any path on the volume>\n");
+			"       tlfs watch [-n count] [-t seconds] [-d delay] <any path on the volume>\n"
+			"       tlfs revert -v version|-t seconds <file>\n"
+			"       tlfs revert -g group <any path on the volume>\n");
 	return 2;
 }
 
@@ -403,6 +405,12 @@ int main(int argc, char **argv)
 		}
 		if (i == argc - 1)
 			return cmd_watch(argv[i], count, seconds, delay);
+	}
+	if (argc == 5 && !strcmp(argv[1], "revert")) {
+		int rc = cmd_revert(argv[2], argv[3], argv[4]);
+
+		if (rc != 2)
+			return rc;
 	}
 	if (argc == 3 && !strcmp(argv[1], "conflicts"))
 		return cmd_conflicts(argv[2]);

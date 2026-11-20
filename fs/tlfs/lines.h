@@ -80,6 +80,7 @@ int tlfs_load_order(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 ver
 int tlfs_read_line(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);
 int tlfs_fill_lines(struct tlfs_fs *fs, u64 lineage, struct tlfs_order *o);
+char *tlfs_assemble_lines(struct tlfs_fs *fs, u64 lineage, u64 version, u64 size);
 int tlfs_add_hunk(struct tlfs_hunk **list, u32 *n, u32 *cap, struct tlfs_hunk h);
 int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
 	       struct tlfs_order *cur);

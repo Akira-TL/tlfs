@@ -1,0 +1,49 @@
+. /lib.sh
+DISK=/dev/vdb
+fresh
+mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+cd "$MNT" || fail "cd failed"
+settle() { sleep 1; sync; }
+last() { tlfs log "$1" | tail -1 | awk '{ print $2 }'; }
+
+echo a >t && echo b >t && echo c >t && settle || fail "saving t failed"
+tlfs revert -v 1 t >/tmp/out || fail "reverting t to version 1 failed"
+expect_eq "$(cat t)$(cat /tmp/out)" "aversion 4" "text file after reverting to version 1"
+tlfs revert -v 3 t >/dev/null && expect_eq "$(cat t)" "c" "reverting the revert"
+expect_eq "$(tlfs log t | wc -l)" "5" "versions after two reverts"
+
+echo early >u && settle && sleep 1 && when=$(date +%s) && sleep 1 && echo late >u || fail "saving u failed"
+tlfs revert -t "$when" u >/dev/null && expect_eq "$(cat u)" "early" "reverting to a point in time"
+
+dd if=/dev/urandom of=/tmp/b1 bs=4k count=16 2>/dev/null && cp /tmp/b1 b || fail "writing b failed"
+dd if=/dev/urandom of=b bs=4k count=2 seek=5 conv=notrunc 2>/dev/null && cp b /tmp/b2 || fail "changing b failed"
+truncate -s 10000 b && sync || fail "truncating b failed"
+tlfs revert -v 1 b >/dev/null && cmp b /tmp/b1 || fail "binary file after reverting to version 1"
+tlfs revert -v 2 b >/dev/null && cmp b /tmp/b2 || fail "binary file after reverting to version 2"
+tlfs revert -v 3 b >/dev/null || fail "reverting b to version 3 failed"
+expect_eq "$(stat -c %s b)" "10000" "binary file after reverting to the truncated version"
+check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
+check "file reverts"
+
+seq 1 5 | sed 's/^/g/' >g1 && seq 1 5 | sed 's/^/h/' >g2 && settle || fail "setup of the group failed"
+printf 'X\n' >/tmp/x && printf 'Y\n' >/tmp/y || fail "temp files failed"
+grp=$(tlfs edit g1 1 2 1 /tmp/x g2 1 3 1 /tmp/y | awk '/^group/ { print $2 }')
+printf 'g5 later\n' >/tmp/z && tlfs edit g1 2 5 1 /tmp/z >/dev/null || fail "a later edit failed"
+tlfs revert -g "$grp" . >/tmp/out || fail "reverting the group failed"
+expect_eq "$(tr '\n' ' ' <g1)$(tr '\n' ' ' <g2)" "g1 g2 g3 g4 g5 later h1 h2 h3 h4 h5 " "group revert without conflicts"
+expect_eq "$(grep -c '^conflict' /tmp/out)" "0" "no conflicts in the group revert"
+
+seq 1 5 | sed 's/^/k/' >k && settle
+grp=$(tlfs edit k 1 2 1 /tmp/x | awk '/^group/ { print $2 }')
+printf 'Z\n' >/tmp/z2 && tlfs edit k 2 2 1 /tmp/z2 >/dev/null || fail "a conflicting later edit failed"
+tlfs revert -g "$grp" . >/tmp/out || fail "reverting the group with a conflict failed"
+expect_eq "$(sed -n 2p k)$(grep -c '^conflict' /tmp/out)" "Z1" "group revert with a conflict"
+expect_eq "$(tlfs conflicts k | awk '/^conflict/ { print $3 }')" "open" "conflict of the group revert"
+check "group reverts"
+
+echo one >w && echo two >w && settle && tlfs revert -v 1 w >/dev/null || fail "revert before crash failed"
+tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
+cd / && umount "$MNT" || fail "umount failed"
+mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"
+expect_eq "$(cat "$MNT/w")" "one" "revert after a crash right after it"
+umount "$MNT" && fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck of the crash image"; }
