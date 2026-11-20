@@ -31,7 +31,7 @@ scripts/xfstests.sh generic/001 generic/002
 一次运行不超过 10 分钟：测试机默认 600 秒超时（`TLFS_TIMEOUT` 可改）。完整的 quick 加 log 组串行要五十多分钟，用分片并行跑：
 
 ```bash
-TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002
+TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003
 ```
 
 脚本先把 `-g` 组展开成用例清单（xfstests 的 `generic/group.list` 加本仓的 `tlfs/group.list`），按历史用时（`logs/xfstests/times`，每轮结束后更新）从长到短装进 `TLFS_SHARDS` 份，使各份用时接近；每份起一台测试机（工作目录 `logs/xfstests/shard<N>`，内存默认 2G），同时最多运行 `TLFS_PARALLEL` 台（默认 4），本机负载高于核数一半时等负载降下来再开下一台，避免挤占本机其他工作；全部结束后汇总失败用例、未运行数和没有正常结束的分片；各分片的完整输出在 `logs/xfstests/shard<N>.log`。
@@ -83,7 +83,7 @@ make olddefconfig && make -j8 bzImage modules
 
 | 用例 | 内容 | 参数（环境变量） |
 | --- | --- | --- |
-| `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`；每个落盘点从头重放，用时随步数平方增长 | `TLFS_REPLAY_SEEDS`（默认 `1`，一个种子 400 步约 5 分钟；多个种子按种子分到不同测试机）、`TLFS_REPLAY_OPS`（默认 400） |
+| `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`（方法与 generic/482 相同；482 用 512 步、单次要 8 到 9 分钟，加了文件版本后难以稳定在 10 分钟内跑完，不放进常规回归，由本用例代替，需要时单独跑）；每个落盘点从头重放，用时随步数平方增长 | `TLFS_REPLAY_SEEDS`（默认 `1`，一个种子 400 步约 5 分钟；多个种子按种子分到不同测试机）、`TLFS_REPLAY_OPS`（默认 400） |
 | `tlfs/003` | 按行编辑改动组的崩溃原子性：在 `dm-log-writes` 上建三个文本文件，用 `tlfs edit` 连做若干个改动组（每组把三个文件的第一行同时改成组号），逐个强制落盘点重放、挂载，核对三个文件第一行一致（整组全有或全无），并跑 `fsck.tlfs` | `TLFS_EDIT_GROUPS`（默认 20） |
 | `tlfs/002` | 在 `generic/455` 的基础上换成多个非零种子、更多步数：四个文件并发 fsx，每次 `fsync` 打标记，重放到每个标记核对内容 | `TLFS_FSX_SEEDS`（默认 `11 22 33 44`，四个）、`TLFS_FSX_OPS`（默认 600：有了文件版本后每次 `fsync` 多一个版本事务，1000 步会超过 10 分钟） |
 
