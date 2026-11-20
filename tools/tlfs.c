@@ -32,7 +32,8 @@ static int usage(void)
 			"       tlfs edit [-a agent] <file> <base> <start> <count> <new lines|-> ...\n"
 			"       tlfs group <id> <any path on the volume>\n"
 			"       tlfs conflicts <file>\n"
-			"       tlfs resolve <id> ours|theirs <file>\n");
+			"       tlfs resolve <id> ours|theirs <file>\n"
+			"       tlfs watch [-n count] [-t seconds] [-d delay] <any path on the volume>\n");
 	return 2;
 }
 
@@ -387,6 +388,21 @@ int main(int argc, char **argv)
 
 		if (rc != 2)
 			return rc;
+	}
+	if (argc >= 3 && !strcmp(argv[1], "watch")) {
+		long count = 0, seconds = 0, delay = 0;
+		int i = 2;
+
+		for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
+			if (!strcmp(argv[i], "-n"))
+				count = strtol(argv[i + 1], NULL, 0);
+			else if (!strcmp(argv[i], "-t"))
+				seconds = strtol(argv[i + 1], NULL, 0);
+			else if (!strcmp(argv[i], "-d"))
+				delay = strtol(argv[i + 1], NULL, 0);
+		}
+		if (i == argc - 1)
+			return cmd_watch(argv[i], count, seconds, delay);
 	}
 	if (argc == 3 && !strcmp(argv[1], "conflicts"))
 		return cmd_conflicts(argv[2]);

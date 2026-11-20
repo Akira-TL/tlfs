@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -457,6 +458,57 @@ int cmd_resolve(const char *id, const char *choice, const char *path)
 		fprintf(stderr, "tlfs: resolve %s: %s\n", id, strerror(errno));
 		return 1;
 	}
+	close(fd);
+	return 0;
+}
+
+int cmd_watch(const char *path, long count, long seconds, long delay)
+{
+	size_t room = 4 << 20;
+	char *buf = must(malloc(room));
+	int fd = open(path, O_RDONLY), ev;
+	long seen = 0;
+
+	if (fd < 0 || (ev = ioctl(fd, TLFS_IOC_WATCH)) < 0) {
+		fprintf(stderr, "tlfs: watch %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	printf("watching\n");
+	fflush(stdout);
+	if (delay)
+		sleep((unsigned int)delay);
+	while (!count || seen < count) {
+		struct pollfd p = { .fd = ev, .events = POLLIN };
+		const struct tlfs_event *e = (const struct tlfs_event *)buf;
+		const char *s;
+		ssize_t n;
+		int r = poll(&p, 1, seconds ? (int)(seconds * 1000) : -1);
+
+		if (r <= 0)
+			break;
+		n = read(ev, buf, room);
+		if (n <= 0)
+			break;
+		seen++;
+		if (e->type == TLFS_EVENT_LOST) {
+			printf("event lost %llu\n", (unsigned long long)e->lost);
+			fflush(stdout);
+			continue;
+		}
+		s = (const char *)(e + 1);
+		printf("event %s conflict %llu path %.*s inode %llu base v%llu theirs v%llu ours v%llu lines %u-%u\n",
+		       e->type == TLFS_EVENT_NEW ? "new" : "resolved", (unsigned long long)e->conflict, (int)e->path_len, s,
+		       (unsigned long long)e->ino, (unsigned long long)e->base, (unsigned long long)e->theirs,
+		       (unsigned long long)e->ours, e->base_start + 1, e->base_start + e->base_count);
+		printf("  ours uid %u pid %u %.*s agent %.*s\n", e->our_uid, e->our_pid, TLFS_COMM_LEN, e->our_comm,
+		       (int)e->agent_len, s + e->path_len);
+		printf("  theirs uid %u pid %u %.*s\n", e->their_uid, e->their_pid, TLFS_COMM_LEN, e->their_comm);
+		show_text("not written", s + e->path_len + e->agent_len, e->ours_len);
+		show_text("current", s + e->path_len + e->agent_len + e->ours_len, e->theirs_len);
+		fflush(stdout);
+	}
+	free(buf);
+	close(ev);
 	close(fd);
 	return 0;
 }

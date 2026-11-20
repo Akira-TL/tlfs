@@ -85,7 +85,7 @@ int tlfs_merge(struct tlfs_fs *fs, u64 lineage, struct tlfs_edit_job *f, struct 
 	       struct tlfs_order *cur);
 void tlfs_free_conflicts(struct tlfs_edit_job *f);
 int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job *f, u64 group);
-int tlfs_op_resolve_touched(struct tlfs_op *op, u64 lineage, u64 version);
+int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version);
 int tlfs_read_conflict(struct tlfs_fs *fs, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size);
 int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state);
 

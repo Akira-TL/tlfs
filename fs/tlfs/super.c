@@ -126,6 +126,7 @@ static void tlfs_kill_sb(struct super_block *sb)
 	if (fs) {
 		WRITE_ONCE(fs->stopping, true);
 		cancel_work_sync(&fs->lines_work);
+		tlfs_watch_detach(fs);
 	}
 	kill_block_super(sb);
 }
@@ -193,6 +194,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_edit_ioctl(file, (struct tlfs_edit_arg __user *)arg);
 	case TLFS_IOC_GROUP:
 		return tlfs_group_ioctl(file, (struct tlfs_group_info __user *)arg);
+	case TLFS_IOC_WATCH:
+		return tlfs_watch_ioctl(file);
 	default:
 		if (S_ISDIR(file_inode(file)->i_mode))
 			return tlfs_dir_ioctl(file, cmd, arg);
@@ -286,6 +289,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->vers_changed);
 	spin_lock_init(&fs->moved_lock);
 	INIT_LIST_HEAD(&fs->moved);
+	INIT_LIST_HEAD(&fs->watchers);
 	init_rwsem(&fs->commit_lock);
 	init_rwsem(&fs->roots.lock);
 	init_rwsem(&fs->main.lock);

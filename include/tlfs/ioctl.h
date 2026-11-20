@@ -170,6 +170,34 @@ struct tlfs_conflicts_arg {
 	__u32 reserved;
 };
 
+#define TLFS_EVENT_NEW		1
+#define TLFS_EVENT_RESOLVED	2
+#define TLFS_EVENT_LOST		3
+
+struct tlfs_event {
+	__u32 size;
+	__u16 type;
+	__u16 kind;
+	__u64 conflict;
+	__u64 ino;
+	__u64 base;
+	__u64 theirs;
+	__u64 ours;
+	__u64 lost;
+	__u32 our_uid;
+	__u32 our_pid;
+	__u32 their_uid;
+	__u32 their_pid;
+	char our_comm[TLFS_COMM_LEN];
+	char their_comm[TLFS_COMM_LEN];
+	__u32 base_start;
+	__u32 base_count;
+	__u32 path_len;
+	__u32 agent_len;
+	__u32 ours_len;
+	__u32 theirs_len;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -186,6 +214,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_GROUP		_IOWR('T', 0xe6, struct tlfs_group_info)
 #define TLFS_IOC_CONFLICTS	_IOWR('T', 0xe7, struct tlfs_conflicts_arg)
 #define TLFS_IOC_RESOLVE	_IOW('T', 0xe8, struct tlfs_resolve_arg)
+#define TLFS_IOC_WATCH		_IO('T', 0xe9)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

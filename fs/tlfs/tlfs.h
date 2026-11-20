@@ -62,6 +62,7 @@ struct tlfs_fs {
 	u64 line_bytes;
 	u64 next_group;
 	u64 next_conflict;
+	struct list_head watchers;
 	struct mutex edit_lock;
 	struct xarray lines_pending;
 	struct work_struct lines_work;
@@ -245,6 +246,9 @@ struct tlfs_conflicts_arg;
 struct tlfs_resolve_arg;
 long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *uarg);
 long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg);
+long tlfs_watch_ioctl(struct file *file);
+void tlfs_watch_detach(struct tlfs_fs *fs);
+void tlfs_conflict_event(struct tlfs_op *op, struct inode *inode, u16 type, u64 id, const u8 *blob);
 void tlfs_lines_work(struct work_struct *work);
 int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
 void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);

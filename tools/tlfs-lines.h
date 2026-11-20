@@ -8,5 +8,6 @@ int cmd_edit(int argc, char **argv);
 int cmd_group(const char *id, const char *path);
 int cmd_conflicts(const char *path);
 int cmd_resolve(const char *id, const char *choice, const char *path);
+int cmd_watch(const char *path, long count, long seconds, long delay);
 
 #endif

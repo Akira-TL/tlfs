@@ -379,6 +379,8 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 		memcpy(p + c->ours_len, c->theirs, c->theirs_len);
 		c->id = op->fs->next_conflict++;
 		err = put_blob(op, lineage, c->id, (const u8 *)h, size);
+		if (!err)
+			tlfs_conflict_event(op, f->inode, TLFS_EVENT_NEW, c->id, (const u8 *)h);
 		kvfree(h);
 	}
 	return err;
@@ -447,7 +449,7 @@ static int cmp_u64(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-int tlfs_op_resolve_touched(struct tlfs_op *op, u64 lineage, u64 version)
+int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version)
 {
 	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL }, key;
 	struct tlfs_order o = { 0 };
@@ -488,9 +490,11 @@ int tlfs_op_resolve_touched(struct tlfs_op *op, u64 lineage, u64 version)
 
 			touched = !bsearch(&rec, o.rec, o.n, sizeof(u64), cmp_u64);
 		}
-		kvfree(blob);
 		if (touched)
 			err = tlfs_op_set_conflict(op, lineage, key.offset >> 8, TLFS_CONFLICT_RESOLVED);
+		if (touched && !err)
+			tlfs_conflict_event(op, inode, TLFS_EVENT_RESOLVED, key.offset >> 8, blob);
+		kvfree(blob);
 	}
 	tlfs_free_order(&o);
 	kfree(part);

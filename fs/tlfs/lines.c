@@ -811,7 +811,7 @@ static int convert_one(struct inode *inode, u64 v)
 	if (!err && p.text)
 		err = drop_old_history(&op, lineage, min(v, READ_ONCE(TLFS_I(inode)->versions) - 1));
 	if (!err && p.text)
-		err = tlfs_op_resolve_touched(&op, lineage, v);
+		err = tlfs_op_resolve_touched(&op, inode, lineage, v);
 	if (!err && p.text && xa_is_err(xa_store(&fs->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
 		fs->names_lost = true;
 out:
@@ -1304,7 +1304,7 @@ static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 	if (!err)
 		err = drop_old_history(op, lineage, f->version - 1);
 	if (!err)
-		err = tlfs_op_resolve_touched(op, lineage, f->version);
+		err = tlfs_op_resolve_touched(op, inode, lineage, f->version);
 	if (!err)
 		err = tlfs_op_put_conflicts(op, lineage, f, group);
 	if (!err && xa_is_err(xa_store(&op->fs->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
@@ -1678,7 +1678,16 @@ long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg)
 	kvfree(blob);
 	if (!err)
 		err = tlfs_op_begin(fs, &op);
-	if (!err)
-		err = tlfs_op_end(&op, tlfs_op_set_conflict(&op, lineage, arg.id, TLFS_CONFLICT_RESOLVED));
-	return err;
+	if (err)
+		return err;
+	err = tlfs_read_conflict(fs, &op, lineage, arg.id, &blob, &size);
+	if (err)
+		return tlfs_op_end(&op, err);
+	if (((struct tlfs_conflict *)blob)->state == TLFS_CONFLICT_OPEN) {
+		err = tlfs_op_set_conflict(&op, lineage, arg.id, TLFS_CONFLICT_RESOLVED);
+		if (!err)
+			tlfs_conflict_event(&op, inode, TLFS_EVENT_RESOLVED, arg.id, blob);
+	}
+	kvfree(blob);
+	return tlfs_op_end(&op, err);
 }
