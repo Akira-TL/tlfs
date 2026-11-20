@@ -8,11 +8,12 @@
 #include <tlfs/ioctl.h>
 
 #include "tlfs.h"
+#include "lines.h"
 
 #define CHANGED_DATA 1UL
 #define CHANGED_NAMES 2UL
 
-enum { ACT_CREATE, ACT_ADD, ACT_TAKE, ACT_DROP };
+enum { ACT_CREATE, ACT_ADD, ACT_TAKE, ACT_DROP, ACT_TEXT };
 
 struct view {
 	struct tlfs_fs *fs;
@@ -37,6 +38,8 @@ struct action {
 	bool gone;
 	u64 dir;
 	u64 ino;
+	u64 from;
+	u64 base;
 	u16 len;
 	char name[TLFS_NAME_LEN];
 };
@@ -57,6 +60,7 @@ struct plan {
 	u32 nconflicts;
 	u32 max_conflicts;
 	u32 total_conflicts;
+	u32 texts;
 };
 
 static int view_lookup(const struct view *v, const struct tlfs_key *key, void *out, u16 room, u16 *size)
@@ -214,7 +218,7 @@ static int add_action(struct plan *p, u8 kind, u64 dir, u64 ino, const char *nam
 		p->cap = p->cap ? p->cap * 2 : 64;
 	}
 	a = &p->acts[p->nacts++];
-	*a = (struct action){ .kind = kind, .dir = dir, .ino = ino, .len = len };
+	*a = (struct action){ .kind = kind, .dir = dir, .ino = ino, .from = ino, .base = ino, .len = len };
 	if (len)
 		memcpy(a->name, name, len);
 	return 0;
@@ -273,14 +277,59 @@ static int plan_drop(struct plan *p, u64 dir, const char *name, u16 len, u64 ino
 	return err;
 }
 
+static u64 target_of(struct plan *p, u64 b, const struct tlfs_inode_item *bi)
+{
+	struct tlfs_key key = { le64_to_cpu(bi->lineage), TLFS_LINEAGE_KEY, 0 };
+	struct tlfs_lineage_item li;
+	struct tlfs_inode_item it;
+	u16 size;
+
+	if (view_has(&p->dst, b, &it))
+		return b;
+	if (!key.objectid || view_lookup(&p->dst, &key, &li, sizeof(li), &size) ||
+	    !view_has(&p->dst, le64_to_cpu(li.owner), &it) || it.lineage != bi->lineage)
+		return 0;
+	return le64_to_cpu(li.owner);
+}
+
+static int plan_content(struct plan *p, u64 from, u64 b, const struct tlfs_inode_item *bi)
+{
+	u64 t = target_of(p, b, bi);
+	bool changed = t != b || (xa_to_value(xa_load(&p->ct, t) ?: xa_mk_value(0)) & CHANGED_DATA);
+	int err;
+
+	if (!t) {
+		conflict(p, from, TLFS_MERGE_CONFLICT_DELETE);
+		return 0;
+	}
+	err = add_action(p, changed ? ACT_TEXT : ACT_TAKE, 0, t, NULL, 0);
+	if (!err) {
+		p->acts[p->nacts - 1].from = from;
+		p->acts[p->nacts - 1].base = b;
+	}
+	return err;
+}
+
+static bool same_file(struct plan *p, u64 b, u64 s, struct tlfs_inode_item *bi)
+{
+	struct tlfs_inode_item si;
+
+	return b && s && view_has(&p->base, b, bi) && view_has(&p->src, s, &si) && bi->lineage &&
+	       bi->lineage == si.lineage && S_ISREG(le32_to_cpu(si.mode));
+}
+
 static int plan_name(struct plan *p, u64 dir, const char *name, u16 len, u64 b, u64 s, u64 t)
 {
+	struct tlfs_inode_item bi;
+
 	u32 start = p->nacts;
 	bool ok = true;
 	int err = 0;
 
 	if (s == b || t == s)
 		return 0;
+	if (same_file(p, b, s, &bi))
+		return plan_content(p, s, b, &bi);
 	if (t != b) {
 		conflict(p, dir, TLFS_MERGE_CONFLICT_NAME);
 		return 0;
@@ -335,7 +384,7 @@ static int plan_dir(struct plan *p, u64 dir)
 
 static int plan_merge(struct plan *p)
 {
-	struct tlfs_inode_item si, bi, ti;
+	struct tlfs_inode_item si, bi;
 	unsigned long ino;
 	void *entry;
 	int err;
@@ -352,7 +401,7 @@ static int plan_merge(struct plan *p)
 	}
 	xa_for_each(&p->cs, ino, entry) {
 		unsigned long bits = xa_to_value(entry);
-		bool in_s, in_b, in_t;
+		bool in_s, in_b;
 
 		if (err)
 			break;
@@ -360,7 +409,6 @@ static int plan_merge(struct plan *p)
 		in_b = view_has(&p->base, ino, &bi);
 		if (!in_s && !in_b)
 			continue;
-		in_t = view_has(&p->dst, ino, &ti);
 		if (in_s && S_ISDIR(le32_to_cpu(si.mode))) {
 			if (bits & CHANGED_NAMES)
 				err = plan_dir(p, ino);
@@ -368,12 +416,7 @@ static int plan_merge(struct plan *p)
 		}
 		if (!in_s || !in_b || !(bits & CHANGED_DATA))
 			continue;
-		if (!in_t)
-			conflict(p, ino, TLFS_MERGE_CONFLICT_DELETE);
-		else if (changed_in_target(p, ino) && (xa_to_value(xa_load(&p->ct, ino)) & CHANGED_DATA))
-			conflict(p, ino, TLFS_MERGE_CONFLICT_CONTENT);
-		else
-			err = add_action(p, ACT_TAKE, 0, ino, NULL, 0);
+		err = plan_content(p, ino, ino, &bi);
 	}
 	return err;
 }
@@ -381,6 +424,7 @@ static int plan_merge(struct plan *p)
 struct source {
 	struct tlfs_inode_item item;
 	struct tlfs_runs runs;
+	struct tlfs_runs base;
 	char *link;
 };
 
@@ -463,14 +507,21 @@ static int load_source(struct plan *p, struct source *src)
 		struct source *s = &src[i];
 		umode_t mode;
 
-		if (a->kind != ACT_CREATE && a->kind != ACT_TAKE)
+		if (a->kind != ACT_CREATE && a->kind != ACT_TAKE && a->kind != ACT_TEXT)
 			continue;
-		err = view_inode(&raw, a->ino, &s->item);
+		err = view_inode(&raw, a->from, &s->item);
 		mode = le32_to_cpu(s->item.mode);
 		if (!err && S_ISREG(mode))
-			err = read_runs(&raw, a->ino, le64_to_cpu(s->item.size), &s->runs);
+			err = read_runs(&raw, a->from, le64_to_cpu(s->item.size), &s->runs);
+		if (!err && a->kind == ACT_TEXT) {
+			struct tlfs_inode_item bi;
+
+			err = view_inode(&p->base, a->base, &bi);
+			if (!err)
+				err = read_runs(&p->base, a->base, le64_to_cpu(bi.size), &s->base);
+		}
 		else if (!err && S_ISLNK(mode) && a->kind == ACT_CREATE)
-			err = read_link(&raw, a->ino, le64_to_cpu(s->item.size), &s->link);
+			err = read_link(&raw, a->from, le64_to_cpu(s->item.size), &s->link);
 	}
 	up_read(&br->tree.lock);
 	return err == -ENOENT ? -EAGAIN : err;
@@ -498,6 +549,22 @@ static int take_attrs(struct inode *inode, const struct tlfs_inode_item *it)
 	return 0;
 }
 
+static int keep_lineage(struct tlfs_op *op, struct inode *inode, u64 lineage)
+{
+	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
+	struct tlfs_lineage_item li;
+	u16 size;
+	int err;
+
+	if (!lineage || !S_ISREG(inode->i_mode))
+		return 0;
+	err = tlfs_op_lookup(op, &key, &li, sizeof(li), &size);
+	if (err != -ENOENT)
+		return err;
+	TLFS_I(inode)->lineage = lineage;
+	return tlfs_op_put_lineage(op, lineage, inode->i_ino, op->fs->next_seq);
+}
+
 static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a, struct source *s,
 		      struct inode *dir, struct inode *inode, u8 *buf)
 {
@@ -510,6 +577,8 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		if (IS_ERR(inode))
 			return PTR_ERR(inode);
 		err = xa_err(xa_store(&p->created, a->ino, inode, GFP_NOFS));
+		if (!err)
+			err = keep_lineage(op, inode, le64_to_cpu(s->item.lineage));
 		if (!err)
 			err = tlfs_op_write_inode(op, inode, true);
 		if (!err)
@@ -613,6 +682,93 @@ static int advance_base(struct plan *p)
 	return 0;
 }
 
+static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
+{
+	const struct tlfs_run *runs = r->runs;
+	char *text;
+	u32 i;
+	u64 b;
+
+	if (r->size > TLFS_LINES_FILE_MAX)
+		return ERR_PTR(-EFBIG);
+	text = kvzalloc(r->size + 1, GFP_KERNEL);
+	if (!text)
+		return ERR_PTR(-ENOMEM);
+	for (i = 0; i < r->n; i++) {
+		if (runs[i].flags & TLFS_EXTENT_UNWRITTEN)
+			continue;
+		for (b = 0; b < runs[i].count; b++) {
+			u64 off = (runs[i].first + b) * TLFS_BLOCK_SIZE;
+			struct buffer_head *bh;
+
+			if (off >= r->size)
+				break;
+			bh = sb_bread(sb, runs[i].bytenr + b);
+			if (!bh) {
+				kvfree(text);
+				return ERR_PTR(-EIO);
+			}
+			memcpy(text + off, bh->b_data, min_t(u64, TLFS_BLOCK_SIZE, r->size - off));
+			brelse(bh);
+		}
+	}
+	if (memchr(text, 0, r->size)) {
+		kvfree(text);
+		return ERR_PTR(-EILSEQ);
+	}
+	return text;
+}
+
+static u64 version_with(struct inode *inode, const char *text, u64 size)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	u64 v, last = READ_ONCE(ti->versions);
+
+	for (v = last; v > 0 && v + 64 > last; v--) {
+		struct tlfs_version_item item;
+		char *have;
+		bool same;
+
+		if (tlfs_lookup_version(TLFS_BR(inode), ti->lineage, v, &item) || le64_to_cpu(item.size) != size ||
+		    !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
+			continue;
+		have = tlfs_assemble_lines(TLFS_BR(inode), ti->lineage, v, size);
+		if (IS_ERR(have))
+			continue;
+		same = !memcmp(have, text, size);
+		kvfree(have);
+		if (same)
+			return v;
+	}
+	return 0;
+}
+
+static void merge_text(struct plan *p, const struct action *a, struct source *s)
+{
+	struct inode *target = tlfs_iget_br(p->dst.live, a->ino);
+	char *text = IS_ERR(target) ? ERR_CAST(target) : read_text(target->i_sb, &s->runs);
+	char *base = IS_ERR(text) ? ERR_CAST(text) : read_text(target->i_sb, &s->base);
+	u64 v = IS_ERR(base) ? 0 : version_with(target, base, s->base.size);
+	u32 found = 0;
+	int err = PTR_ERR_OR_ZERO(base);
+
+	if (!err)
+		err = v ? tlfs_merge_text(target, v, text, s->runs.size, &found) : -ENOENT;
+	if (!IS_ERR(base))
+		kvfree(base);
+	if (err) {
+		conflict(p, a->ino, TLFS_MERGE_CONFLICT_CONTENT);
+	} else {
+		p->texts++;
+		while (found--)
+			conflict(p, a->ino, TLFS_MERGE_CONFLICT_LINES);
+	}
+	if (!IS_ERR(text))
+		kvfree(text);
+	if (!IS_ERR(target))
+		iput(target);
+}
+
 static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 {
 	struct tlfs_branch *br = p->dst.live;
@@ -629,6 +785,8 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 	for (i = 0; !err && i < p->nacts; i++) {
 		const struct action *a = &p->acts[i];
 
+		if (a->kind == ACT_TEXT)
+			continue;
 		if (a->kind != ACT_CREATE)
 			err = hold(p, &h, a->kind == ACT_TAKE ? 0 : a->dir, idmap) ?:
 			      hold(p, &h, a->kind == ACT_ADD && xa_load(&p->created, a->ino) ? 0 : a->ino, idmap);
@@ -656,7 +814,8 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 			struct inode *dir = created(p, a->dir) ?: held_find(&h, a->dir);
 			struct inode *inode = created(p, a->ino) ?: held_find(&h, a->ino);
 
-			err = run_action(&op, p, a, &src[i], dir, inode, buf);
+			if (a->kind != ACT_TEXT)
+				err = run_action(&op, p, a, &src[i], dir, inode, buf);
 		}
 		err = tlfs_op_leave(&op, err);
 		if (!err && p->child)
@@ -672,6 +831,9 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 		up_write(&h.v[i]->i_rwsem);
 	mutex_unlock(&fs->edit_lock);
 	forget_names(p, &h);
+	for (i = 0; !err && i < p->nacts; i++)
+		if (p->acts[i].kind == ACT_TEXT)
+			merge_text(p, &p->acts[i], &src[i]);
 out:
 	xa_for_each(&p->created, ino, entry) {
 		struct inode *inode = xa_is_value(entry) ? NULL : entry;
@@ -687,6 +849,7 @@ out:
 		iput(h.v[i]);
 	for (i = 0; src && i < p->nacts; i++) {
 		tlfs_free_runs(&src[i].runs);
+		tlfs_free_runs(&src[i].base);
 		kfree(src[i].link);
 	}
 	kvfree(h.v);
@@ -728,6 +891,7 @@ static void count(const struct plan *p, struct tlfs_merge_arg *arg)
 		arg->updated += p->acts[i].kind == ACT_TAKE;
 		arg->removed += p->acts[i].kind == ACT_DROP;
 	}
+	arg->merged = p->texts;
 	arg->nconflicts = p->total_conflicts;
 }
 

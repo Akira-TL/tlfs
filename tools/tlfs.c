@@ -763,7 +763,7 @@ static int worktree_list(const char *path)
 
 static int worktree_merge(bool check, const char *from, const char *into)
 {
-	static const char *const kinds[] = { "?", "name", "delete", "content" };
+	static const char *const kinds[] = { "?", "name", "delete", "content", "lines" };
 	static struct tlfs_merge_conflict list[256];
 	struct tlfs_merge_arg arg = { .flags = check ? TLFS_MERGE_CHECK : 0, .conflicts = (uintptr_t)list,
 				      .max_conflicts = 256 };
@@ -778,11 +778,12 @@ static int worktree_merge(bool check, const char *from, const char *into)
 		fprintf(stderr, "tlfs: worktree merge %s %s: %s\n", from, into, strerror(errno));
 		goto out;
 	}
-	printf("%s: created %u added %u removed %u updated %u conflicts %u\n", check ? "would merge" : "merged",
-	       arg.created, arg.added, arg.removed, arg.updated, arg.nconflicts);
+	printf("%s: created %u added %u removed %u updated %u merged %u conflicts %u\n",
+	       check ? "would merge" : "merged", arg.created, arg.added, arg.removed, arg.updated, arg.merged,
+	       arg.nconflicts);
 	for (uint32_t i = 0; i < arg.nconflicts && i < 256; i++)
 		printf("conflict ino %llu %s\n", (unsigned long long)list[i].ino,
-		       list[i].kind < 4 ? kinds[list[i].kind] : "?");
+		       list[i].kind < 5 ? kinds[list[i].kind] : "?");
 	rc = 0;
 out:
 	if (sfd >= 0)

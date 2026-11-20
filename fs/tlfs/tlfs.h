@@ -282,6 +282,7 @@ long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg);
 int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id);
 struct tlfs_worktree_arg;
 struct tlfs_merge_arg;
+int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *conflicts);
 long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg);
 long tlfs_worktree_ioctl(struct file *file, struct tlfs_worktree_arg __user *uarg);
 struct inode *tlfs_worktree_enter(struct inode *link);

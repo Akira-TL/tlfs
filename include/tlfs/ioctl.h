@@ -332,6 +332,7 @@ struct tlfs_worktree_arg {
 #define TLFS_MERGE_CONFLICT_NAME	1
 #define TLFS_MERGE_CONFLICT_DELETE	2
 #define TLFS_MERGE_CONFLICT_CONTENT	3
+#define TLFS_MERGE_CONFLICT_LINES	4
 
 struct tlfs_merge_conflict {
 	__u64 ino;
@@ -349,6 +350,8 @@ struct tlfs_merge_arg {
 	__u32 added;
 	__u32 removed;
 	__u32 updated;
+	__u32 merged;
+	__u32 reserved;
 };
 
 struct tlfs_resolve_arg {

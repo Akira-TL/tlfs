@@ -1836,15 +1836,13 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 	return err;
 }
 
+static int job_from_text(struct tlfs_edit_job *f, u64 version, struct tlfs_text *t);
+
 static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 {
 	u64 lineage = TLFS_I(f->inode)->lineage;
 	struct tlfs_version_item prev, cur;
-	struct tlfs_order o = { 0 };
 	struct tlfs_text t = { 0 };
-	struct tlfs_hunk *hunks = NULL;
-	u32 n = 0, h, k;
-	u64 total = 0, at = 0;
 	int err = version > 1 ? 0 : -EOPNOTSUPP;
 
 	if (!err)
@@ -1853,10 +1851,6 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 		err = tlfs_lookup_version(TLFS_BR(f->inode), lineage, version, &cur);
 	if (!err && (!(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES) || !(le64_to_cpu(cur.flags) & TLFS_VERSION_LINES)))
 		err = -EILSEQ;
-	if (!err)
-		err = tlfs_load_order(TLFS_BR(f->inode), NULL, lineage, version, &o);
-	if (!err)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), lineage, &o);
 	if (!err) {
 		t.buf = tlfs_assemble_lines(TLFS_BR(f->inode), lineage, version - 1, le64_to_cpu(prev.size));
 		if (IS_ERR(t.buf)) {
@@ -1866,12 +1860,29 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 	}
 	t.len = le64_to_cpu(prev.size);
 	if (!err)
-		err = split(&t);
+		err = job_from_text(f, version, &t);
+	free_text(&t);
+	return err;
+}
+
+static int job_from_text(struct tlfs_edit_job *f, u64 version, struct tlfs_text *t)
+{
+	u64 lineage = TLFS_I(f->inode)->lineage;
+	struct tlfs_order o = { 0 };
+	struct tlfs_hunk *hunks = NULL;
+	u32 n = 0, h, k;
+	u64 total = 0, at = 0;
+	int err = tlfs_load_order(TLFS_BR(f->inode), NULL, lineage, version, &o);
+
 	if (!err)
-		err = diff(&o, &t, &hunks, &n);
+		err = tlfs_fill_lines(TLFS_BR(f->inode), lineage, &o);
+	if (!err)
+		err = split(t);
+	if (!err)
+		err = diff(&o, t, &hunks, &n);
 	for (h = 0; !err && h < n; h++)
 		for (k = 0; k < hunks[h].ins; k++)
-			total += t.size[hunks[h].new_pos + k] + 1;
+			total += t->size[hunks[h].new_pos + k] + 1;
 	if (!err) {
 		f->ranges = kvmalloc_array(n + 1, sizeof(*f->ranges), GFP_KERNEL);
 		f->text = kvmalloc(total + 1, GFP_KERNEL);
@@ -1884,8 +1895,8 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 		for (k = 0; k < hunks[h].ins; k++) {
 			u32 i = hunks[h].new_pos + k;
 
-			memcpy(f->text + at, t.buf + t.start[i], t.size[i]);
-			at += t.size[i];
+			memcpy(f->text + at, t->buf + t->start[i], t->size[i]);
+			at += t->size[i];
 			f->text[at++] = '\n';
 		}
 		f->ranges[h] = (struct tlfs_edit_range){ hunks[h].old_pos, hunks[h].del, hunks[h].ins, at - start, start };
@@ -1894,7 +1905,6 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 	f->req.nranges = n;
 	f->loaded = true;
 	kvfree(hunks);
-	free_text(&t);
 	tlfs_free_order(&o);
 	return err;
 }
@@ -2016,5 +2026,25 @@ long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg)
 	}
 	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
 		err = -EFAULT;
+	return err;
+}
+
+int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *conflicts)
+{
+	struct tlfs_fs *fs = TLFS_FS(target->i_sb);
+	struct tlfs_edit_job job = { .inode = target };
+	struct tlfs_text t = { .buf = text, .len = len };
+	u64 group;
+	int err = job_from_text(&job, base, &t);
+
+	t.buf = NULL;
+	free_text(&t);
+	if (!err)
+		err = edit_run(fs, &job, 1, "", 0, &group);
+	*conflicts = job.nconflicts;
+	kvfree(job.ranges);
+	kvfree(job.text);
+	free_plan(&job.p);
+	tlfs_free_conflicts(&job);
 	return err;
 }

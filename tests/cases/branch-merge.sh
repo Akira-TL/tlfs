@@ -12,9 +12,10 @@ tlfs worktree add s wt >/dev/null || fail "adding the worktree failed"
 echo a2 >wt/a && echo new >wt/new && mkdir wt/nd && echo y >wt/nd/y && rm wt/del || fail "changing wt failed"
 mv wt/k wt/k2 && ln -s a wt/l && settle || fail "renaming in wt failed"
 
-expect_eq "$(merge -n wt s)" "would merge: created 4 added 5 removed 2 updated 1 conflicts 0" "checking the merge"
+got=$(merge -n wt s)
+expect_eq "$got" "would merge: created 4 added 5 removed 2 updated 1 merged 0 conflicts 0" "checking the merge"
 expect_eq "$(cat s/a)" "a" "source unchanged by a check"
-expect_eq "$(merge wt s)" "merged: created 4 added 5 removed 2 updated 1 conflicts 0" "merging the worktree"
+expect_eq "$(merge wt s)" "merged: created 4 added 5 removed 2 updated 1 merged 0 conflicts 0" "merging the worktree"
 expect_eq "$(cat s/a s/new s/nd/y s/k2 s/d/x | tr '\n' ' ')" "a2 new y keep x " "content after merging"
 expect_eq "$(readlink s/l)" "a" "symbolic link after merging"
 [ -e s/del ] || [ -e s/k ] && fail "removed names are still in the target"
@@ -23,13 +24,23 @@ expect_eq "$(tlfs log s/a | wc -l)" "2" "versions of a merged file"
 check "the first merge"
 
 echo a3 >wt/a && settle || fail "second change failed"
-expect_eq "$(merge wt s)" "merged: created 0 added 0 removed 0 updated 1 conflicts 0" "merging only new changes"
+got=$(merge wt s)
+expect_eq "$got" "merged: created 0 added 0 removed 0 updated 1 merged 0 conflicts 0" "merging only new changes"
 expect_eq "$(cat s/a)" "a3" "content after the second merge"
 
-echo m >s/new && echo w >wt/new && settle || fail "changing both sides failed"
+echo m >s/new && echo w >wt/new && settle && sleep 1 || fail "changing both sides failed"
 merge wt s >/dev/null
-expect_eq "$(grep -c '^conflict ino .* content' /tmp/merge)" "1" "conflict when both sides changed a file"
-expect_eq "$(cat s/new)" "m" "target keeps its content in a conflict"
+expect_eq "$(grep -c '^conflict ino .* lines' /tmp/merge)" "1" "line conflict when both sides changed a line"
+expect_eq "$(cat s/new)" "m" "target keeps its line in a conflict"
+seq 1 6 >s/t && settle && merge s wt >/dev/null && sleep 1 || fail "sharing s/t failed"
+sed -i 's/^1$/one/' s/t && sed -i 's/^6$/six/' wt/t && settle && sleep 1 || fail "changing s/t and wt/t failed"
+expect_eq "$(merge wt s)" "merged: created 0 added 0 removed 0 updated 0 merged 1 conflicts 0" "merging lines"
+expect_eq "$(tr '\n' ' ' <s/t)" "one 2 3 4 5 six " "both line changes after merging"
+echo bin >s/b && settle && merge s wt >/dev/null || fail "sharing s/b failed"
+printf 'a\0b' >s/b && printf 'c\0d' >wt/b && settle || fail "changing binary files failed"
+merge wt s >/dev/null
+grep -q "^conflict ino .* content" /tmp/merge || fail "no content conflict for a binary file changed on both sides"
+expect_eq "$(od -c s/b | head -1 | tr -s ' ')" "0000000 a \\0 b" "binary file keeps the target content"
 
 echo p >s/p && settle || fail "changing the parent failed"
 merge s wt >/dev/null
