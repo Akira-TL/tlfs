@@ -417,6 +417,7 @@ int tlfs_load_acl(struct inode *inode);
 void tlfs_free_acl(struct inode *inode);
 int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask);
 int tlfs_op_put_acl(struct tlfs_op *op, struct inode *inode);
+int tlfs_op_take_acl(struct tlfs_op *op, struct inode *inode, const u8 *raw, u16 len);
 int tlfs_op_acl_chmod(struct tlfs_op *op, struct inode *inode);
 int tlfs_inherit_acl(struct inode *dir, struct inode *inode);
 bool tlfs_acl_system(struct inode *inode);

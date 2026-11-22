@@ -385,6 +385,7 @@ struct tlfs_conflict {
 };
 
 #define TLFS_ACL_MAX		64
+#define TLFS_ACL_ITEM_MAX	(8 + TLFS_ACL_MAX * 8)
 #define TLFS_ACE_USER		1
 #define TLFS_ACE_GROUP		2
 #define TLFS_ACE_OWNER		3

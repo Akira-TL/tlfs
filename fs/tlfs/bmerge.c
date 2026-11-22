@@ -184,6 +184,7 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 		fallthrough;
 	case TLFS_INLINE_KEY:
 	case TLFS_XATTR_KEY:
+	case TLFS_ACL_KEY:
 		bits = CHANGED_DATA;
 		break;
 	case TLFS_DIRENT_KEY:
@@ -426,10 +427,22 @@ struct source {
 	struct tlfs_inode_item item;
 	u8 *xattrs;
 	u32 xlen;
+	u8 acl[TLFS_ACL_ITEM_MAX];
+	u16 acl_len;
 	struct tlfs_runs runs;
 	struct tlfs_runs base;
 	char *link;
 };
+
+static int read_acl(const struct view *v, u64 ino, struct source *s)
+{
+	struct tlfs_key key = { ino, TLFS_ACL_KEY, 0 };
+	int err = view_lookup(v, &key, s->acl, sizeof(s->acl), &s->acl_len);
+
+	if (err == -ENOENT)
+		s->acl_len = 0;
+	return err == -ENOENT ? 0 : err;
+}
 
 static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *r)
 {
@@ -549,6 +562,8 @@ static int load_source(struct plan *p, struct source *src)
 		err = view_inode(&raw, a->from, &s->item);
 		if (!err && a->kind != ACT_TEXT)
 			err = read_xattrs(&raw, a->from, s);
+		if (!err && a->kind != ACT_TEXT)
+			err = read_acl(&raw, a->from, s);
 		mode = le32_to_cpu(s->item.mode);
 		if (!err && S_ISREG(mode))
 			err = read_runs(&raw, a->from, le64_to_cpu(s->item.size), &s->runs);
@@ -631,6 +646,8 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 			err = tlfs_op_apply_runs(op, inode, &s->runs);
 		if (!err)
 			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
+		if (!err)
+			err = tlfs_op_take_acl(op, inode, s->acl, s->acl_len);
 		return err ? err : keep_mtime(op, inode, &s->item);
 	case ACT_ADD:
 		return tlfs_op_merge_add(op, dir, &q, inode, buf, created(p, a->ino) != NULL);
@@ -639,6 +656,8 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		err = tlfs_op_apply_runs(op, inode, &s->runs);
 		if (!err)
 			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
+		if (!err)
+			err = tlfs_op_take_acl(op, inode, s->acl, s->acl_len);
 		return err ? err : keep_mtime(op, inode, &s->item);
 	default:
 		return a->gone ? tlfs_op_drop_name(op, dir, &q, inode, buf) :

@@ -120,7 +120,7 @@ static struct tlfs_acl_mem *acl_parse(const u8 *buf, u16 size)
 int tlfs_load_acl(struct inode *inode)
 {
 	struct tlfs_key key = { inode->i_ino, TLFS_ACL_KEY, 0 };
-	u8 buf[sizeof(struct tlfs_acl) + TLFS_ACL_MAX * sizeof(struct tlfs_ace)];
+	u8 buf[TLFS_ACL_ITEM_MAX];
 	struct tlfs_acl_mem *acl;
 	u16 size;
 	int err = tlfs_br_lookup(TLFS_BR(inode), &key, buf, sizeof(buf), &size);
@@ -266,7 +266,7 @@ int tlfs_op_put_acl(struct tlfs_op *op, struct inode *inode)
 {
 	struct tlfs_acl_mem *acl = rcu_dereference_protected(TLFS_I(inode)->acl, 1);
 	struct tlfs_key key = { inode->i_ino, TLFS_ACL_KEY, 0 };
-	u8 buf[sizeof(struct tlfs_acl) + TLFS_ACL_MAX * sizeof(struct tlfs_ace)];
+	u8 buf[TLFS_ACL_ITEM_MAX];
 	struct tlfs_acl *hdr = (struct tlfs_acl *)buf;
 	int err;
 
@@ -295,6 +295,20 @@ static int store_acl(struct tlfs_op *op, struct inode *inode, struct tlfs_acl_me
 		present_mode(inode, acl);
 	inode_set_ctime_current(inode);
 	return tlfs_op_write_inode(op, inode, false);
+}
+
+int tlfs_op_take_acl(struct tlfs_op *op, struct inode *inode, const u8 *raw, u16 len)
+{
+	struct tlfs_acl_mem *acl = len ? acl_parse(raw, len) : NULL, *old;
+	int err;
+
+	if (IS_ERR(acl))
+		return PTR_ERR(acl);
+	old = rcu_replace_pointer(TLFS_I(inode)->acl, acl, true);
+	err = tlfs_op_put_acl(op, inode);
+	if (old)
+		kfree_rcu(old, rcu);
+	return err;
 }
 
 static umode_t class_bits(struct inode *inode, u8 kind)
