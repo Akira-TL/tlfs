@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/bio.h>
+#include <linux/blk-crypto.h>
 #include <linux/fsverity.h>
 #include <linux/iomap.h>
 #include <linux/mm.h>
@@ -383,9 +384,16 @@ static int tlfs_writeback_submit(struct iomap_writepage_ctx *wpc, int error)
 	struct iomap_ioend *ioend = wpc->wb_ctx;
 
 	ioend->io_bio.bi_end_io = tlfs_end_bio;
-	if (IS_ENCRYPTED(wpc->inode))
-		fscrypt_set_bio_crypt_ctx(&ioend->io_bio, wpc->inode, ioend->io_offset, GFP_NOFS);
-	return iomap_ioend_writeback_submit(wpc, error);
+	if (!IS_ENCRYPTED(wpc->inode))
+		return iomap_ioend_writeback_submit(wpc, error);
+	if (error) {
+		ioend->io_bio.bi_status = errno_to_blk_status(error);
+		bio_endio(&ioend->io_bio);
+		return error;
+	}
+	fscrypt_set_bio_crypt_ctx(&ioend->io_bio, wpc->inode, ioend->io_offset, GFP_NOFS);
+	blk_crypto_submit_bio(&ioend->io_bio);
+	return 0;
 }
 
 static const struct iomap_writeback_ops tlfs_writeback_ops = {
@@ -411,34 +419,48 @@ struct read_bio {
 
 static struct bio_set read_bioset;
 
-static void verify_work(struct work_struct *work)
+static void finish_read(struct bio *bio)
 {
-	struct bio *bio = &container_of(work, struct read_bio, work)->bio;
+	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
 	struct folio_iter fi;
 	int err;
 
-	if (!bio->bi_status)
-		fsverity_verify_bio(fsverity_get_info(bio_first_folio_all(bio)->mapping->host), bio);
+	if (!bio->bi_status && IS_VERITY(inode))
+		fsverity_verify_bio(fsverity_get_info(inode), bio);
 	err = blk_status_to_errno(bio->bi_status);
 	bio_for_each_folio_all(fi, bio)
 		iomap_finish_folio_read(fi.folio, fi.offset, fi.length, err);
 	bio_put(bio);
 }
 
-static void verity_end_io(struct bio *bio)
+static void read_work(struct work_struct *work)
+{
+	finish_read(&container_of(work, struct read_bio, work)->bio);
+}
+
+static void read_end_io(struct bio *bio)
 {
 	struct read_bio *rb = container_of(bio, struct read_bio, bio);
+	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
 
-	INIT_WORK(&rb->work, verify_work);
-	fsverity_enqueue_verify_work(&rb->work);
+	if (!bio->bi_status && !IS_VERITY(inode)) {
+		finish_read(bio);
+		return;
+	}
+	INIT_WORK(&rb->work, read_work);
+	if (IS_VERITY(inode))
+		fsverity_enqueue_verify_work(&rb->work);
+	else
+		queue_work(system_unbound_wq, &rb->work);
 }
 
 static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx)
 {
-	if (IS_VERITY(iter->inode))
-		iomap_bio_submit_read_endio(iter, ctx, verity_end_io);
-	else
-		iomap_bio_read_ops.submit_read(iter, ctx);
+	struct bio *bio = ctx->read_ctx;
+
+	bio->bi_end_io = read_end_io;
+	blk_crypto_submit_bio(bio);
+	ctx->read_ctx = NULL;
 }
 
 static int read_range(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx, size_t len)
