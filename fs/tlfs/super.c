@@ -478,15 +478,19 @@ static int __init tlfs_init(void)
 
 	if (err)
 		return err;
+	tlfs_perm_init();
 	err = register_filesystem(&tlfs_fs_type);
-	if (err)
+	if (err) {
+		tlfs_perm_exit();
 		tlfs_inode_cache_exit();
+	}
 	return err;
 }
 
 static void __exit tlfs_exit(void)
 {
 	unregister_filesystem(&tlfs_fs_type);
+	tlfs_perm_exit();
 	tlfs_inode_cache_exit();
 }
 

@@ -411,6 +411,8 @@ void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
 
 struct tlfs_acl_arg;
+void tlfs_perm_init(void);
+void tlfs_perm_exit(void);
 int tlfs_load_acl(struct inode *inode);
 void tlfs_free_acl(struct inode *inode);
 int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask);

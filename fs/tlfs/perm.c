@@ -11,6 +11,8 @@
 
 #define AGENT_UID_BASE 0x70000000U
 #define AGENT_GID_BASE 0x78000000U
+#define AGENT_SPAN 2000U
+#define AGENT_OWNER_MIN 1000U
 
 struct tlfs_acl_mem {
 	struct rcu_head rcu;
@@ -19,33 +21,79 @@ struct tlfs_acl_mem {
 	struct tlfs_ace e[];
 };
 
+static struct {
+	bool (*enabled)(void);
+	bool (*acts_for)(const struct cred *cred, kuid_t uid, u32 aid);
+	bool (*granted)(const struct cred *cred, struct dentry *dentry, int mask);
+	void (*note)(const struct cred *cred, struct dentry *dentry, int mask);
+} tl;
+
+void tlfs_perm_init(void)
+{
+	tl.enabled = __symbol_get("tl_enabled");
+	tl.acts_for = __symbol_get("tl_acts_for");
+	tl.granted = __symbol_get("tl_file_granted");
+	tl.note = __symbol_get("tl_note_denied");
+}
+
+void tlfs_perm_exit(void)
+{
+	void *fns[] = { tl.enabled, tl.acts_for, tl.granted, tl.note };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(fns); i++)
+		if (fns[i])
+			symbol_put_addr(fns[i]);
+}
+
+static bool tl_on(void)
+{
+	return tl.enabled && tl.enabled();
+}
+
+static bool agent_uid(u32 uid)
+{
+	return uid >= AGENT_UID_BASE && uid < AGENT_GID_BASE;
+}
+
 static bool is_agent(const struct cred *cred)
 {
-	u32 uid = from_kuid(&init_user_ns, cred->fsuid);
+	return tl_on() && agent_uid(from_kuid(&init_user_ns, cred->fsuid));
+}
 
-	return uid >= AGENT_UID_BASE && uid < AGENT_GID_BASE;
+static int acts_for_owner(struct inode *inode, const struct cred *cred, bool rcu)
+{
+	u32 owner = from_kuid(&init_user_ns, inode->i_uid), user, aid;
+
+	if (uid_eq(cred->fsuid, inode->i_uid))
+		return 1;
+	if (!agent_uid(owner) || !tl_on())
+		return 0;
+	user = AGENT_OWNER_MIN + (owner - AGENT_UID_BASE) / AGENT_SPAN;
+	aid = (owner - AGENT_UID_BASE) % AGENT_SPAN;
+	if (from_kuid(&init_user_ns, cred->fsuid) == user)
+		return 1;
+	if (!is_agent(cred) || !tl.acts_for)
+		return 0;
+	if (rcu)
+		return -ECHILD;
+	return tl.acts_for(cred, make_kuid(&init_user_ns, user), aid);
 }
 
 static bool tl_granted(struct inode *inode, int mask)
 {
-	bool (*granted)(const struct cred *cred, struct dentry *dentry, int mask) = __symbol_get("tl_file_granted");
-	void (*note)(const struct cred *cred, struct dentry *dentry, int mask);
 	struct dentry *alias;
 	bool ok = false;
 
-	if (!granted)
+	if (!tl.granted)
 		return false;
 	alias = d_find_alias(inode);
 	if (alias) {
-		ok = granted(current_cred(), alias, mask);
-		note = ok ? NULL : __symbol_get("tl_note_denied");
-		if (note) {
-			note(current_cred(), alias, mask);
-			symbol_put_addr(note);
-		}
+		ok = tl.granted(current_cred(), alias, mask);
+		if (!ok && tl.note)
+			tl.note(current_cred(), alias, mask);
 		dput(alias);
 	}
-	symbol_put_addr(granted);
 	return ok;
 }
 
@@ -91,11 +139,11 @@ void tlfs_free_acl(struct inode *inode)
 	kfree(rcu_dereference_protected(TLFS_I(inode)->acl, 1));
 }
 
-static bool matches(const struct tlfs_ace *e, struct inode *inode, const struct cred *cred)
+static bool matches(const struct tlfs_ace *e, struct inode *inode, const struct cred *cred, bool owner)
 {
 	switch (e->kind) {
 	case TLFS_ACE_OWNER:
-		return uid_eq(cred->fsuid, inode->i_uid);
+		return owner;
 	case TLFS_ACE_OWNER_GROUP:
 		return in_group_p(inode->i_gid);
 	case TLFS_ACE_EVERYONE:
@@ -109,13 +157,13 @@ static bool matches(const struct tlfs_ace *e, struct inode *inode, const struct 
 	}
 }
 
-static u16 rights_of(const struct tlfs_acl_mem *acl, struct inode *inode, const struct cred *cred)
+static u16 rights_of(const struct tlfs_acl_mem *acl, struct inode *inode, const struct cred *cred, bool owner)
 {
-	u16 rights = uid_eq(cred->fsuid, inode->i_uid) ? TLFS_RIGHT_ADMIN : 0;
+	u16 rights = owner ? TLFS_RIGHT_ADMIN : 0;
 	u16 i;
 
 	for (i = 0; i < acl->count; i++)
-		if (matches(&acl->e[i], inode, cred))
+		if (matches(&acl->e[i], inode, cred, owner))
 			rights |= le16_to_cpu(acl->e[i].rights);
 	return rights;
 }
@@ -133,38 +181,55 @@ static u16 needed(int mask, bool dir)
 	return need;
 }
 
-int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
+static int by_list(struct inode *inode, int mask, int owner, bool *system)
 {
+	u16 need = needed(mask, S_ISDIR(inode->i_mode)), rights;
 	struct tlfs_acl_mem *acl;
-	u16 rights, need;
-	u8 level;
 
 	rcu_read_lock();
 	acl = rcu_dereference(TLFS_I(inode)->acl);
 	if (!acl) {
 		rcu_read_unlock();
-		return generic_permission(idmap, inode, mask);
+		return -ENODATA;
 	}
-	rights = rights_of(acl, inode, current_cred());
-	level = acl->level;
+	rights = rights_of(acl, inode, current_cred(), owner > 0);
+	*system = acl->level >= TLFS_LEVEL_SYSTEM;
 	rcu_read_unlock();
-	if (level >= TLFS_LEVEL_SYSTEM && (mask & (MAY_WRITE | MAY_APPEND)))
+	if (*system && (mask & (MAY_WRITE | MAY_APPEND)))
+		return -EPERM;
+	return (rights & need) == need ? 0 : -EACCES;
+}
+
+static int by_mode(struct mnt_idmap *idmap, struct inode *inode, int mask, int owner)
+{
+	int need = mask & (MAY_READ | MAY_WRITE | MAY_EXEC);
+	int err = generic_permission(idmap, inode, mask);
+
+	if (err != -EACCES || owner <= 0 || uid_eq(current_fsuid(), inode->i_uid))
+		return err;
+	return ((inode->i_mode >> 6) & need) == need ? 0 : -EACCES;
+}
+
+int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
+{
+	bool rcu = mask & MAY_NOT_BLOCK, system = false;
+	int owner = acts_for_owner(inode, current_cred(), rcu);
+	int err = by_list(inode, mask, owner, &system);
+
+	if (err == -ENODATA)
+		err = by_mode(idmap, inode, mask, owner);
+	else if (err == -EPERM)
 		return -EACCES;
-	need = needed(mask, S_ISDIR(inode->i_mode));
-	if ((rights & need) == need)
-		return 0;
-	if (capable_wrt_inode_uidgid(idmap, inode, CAP_DAC_OVERRIDE))
-		return 0;
-	if (!(mask & (MAY_WRITE | MAY_APPEND | MAY_EXEC)) &&
-	    capable_wrt_inode_uidgid(idmap, inode, CAP_DAC_READ_SEARCH))
-		return 0;
-	if (is_agent(current_cred())) {
-		if (mask & MAY_NOT_BLOCK)
-			return -ECHILD;
-		if (tl_granted(inode, mask & (MAY_READ | MAY_WRITE | MAY_EXEC | MAY_APPEND)))
-			return 0;
-	}
-	return -EACCES;
+	else if (err && capable_wrt_inode_uidgid(idmap, inode, CAP_DAC_OVERRIDE))
+		err = 0;
+	else if (err && !(mask & (MAY_WRITE | MAY_APPEND | MAY_EXEC)) &&
+		 capable_wrt_inode_uidgid(idmap, inode, CAP_DAC_READ_SEARCH))
+		err = 0;
+	if (err != -EACCES || !is_agent(current_cred()))
+		return err;
+	if (rcu)
+		return -ECHILD;
+	return tl_granted(inode, mask & (MAY_READ | MAY_WRITE | MAY_EXEC | MAY_APPEND)) ? 0 : -EACCES;
 }
 
 static u16 bits_to_rights(umode_t bits, bool dir)
@@ -323,11 +388,11 @@ static bool may_admin(struct inode *inode)
 	struct tlfs_acl_mem *acl;
 	bool ok;
 
-	if (inode_owner_or_capable(&nop_mnt_idmap, inode))
+	if (inode_owner_or_capable(&nop_mnt_idmap, inode) || acts_for_owner(inode, current_cred(), false) > 0)
 		return true;
 	rcu_read_lock();
 	acl = rcu_dereference(TLFS_I(inode)->acl);
-	ok = acl && (rights_of(acl, inode, current_cred()) & TLFS_RIGHT_ADMIN);
+	ok = acl && (rights_of(acl, inode, current_cred(), false) & TLFS_RIGHT_ADMIN);
 	rcu_read_unlock();
 	return ok;
 }
