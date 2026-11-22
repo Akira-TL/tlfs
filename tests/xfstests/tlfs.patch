@@ -1,3 +1,27 @@
+diff --git a/common/encrypt b/common/encrypt
+index c9e0853..fc83bd9 100644
+--- a/common/encrypt
++++ b/common/encrypt
+@@ -198,6 +198,9 @@ _scratch_mkfs_encrypted()
+ 	ceph)
+ 		_scratch_cleanup_files
+ 		;;
++	tlfs)
++		_scratch_mkfs
++		;;
+ 	*)
+ 		_notrun "No encryption support for $FSTYP"
+ 		;;
+@@ -210,6 +213,9 @@ _scratch_mkfs_sized_encrypted()
+ 	ext4|f2fs)
+ 		MKFS_OPTIONS="$MKFS_OPTIONS -O encrypt" _scratch_mkfs_sized $*
+ 		;;
++	tlfs)
++		_scratch_mkfs_sized $*
++		;;
+ 	*)
+ 		_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_sized_encrypted"
+ 		;;
 diff --git a/common/rc b/common/rc
 index 1eccd60..3238bc9 100644
 --- a/common/rc
@@ -12,3 +36,36 @@ index 1eccd60..3238bc9 100644
  	reiser4)
  		# mkfs.resier4 requires size in KB as input for creating filesystem
  		$MKFS_REISER4_PROG $MKFS_OPTIONS -y -b $blocksize "$@" $SCRATCH_DEV \
+diff --git a/common/verity b/common/verity
+index 11e839d..b0e5e96 100644
+--- a/common/verity
++++ b/common/verity
+@@ -201,7 +201,7 @@ _scratch_mkfs_verity()
+ 	ext4|f2fs)
+ 		_scratch_mkfs -O verity
+ 		;;
+-	btrfs)
++	btrfs|tlfs)
+ 		_scratch_mkfs
+ 		;;
+ 	overlay)
+@@ -224,6 +224,9 @@ _scratch_mkfs_encrypted_verity()
+ 		# features with -O.  Instead -O must be supplied multiple times.
+ 		_scratch_mkfs -O encrypt -O verity
+ 		;;
++	tlfs)
++		_scratch_mkfs
++		;;
+ 	*)
+ 		_notrun "$FSTYP not supported in _scratch_mkfs_encrypted_verity"
+ 		;;
+@@ -408,6 +411,9 @@ _fsv_scratch_corrupt_merkle_tree()
+ 		done
+ 		_scratch_mount
+ 		;;
++	tlfs)
++		_notrun "corrupting the Merkle tree of $FSTYP is not implemented"
++		;;
+ 	*)
+ 		_fail "_fsv_scratch_corrupt_merkle_tree() unimplemented on $FSTYP"
+ 		;;
