@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/bio.h>
-#include <linux/blk-crypto.h>
 #include <linux/blkdev.h>
 #include <linux/cred.h>
 #include <linux/pagemap.h>
@@ -727,34 +726,10 @@ static int map_block(struct version_view *v, u64 block, struct tlfs_ext *x)
 	return err;
 }
 
-static void read_done(struct bio *bio)
-{
-	complete(bio->bi_private);
-}
-
 static int read_disk_block(struct inode *inode, u64 bnr, u64 block, struct page *page)
 {
-	struct bio_vec bv;
-	struct bio bio;
-	int err;
-
-	bio_init(&bio, inode->i_sb->s_bdev, &bv, 1, REQ_OP_READ);
-	bio.bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	__bio_add_page(&bio, page, TLFS_BLOCK_SIZE, 0);
-	if (IS_ENCRYPTED(inode)) {
-		DECLARE_COMPLETION_ONSTACK(done);
-
-		fscrypt_set_bio_crypt_ctx(&bio, inode, block << TLFS_BLOCK_SHIFT, GFP_NOFS);
-		bio.bi_private = &done;
-		bio.bi_end_io = read_done;
-		blk_crypto_submit_bio(&bio);
-		wait_for_completion_io(&done);
-		err = blk_status_to_errno(bio.bi_status);
-	} else {
-		err = submit_bio_wait(&bio);
-	}
-	bio_uninit(&bio);
-	return err;
+	return tlfs_read_sync(inode, inode->i_sb->s_bdev, bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), page_folio(page), 0,
+			      TLFS_BLOCK_SIZE, block << TLFS_BLOCK_SHIFT);
 }
 
 static int fetch_block(struct version_view *v, struct inode *inode, u64 block, struct page *page)

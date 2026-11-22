@@ -214,6 +214,9 @@ extern const struct file_operations tlfs_dir_operations;
 extern const struct file_operations tlfs_file_operations;
 extern const struct address_space_operations tlfs_aops;
 extern const struct iomap_ops tlfs_iomap_ops;
+extern const struct iomap_write_ops tlfs_write_ops;
+int tlfs_read_sync(struct inode *inode, struct block_device *bdev, sector_t sector, struct folio *folio,
+		   size_t off, size_t len, loff_t pos);
 extern const struct export_operations tlfs_export_ops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);

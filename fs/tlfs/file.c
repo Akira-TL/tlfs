@@ -499,6 +499,48 @@ void tlfs_read_exit(void)
 	bioset_exit(&read_bioset);
 }
 
+static void sync_done(struct bio *bio)
+{
+	complete(bio->bi_private);
+}
+
+int tlfs_read_sync(struct inode *inode, struct block_device *bdev, sector_t sector, struct folio *folio,
+		   size_t off, size_t len, loff_t pos)
+{
+	DECLARE_COMPLETION_ONSTACK(done);
+	struct bio_vec bv;
+	struct bio bio;
+	int err;
+
+	bio_init(&bio, bdev, &bv, 1, REQ_OP_READ);
+	bio.bi_iter.bi_sector = sector;
+	bio_add_folio_nofail(&bio, folio, len, off);
+	if (!IS_ENCRYPTED(inode)) {
+		err = submit_bio_wait(&bio);
+	} else {
+		fscrypt_set_bio_crypt_ctx(&bio, inode, pos, GFP_NOFS);
+		bio.bi_private = &done;
+		bio.bi_end_io = sync_done;
+		blk_crypto_submit_bio(&bio);
+		wait_for_completion_io(&done);
+		err = blk_status_to_errno(bio.bi_status);
+	}
+	bio_uninit(&bio);
+	return err;
+}
+
+static int write_read_range(const struct iomap_iter *iter, struct folio *folio, loff_t pos, size_t len)
+{
+	const struct iomap *src = iomap_iter_srcmap(iter);
+
+	return tlfs_read_sync(iter->inode, src->bdev, iomap_sector(src, pos), folio, offset_in_folio(folio, pos), len,
+			      pos);
+}
+
+const struct iomap_write_ops tlfs_write_ops = {
+	.read_folio_range = write_read_range,
+};
+
 static int tlfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(folio->mapping->host), .cur_folio = folio };
@@ -538,7 +580,7 @@ int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto)
 
 	if (end <= old)
 		return 0;
-	return iomap_zero_range(inode, old, end - old, NULL, &tlfs_iomap_ops, NULL, NULL);
+	return iomap_zero_range(inode, old, end - old, NULL, &tlfs_iomap_ops, &tlfs_write_ops, NULL);
 }
 
 int tlfs_truncate(struct inode *inode, loff_t size)
@@ -549,7 +591,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	int err;
 
 	if (size < inode->i_size)
-		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, NULL, NULL);
+		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, &tlfs_write_ops, NULL);
 	else
 		err = tlfs_zero_eof(inode, inode->i_size, size);
 	if (!err && size > TLFS_I(inode)->disk_size)
@@ -618,7 +660,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			err = tlfs_zero_eof(inode, i_size_read(inode), iocb->ki_pos);
 		pos = iocb->ki_pos;
 		iocb->ki_flags &= ~IOCB_DIRECT;
-		ret = err ? err : iomap_file_buffered_write(iocb, from, &tlfs_iomap_ops, NULL, NULL);
+		ret = err ? err : iomap_file_buffered_write(iocb, from, &tlfs_iomap_ops, &tlfs_write_ops, NULL);
 	}
 	if (ret > 0)
 		tlfs_mark_unsealed(inode);

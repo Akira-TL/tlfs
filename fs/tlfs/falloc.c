@@ -153,9 +153,11 @@ static int punch(struct inode *inode, loff_t offset, loff_t len)
 	if (head > end)
 		head = end;
 	if (offset < min(head, size))
-		err = iomap_zero_range(inode, offset, min(head, size) - offset, NULL, &tlfs_iomap_ops, NULL, NULL);
+		err = iomap_zero_range(inode, offset, min(head, size) - offset, NULL, &tlfs_iomap_ops, &tlfs_write_ops,
+				       NULL);
 	if (!err && tail >= head && tail < min(end, size))
-		err = iomap_zero_range(inode, tail, min(end, size) - tail, NULL, &tlfs_iomap_ops, NULL, NULL);
+		err = iomap_zero_range(inode, tail, min(end, size) - tail, NULL, &tlfs_iomap_ops, &tlfs_write_ops,
+				       NULL);
 	if (err || tail <= head)
 		return err;
 	err = filemap_write_and_wait_range(inode->i_mapping, head, tail - 1);
