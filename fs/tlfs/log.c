@@ -267,6 +267,7 @@ int tlfs_log_inode(struct inode *inode)
 
 	if (w.br != &fs->main)
 		return tlfs_commit(fs);
+	tlfs_wait_merge(fs);
 	err = tlfs_tx_begin(fs);
 	if (err)
 		return err;

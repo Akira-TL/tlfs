@@ -2034,13 +2034,29 @@ int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *co
 	struct tlfs_fs *fs = TLFS_FS(target->i_sb);
 	struct tlfs_edit_job job = { .inode = target };
 	struct tlfs_text t = { .buf = text, .len = len };
+	struct tlfs_op op;
 	u64 group;
 	int err = job_from_text(&job, base, &t);
 
 	t.buf = NULL;
 	free_text(&t);
 	if (!err)
-		err = edit_run(fs, &job, 1, "", 0, &group);
+		err = edit_prepare(fs, &job);
+	if (!err)
+		err = edit_write(fs, &job);
+	if (!err)
+		err = tlfs_op_begin(TLFS_BR(target), &op);
+	if (!err) {
+		group = fs->next_group;
+		err = edit_apply(&op, &job, group);
+		if (!err)
+			err = put_group(&op, group, &job, 1, "", 0);
+		if (!err)
+			fs->next_group++;
+		err = tlfs_op_end(&op, err);
+	}
+	truncate_inode_pages(target->i_mapping, 0);
+	edit_unreserve(fs, &job);
 	*conflicts = job.nconflicts;
 	kvfree(job.ranges);
 	kvfree(job.text);

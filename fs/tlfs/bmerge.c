@@ -743,10 +743,9 @@ static u64 version_with(struct inode *inode, const char *text, u64 size)
 	return 0;
 }
 
-static void merge_text(struct plan *p, const struct action *a, struct source *s)
+static void merge_text(struct plan *p, const struct action *a, struct source *s, struct inode *target)
 {
-	struct inode *target = tlfs_iget_br(p->dst.live, a->ino);
-	char *text = IS_ERR(target) ? ERR_CAST(target) : read_text(target->i_sb, &s->runs);
+	char *text = read_text(target->i_sb, &s->runs);
 	char *base = IS_ERR(text) ? ERR_CAST(text) : read_text(target->i_sb, &s->base);
 	u64 v = IS_ERR(base) ? 0 : version_with(target, base, s->base.size);
 	u32 found = 0;
@@ -765,8 +764,6 @@ static void merge_text(struct plan *p, const struct action *a, struct source *s)
 	}
 	if (!IS_ERR(text))
 		kvfree(text);
-	if (!IS_ERR(target))
-		iput(target);
 }
 
 static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
@@ -786,8 +783,8 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 		const struct action *a = &p->acts[i];
 
 		if (a->kind == ACT_TEXT)
-			continue;
-		if (a->kind != ACT_CREATE)
+			err = hold(p, &h, a->ino, idmap);
+		else if (a->kind != ACT_CREATE)
 			err = hold(p, &h, a->kind == ACT_TAKE ? 0 : a->dir, idmap) ?:
 			      hold(p, &h, a->kind == ACT_ADD && xa_load(&p->created, a->ino) ? 0 : a->ino, idmap);
 	}
@@ -798,11 +795,12 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 	for (i = 0; i < h.n; i++)
 		down_write_nest_lock(&h.v[i]->i_rwsem, &fs->edit_lock);
 	for (i = 0; !err && i < p->nacts; i++)
-		if (p->acts[i].kind == ACT_TAKE)
+		if (p->acts[i].kind == ACT_TAKE || p->acts[i].kind == ACT_TEXT)
 			err = filemap_write_and_wait(held_find(&h, p->acts[i].ino)->i_mapping);
 	for (i = 0; i < h.n; i++)
 		if (S_ISREG(h.v[i]->i_mode))
 			down_write_nest_lock(&h.v[i]->i_mapping->invalidate_lock, &fs->edit_lock);
+	WRITE_ONCE(fs->merging, current);
 	if (!err)
 		err = tlfs_tx_begin(fs);
 	if (!err) {
@@ -822,6 +820,9 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 			err = advance_base(p);
 		tlfs_tx_end(fs);
 	}
+	for (i = 0; !err && i < p->nacts; i++)
+		if (p->acts[i].kind == ACT_TEXT)
+			merge_text(p, &p->acts[i], &src[i], held_find(&h, p->acts[i].ino));
 	for (i = 0; i < h.n; i++)
 		if (S_ISREG(h.v[i]->i_mode)) {
 			truncate_inode_pages(h.v[i]->i_mapping, 0);
@@ -830,10 +831,9 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 	for (i = 0; i < h.n; i++)
 		up_write(&h.v[i]->i_rwsem);
 	mutex_unlock(&fs->edit_lock);
+	WRITE_ONCE(fs->merging, NULL);
+	wake_up_all(&fs->merge_wait);
 	forget_names(p, &h);
-	for (i = 0; !err && i < p->nacts; i++)
-		if (p->acts[i].kind == ACT_TEXT)
-			merge_text(p, &p->acts[i], &src[i]);
 out:
 	xa_for_each(&p->created, ino, entry) {
 		struct inode *inode = xa_is_value(entry) ? NULL : entry;

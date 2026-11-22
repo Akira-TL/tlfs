@@ -304,6 +304,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->gone);
 	mutex_init(&fs->branch_lock);
 	mutex_init(&fs->merge_lock);
+	init_waitqueue_head(&fs->merge_wait);
 	mutex_init(&fs->alloc_lock);
 	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);

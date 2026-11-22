@@ -81,6 +81,8 @@ struct tlfs_fs {
 	struct xarray gone;
 	struct mutex branch_lock;
 	struct mutex merge_lock;
+	struct task_struct *merging;
+	wait_queue_head_t merge_wait;
 	u64 next_branch;
 
 	struct mutex alloc_lock;
@@ -198,6 +200,7 @@ void tlfs_tx_free(struct tlfs_fs *fs);
 int tlfs_tx_begin(struct tlfs_fs *fs);
 void tlfs_tx_end(struct tlfs_fs *fs);
 int tlfs_commit(struct tlfs_fs *fs);
+bool tlfs_wait_merge(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
 int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);

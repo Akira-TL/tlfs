@@ -283,11 +283,29 @@ static void finish_commit(struct tlfs_fs *fs)
 	fs->changed = false;
 }
 
+bool tlfs_wait_merge(struct tlfs_fs *fs)
+{
+	struct task_struct *owner = READ_ONCE(fs->merging);
+
+	if (owner == current)
+		return false;
+	if (owner)
+		wait_event(fs->merge_wait, !READ_ONCE(fs->merging));
+	return true;
+}
+
 int tlfs_commit(struct tlfs_fs *fs)
 {
 	int err;
 
-	down_write(&fs->commit_lock);
+	for (;;) {
+		if (!tlfs_wait_merge(fs))
+			return 0;
+		down_write(&fs->commit_lock);
+		if (!READ_ONCE(fs->merging))
+			break;
+		up_write(&fs->commit_lock);
+	}
 	if (READ_ONCE(fs->shutdown)) {
 		up_write(&fs->commit_lock);
 		return -EIO;
