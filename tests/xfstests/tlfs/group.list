@@ -4,3 +4,4 @@
 001 auto metadata replay thin recoveryloop
 002 auto log replay recoveryloop
 003 auto log replay thin
+004 auto log replay thin

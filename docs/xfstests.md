@@ -31,7 +31,7 @@ scripts/xfstests.sh generic/001 generic/002
 一次运行不超过 10 分钟：测试机默认 600 秒超时（`TLFS_TIMEOUT` 可改）。完整的 quick 加 log 组串行要五十多分钟，用分片并行跑：
 
 ```bash
-TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003
+TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003 tlfs/004
 ```
 
 脚本先把 `-g` 组展开成用例清单（xfstests 的 `generic/group.list` 加本仓的 `tlfs/group.list`），按历史用时（`logs/xfstests/times`，每轮结束后更新）从长到短装进 `TLFS_SHARDS` 份，使各份用时接近；每份起一台测试机（工作目录 `logs/xfstests/shard<N>`，内存默认 2G），同时最多运行 `TLFS_PARALLEL` 台（默认 4），本机负载高于核数一半时等负载降下来再开下一台，避免挤占本机其他工作；全部结束后汇总失败用例、未运行数和没有正常结束的分片；各分片的完整输出在 `logs/xfstests/shard<N>.log`。
@@ -85,6 +85,7 @@ make olddefconfig && make -j8 bzImage modules
 | --- | --- | --- |
 | `tlfs/001` | 用 `dm-log-writes` 记录 fsstress 负载的全部写入，逐个强制落盘点重放、挂载、跑 `fsck.tlfs`（方法与 generic/482 相同；482 用 512 步、单次要 8 到 9 分钟，加了文件版本后难以稳定在 10 分钟内跑完，不放进常规回归，由本用例代替，需要时单独跑）；每个落盘点从头重放，用时随步数平方增长 | `TLFS_REPLAY_SEEDS`（默认 `1`，一个种子 300 步约 4 到 5 分钟（400 步时已到 8 到 9 分钟，超过单台测试机 10 分钟上限的余量太小）；多个种子按种子分到不同测试机）、`TLFS_REPLAY_OPS`（默认 300） |
 | `tlfs/003` | 按行编辑改动组的崩溃原子性：在 `dm-log-writes` 上建三个文本文件，用 `tlfs edit` 连做若干个改动组（每组把三个文件的第一行同时改成组号），再连续 5 次回退最新的改动组、按时间点把目录回退到一半时的状态，然后打一个快照、用过时的基版本编辑第一个文件留下一个未解决冲突、把一个二进制文件改写 8 次、全部清理一次（快照与冲突保住的版本留下）、删除快照再全部清理一次，逐个强制落盘点重放、挂载，核对三个文件第一行一致（整组全有或全无），并跑 `fsck.tlfs`（每个落盘点都检查快照与冲突需要的版本还在） | `TLFS_EDIT_GROUPS`（默认 20） |
+| `tlfs/004` | 系统工作树与分支合并的崩溃原子性：在 `dm-log-writes` 上建源目录（9 个文件与一个 6 行文本），开工作树，在工作树里改这 9 个文件、新建目录与文件、对一个文件 `fsync`（分支日志），两边各改文本的不同行，合回源目录（按行合并一个文件），再从源目录合回工作树，去掉工作树、删掉分支；逐个强制落盘点重放、挂载，核对源目录 9 个文件全旧或全新，全新时新建的文件、目录与按行合并的结果都在，工作树里的文件只能是旧或新内容，并跑 `fsck.tlfs` | 无 |
 | `tlfs/002` | 在 `generic/455` 的基础上换成多个非零种子、更多步数：四个文件并发 fsx，每次 `fsync` 打标记，重放到每个标记核对内容 | `TLFS_FSX_SEEDS`（默认 `11 22 33 44`，四个）、`TLFS_FSX_OPS`（默认 600：有了文件版本后每次 `fsync` 多一个版本事务，1000 步会超过 10 分钟） |
 
 运行脚本把以 `TLFS_REPLAY_`、`TLFS_FSX_` 开头的环境变量带进测试机。

@@ -1,0 +1,87 @@
+#! /bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# FS QA Test 004
+. ./common/preamble
+_begin_fstest auto log replay thin
+_cleanup()
+{
+	_log_writes_cleanup &> /dev/null
+	_dmthin_cleanup
+	cd /
+	rm -f $tmp.*
+}
+. ./common/filter
+. ./common/dmthin
+. ./common/dmlogwrites
+_require_no_logdev
+_require_scratch_nocheck
+_require_log_writes
+_require_dm_target thin-pool
+files=9
+size=$(_small_fs_size_mb 200)
+devsize=$((1024*1024*size / 512))
+_test_unmount
+_dmthin_init $devsize $devsize $((1024*64 / 512)) $((1024*1024 / 512))
+_log_writes_init $DMTHIN_VOL_DEV
+_log_writes_mkfs >> $seqres.full 2>&1
+_log_writes_mark mkfs
+_log_writes_mount
+mkdir $SCRATCH_MNT/s
+for i in $(seq 1 $files); do
+	echo old > $SCRATCH_MNT/s/f$i
+done
+seq 1 6 > $SCRATCH_MNT/s/t
+sync
+sleep 1
+/sbin/tlfs worktree add -b w1 $SCRATCH_MNT/s $SCRATCH_MNT/wt >> $seqres.full 2>&1 || _fail "worktree add failed"
+for i in $(seq 1 $files); do
+	echo new > $SCRATCH_MNT/wt/f$i
+done
+mkdir $SCRATCH_MNT/wt/nd
+echo y > $SCRATCH_MNT/wt/nd/y
+echo added > $SCRATCH_MNT/wt/added
+$XFS_IO_PROG -c fsync $SCRATCH_MNT/wt/f1
+sed -i 's/^6$/six/' $SCRATCH_MNT/wt/t
+sed -i 's/^1$/one/' $SCRATCH_MNT/s/t
+sync
+sleep 2
+/sbin/tlfs worktree merge $SCRATCH_MNT/wt $SCRATCH_MNT/s > $tmp.out 2>&1 || _fail "merge failed: $(cat $tmp.out)"
+cat $tmp.out >> $seqres.full
+grep -q "merged 1 conflicts 0" $tmp.out || _fail "unexpected merge result: $(cat $tmp.out)"
+echo later > $SCRATCH_MNT/s/later
+sync
+/sbin/tlfs worktree merge $SCRATCH_MNT/s $SCRATCH_MNT/wt >> $seqres.full 2>&1 || _fail "merge back failed"
+/sbin/tlfs worktree remove $SCRATCH_MNT/wt >> $seqres.full 2>&1 || _fail "worktree remove failed"
+/sbin/tlfs branch delete w1 $SCRATCH_MNT >> $seqres.full 2>&1 || _fail "branch delete failed"
+_log_writes_unmount
+_log_writes_remove
+prev=$(_log_writes_mark_to_entry_number mkfs)
+cur=$(_log_writes_find_next_fua $prev)
+points=0
+while [ -n "$cur" ]; do
+	$here/src/log-writes/replay-log --log $LOGWRITES_DEV --replay $DMTHIN_VOL_DEV --limit $((cur + 1)) \
+		>/dev/null 2>&1 || _fail "replay to $cur failed"
+	_dmthin_mount
+	s=$SCRATCH_MNT/s
+	if [ -f $s/f$files ]; then
+		heads=$(cat $s/f* | sort -u | wc -l)
+		[ "$heads" = 1 ] || _fail "a merge was half applied at entry $cur: $(cat $s/f* | tr '\n' ' ')"
+		if [ "$(cat $s/f1)" = new ]; then
+			[ -f $s/added ] && [ "$(cat $s/nd/y 2>/dev/null)" = y ] ||
+				_fail "merged files missing at entry $cur"
+			[ "$(head -1 $s/t)$(tail -1 $s/t)" = onesix ] ||
+				_fail "line merge missing at entry $cur: $(tr '\n' ' ' < $s/t)"
+		fi
+	fi
+	if [ -d $SCRATCH_MNT/wt ] && [ -f $SCRATCH_MNT/wt/f1 ]; then
+		[ "$(cat $SCRATCH_MNT/wt/f1)" = new ] || [ "$(cat $SCRATCH_MNT/wt/f1)" = old ] ||
+			_fail "worktree content at entry $cur"
+	fi
+	_dmthin_check_fs
+	points=$((points + 1))
+	cur=$(_log_writes_find_next_fua $(($cur + 1)))
+done
+echo "checked $points flush points" >> $seqres.full
+echo "Silence is golden"
+status=0
+exit
