@@ -5,6 +5,8 @@
 #include <linux/uio.h>
 #include <linux/writeback.h>
 
+#include <linux/quotaops.h>
+
 #include "tlfs.h"
 
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
@@ -109,19 +111,31 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 		err = tlfs_put_extent(op, inode->i_ino, first, end - first, bytenr, flags);
 		if (err)
 			return err;
-		inode_add_bytes(inode, (end - first) << TLFS_BLOCK_SHIFT);
+		dquot_alloc_space_nofail(inode, (end - first) << TLFS_BLOCK_SHIFT);
 	}
-	inode_sub_bytes(inode, dropped << TLFS_BLOCK_SHIFT);
+	dquot_free_space_nodirty(inode, dropped << TLFS_BLOCK_SHIFT);
 	return 0;
 }
 
-static void pend(struct inode *inode, u64 first, u64 end)
+static int pend(struct inode *inode, u64 first, u64 end)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
 
-	for (; first < end; first++)
-		if (!xa_insert(&ti->pending, first, xa_mk_value(1), GFP_NOFS))
-			atomic_long_inc(&ti->npending);
+	for (; first < end; first++) {
+		int err;
+
+		if (xa_load(&ti->pending, first))
+			continue;
+		err = dquot_reserve_block(inode, 1);
+		if (err)
+			return err;
+		if (xa_insert(&ti->pending, first, xa_mk_value(1), GFP_NOFS)) {
+			dquot_release_reservation_block(inode, 1);
+			continue;
+		}
+		atomic_long_inc(&ti->npending);
+	}
+	return 0;
 }
 
 void tlfs_unpend(struct inode *inode, u64 first, u64 end)
@@ -133,8 +147,10 @@ void tlfs_unpend(struct inode *inode, u64 first, u64 end)
 	if (end <= first)
 		return;
 	xa_for_each_range(&ti->pending, index, entry, first, min_t(u64, end - 1, ULONG_MAX))
-		if (xa_erase(&ti->pending, index))
+		if (xa_erase(&ti->pending, index)) {
 			atomic_long_dec(&ti->npending);
+			dquot_release_reservation_block(inode, 1);
+		}
 }
 
 static void extend(struct tlfs_branch *br, u64 ino, struct tlfs_ext *x, u64 end)
@@ -181,8 +197,11 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			end = min(end, x.first);
 	}
 	map->length = (end - block) << TLFS_BLOCK_SHIFT;
-	if ((flags & IOMAP_WRITE) && map->type == IOMAP_HOLE)
-		pend(inode, block, end);
+	if ((flags & IOMAP_WRITE) && map->type == IOMAP_HOLE) {
+		err = pend(inode, block, end);
+		if (err)
+			return err;
+	}
 	if (write) {
 		*iomap = *srcmap;
 		iomap->type = IOMAP_DELALLOC;

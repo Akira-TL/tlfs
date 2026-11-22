@@ -234,6 +234,7 @@ static int write_super(struct tlfs_fs *fs)
 {
 	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_SB_FIRST + fs->generation % TLFS_SB_SLOTS);
 	struct tlfs_super *sb;
+	unsigned int i;
 	int err;
 
 	if (!bh)
@@ -253,6 +254,8 @@ static int write_super(struct tlfs_fs *fs)
 	sb->next_snapshot = cpu_to_le64(fs->next_snapshot);
 	sb->next_branch = cpu_to_le64(fs->next_branch);
 	sb->keep_versions = cpu_to_le64(fs->keep_versions);
+	for (i = 0; i < MAXQUOTAS; i++)
+		sb->quota_ino[i] = cpu_to_le64(fs->quota_ino[i]);
 	sb->next_seq = cpu_to_le64(fs->next_seq);
 	sb->free_blocks = cpu_to_le64(tlfs_space_disk_free(fs));
 	tlfs_block_seal(sb);

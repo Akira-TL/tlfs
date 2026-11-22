@@ -221,8 +221,9 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 	if (err) {
 		xa_erase(&fs->branches, br->id);
 		branch_free(br);
+		return err;
 	}
-	return err;
+	return tlfs_quota_branch(br, true);
 }
 
 static int delete(struct tlfs_fs *fs, struct tlfs_branch *br)
@@ -233,6 +234,9 @@ static int delete(struct tlfs_fs *fs, struct tlfs_branch *br)
 		return -EINVAL;
 	if (atomic_read(&br->inodes) || tlfs_worktree_uses(fs, br->id))
 		return -EBUSY;
+	err = tlfs_quota_branch(br, false);
+	if (err)
+		return err;
 	err = tlfs_tx_begin(fs);
 	if (err)
 		return err;

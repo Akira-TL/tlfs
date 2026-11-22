@@ -4,6 +4,8 @@
 #include <linux/slab.h>
 #include <linux/falloc.h>
 
+#include <linux/quotaops.h>
+
 #include "tlfs.h"
 
 #define SUPPORTED (FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE | \
@@ -43,7 +45,7 @@ static int fill_hole(struct tlfs_op *op, struct inode *inode, u64 first, u64 end
 		err = tlfs_put_extent(op, inode->i_ino, first, got, start, tlfs_stamp(inode, TLFS_EXTENT_UNWRITTEN));
 		if (err)
 			return err;
-		inode_add_bytes(inode, got << TLFS_BLOCK_SHIFT);
+		dquot_alloc_space_nofail(inode, got << TLFS_BLOCK_SHIFT);
 		first += got;
 	}
 	return 0;
@@ -60,6 +62,12 @@ static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 	if (err)
 		return err;
 	err = count_holes(&op, inode, first, end, &holes);
+	if (!err && holes && dquot_reserve_block(inode, holes)) {
+		tlfs_op_end(&op, 0);
+		return -EDQUOT;
+	}
+	if (!err && holes)
+		dquot_release_reservation_block(inode, holes);
 	if (!err && (s64)holes > tlfs_avail_blocks(fs)) {
 		tlfs_op_end(&op, 0);
 		if (retry && tlfs_avail_after_commit(fs, holes) >= (s64)holes)

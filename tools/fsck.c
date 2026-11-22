@@ -156,6 +156,7 @@ struct ns_inode {
 	u64 written_flags;
 	bool orphan;
 	bool retired;
+	bool system;
 	u64 versions;
 	u64 history;
 	u64 lineage;
@@ -285,6 +286,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->history = le64_to_cpu(it->history);
 	n->lineage = le64_to_cpu(it->lineage);
 	n->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
+	n->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
 	n->changes = le64_to_cpu(it->changes);
 }
 
@@ -809,7 +811,10 @@ static void check_inodes(struct ns *ns)
 				report_ino(ns->c, n->ino, "directory sequence number would reuse an index");
 			continue;
 		}
-		if (!n->refs) {
+		if (n->system) {
+			if (n->refs || n->nlink != 1 || (n->mode & S_IFMT) != S_IFREG)
+				report_ino(ns->c, n->ino, "system inode is linked or not a regular file");
+		} else if (!n->refs) {
 			report_ino(ns->c, n->ino, "isolated inode");
 		} else if (n->nlink != n->refs) {
 			snprintf(what, sizeof(what), "link count %u, referenced %u times", n->nlink, n->refs);

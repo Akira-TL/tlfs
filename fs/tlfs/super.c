@@ -9,18 +9,21 @@
 
 #include <tlfs/ioctl.h>
 
+#include <linux/quotaops.h>
+
 #include "tlfs.h"
 
 struct tlfs_mount_opts {
 	bool discard;
 	unsigned int commit_secs;
+	unsigned int quota;
 };
 
 static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 {
 	struct tlfs_super best;
 	bool found = false;
-	unsigned int slot;
+	unsigned int slot, i;
 
 	for (slot = 0; slot < TLFS_SB_SLOTS; slot++) {
 		struct buffer_head *bh = sb_bread(sb, TLFS_SB_FIRST + slot);
@@ -59,6 +62,8 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->next_snapshot = le64_to_cpu(best.next_snapshot) ?: 1;
 	fs->next_seq = le64_to_cpu(best.next_seq);
 	fs->keep_versions = le64_to_cpu(best.keep_versions);
+	for (i = 0; i < MAXQUOTAS; i++)
+		fs->quota_ino[i] = le64_to_cpu(best.quota_ino[i]);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
 	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
@@ -93,6 +98,8 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 
 static int tlfs_sync_fs(struct super_block *sb, int wait)
 {
+	if (sb_any_quota_loaded(sb))
+		dquot_writeback_dquots(sb, -1);
 	return tlfs_commit(TLFS_FS(sb));
 }
 
@@ -123,6 +130,7 @@ static void tlfs_put_super(struct super_block *sb)
 
 	cancel_work_sync(&fs->history_work);
 	cancel_work_sync(&fs->lines_work);
+	tlfs_quota_off(fs);
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
@@ -241,6 +249,9 @@ static const struct super_operations tlfs_super_ops = {
 	.drop_inode = tlfs_drop_inode,
 	.destroy_inode = tlfs_destroy_inode,
 	.free_inode = tlfs_free_inode,
+	.get_dquots = tlfs_get_dquots,
+	.quota_read = tlfs_quota_read,
+	.quota_write = tlfs_quota_write,
 	.evict_inode = tlfs_evict_inode,
 	.write_inode = tlfs_write_inode,
 	.statfs = tlfs_statfs,
@@ -352,6 +363,11 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 
 		xa_for_each(&fs->branches, id, br)
 			cleanup_orphans(br);
+		err = tlfs_quota_on_mount(fs, ((struct tlfs_mount_opts *)fc->fs_private)->quota);
+		if (err) {
+			tlfs_err(sb, "cannot turn quotas on (%d)", err);
+			return err;
+		}
 		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
 	return 0;
@@ -366,12 +382,16 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
-enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT };
+enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA };
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("discard", OPT_DISCARD),
 	fsparam_flag("nodiscard", OPT_NODISCARD),
 	fsparam_u32("commit", OPT_COMMIT),
+	fsparam_flag("usrquota", OPT_USRQUOTA),
+	fsparam_flag("quota", OPT_USRQUOTA),
+	fsparam_flag("grpquota", OPT_GRPQUOTA),
+	fsparam_flag("prjquota", OPT_PRJQUOTA),
 	{}
 };
 
@@ -385,6 +405,12 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		return opt;
 	if (opt == OPT_COMMIT)
 		opts->commit_secs = result.uint_32;
+	else if (opt == OPT_USRQUOTA)
+		opts->quota |= 1 << USRQUOTA;
+	else if (opt == OPT_GRPQUOTA)
+		opts->quota |= 1 << GRPQUOTA;
+	else if (opt == OPT_PRJQUOTA)
+		opts->quota |= 1 << PRJQUOTA;
 	else
 		opts->discard = opt == OPT_DISCARD;
 	return 0;

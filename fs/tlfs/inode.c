@@ -2,6 +2,8 @@
 #include <linux/random.h>
 #include <linux/slab.h>
 
+#include <linux/quotaops.h>
+
 #include "tlfs.h"
 #include <linux/fileattr.h>
 
@@ -24,6 +26,10 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->lineage = 0;
 	ti->retired = false;
 	ti->worktree = false;
+	ti->system = false;
+	ti->projid = 0;
+	memset(ti->i_dquot, 0, sizeof(ti->i_dquot));
+	ti->reserved_quota = 0;
 	ti->changes = 0;
 	return &ti->vfs;
 }
@@ -142,6 +148,8 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->lineage = le64_to_cpu(it->lineage);
 	ti->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 	ti->worktree = le64_to_cpu(it->state) & TLFS_INODE_WORKTREE;
+	ti->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
+	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
 
@@ -161,7 +169,9 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->versions = cpu_to_le64(ti->versions);
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);
-	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0));
+	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
+				   (ti->system ? TLFS_INODE_SYSTEM : 0));
+	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
@@ -377,6 +387,10 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	set_ops(inode);
+	if (TLFS_I(dir)->flags & FS_PROJINHERIT_FL) {
+		ti->projid = TLFS_I(dir)->projid;
+		ti->flags |= TLFS_I(dir)->flags & FS_PROJINHERIT_FL;
+	}
 	err = insert_inode_locked4(inode, inode_hash(ti->br, inode->i_ino), same_inode,
 				   &(struct inode_id){ ti->br, inode->i_ino });
 	if (err) {
@@ -384,6 +398,14 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 		make_bad_inode(inode);
 		iput(inode);
 		return ERR_PTR(-EUCLEAN);
+	}
+	err = dquot_initialize(inode);
+	if (!err)
+		err = dquot_alloc_inode(inode);
+	if (err) {
+		inode->i_flags |= S_NOQUOTA;
+		tlfs_discard_inode(inode);
+		return ERR_PTR(err);
 	}
 	return inode;
 }
@@ -462,11 +484,18 @@ void tlfs_evict_inode(struct inode *inode)
 	xa_destroy(&TLFS_I(inode)->pending);
 	if (!inode->i_nlink && !is_bad_inode(inode)) {
 		int err = TLFS_I(inode)->retired ? tlfs_retire(inode) : delete_items(inode);
+		qsize_t bytes = inode_get_bytes(inode);
+
+		dquot_initialize(inode);
+		dquot_free_inode(inode);
+		dquot_free_space_nodirty(inode, bytes);
+		inode_add_bytes(inode, bytes);
 
 		if (err && err != -EROFS)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);
 	}
 	clear_inode(inode);
+	dquot_drop(inode);
 }
 
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
@@ -482,6 +511,16 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		filemap_invalidate_lock(inode->i_mapping);
 		err = tlfs_truncate(inode, attr->ia_size);
 		filemap_invalidate_unlock(inode->i_mapping);
+		if (err)
+			return err;
+	}
+	if (is_quota_modification(idmap, inode, attr)) {
+		err = dquot_initialize(inode);
+		if (err)
+			return err;
+	}
+	if (i_uid_needs_update(idmap, attr, inode) || i_gid_needs_update(idmap, attr, inode)) {
+		err = dquot_transfer(idmap, inode, attr);
 		if (err)
 			return err;
 	}
@@ -544,7 +583,23 @@ static void apply_flags(struct inode *inode)
 int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 {
 	fileattr_fill_flags(fa, TLFS_I(d_inode(dentry))->flags);
+	fa->fsx_projid = TLFS_I(d_inode(dentry))->projid;
 	return 0;
+}
+
+static int set_projid(struct inode *inode, u32 projid)
+{
+	struct dquot *to[MAXQUOTAS] = {};
+	int err = dquot_initialize(inode);
+
+	if (err || projid == TLFS_I(inode)->projid)
+		return err;
+	to[PRJQUOTA] = dqget(inode->i_sb, make_kqid_projid(make_kprojid(&init_user_ns, projid)));
+	if (IS_ERR(to[PRJQUOTA]))
+		return PTR_ERR(to[PRJQUOTA]) == -ESRCH ? 0 : PTR_ERR(to[PRJQUOTA]);
+	err = __dquot_transfer(inode, to);
+	dqput(to[PRJQUOTA]);
+	return err;
 }
 
 int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct file_kattr *fa)
@@ -553,12 +608,19 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 	struct tlfs_op op;
 	int err;
 
-	if (fileattr_has_fsx(fa) || (fa->flags & ~TLFS_FL_MASK) ||
-	    (!S_ISDIR(inode->i_mode) && (fa->flags & FS_DIRSYNC_FL)))
+	if ((fa->fsx_valid && ((fa->fsx_xflags & ~FS_XFLAG_COMMON) || fa->fsx_extsize || fa->fsx_cowextsize)) ||
+	    (fa->flags & ~TLFS_FL_MASK) || (!S_ISDIR(inode->i_mode) && (fa->flags & FS_DIRSYNC_FL)))
 		return -EOPNOTSUPP;
+	if (fa->fsx_valid) {
+		err = set_projid(inode, fa->fsx_projid);
+		if (err)
+			return err;
+	}
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
+	if (fa->fsx_valid)
+		TLFS_I(inode)->projid = fa->fsx_projid;
 	TLFS_I(inode)->flags = fa->flags;
 	apply_flags(inode);
 	inode_set_ctime_current(inode);

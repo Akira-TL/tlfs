@@ -4,6 +4,7 @@
 
 #include <linux/buffer_head.h>
 #include <linux/fs.h>
+#include <linux/quota.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
 #include <linux/workqueue.h>
@@ -21,7 +22,8 @@ struct file_kattr;
 #define TLFS_SAVE_WINDOW (10 * HZ)
 #define TLFS_MOVED_MAX 64
 #define TLFS_FL_MASK \
-	(FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL | FS_NOCOW_FL)
+	(FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL | FS_NOCOW_FL | \
+	 FS_PROJINHERIT_FL)
 
 enum { BH_TlfsChecked = BH_PrivateStart };
 BUFFER_FNS(TlfsChecked, tlfs_checked)
@@ -100,6 +102,7 @@ struct tlfs_fs {
 	u64 next_seq;
 	u64 history_limit;
 	u64 keep_versions;
+	u64 quota_ino[MAXQUOTAS];
 	struct work_struct history_work;
 	u64 reserve_blocks;
 	u64 alloc_hint;
@@ -144,7 +147,11 @@ struct tlfs_inode {
 	u64 lineage;
 	bool retired;
 	bool worktree;
+	bool system;
+	u32 projid;
 	u64 changes;
+	struct dquot __rcu *i_dquot[MAXQUOTAS];
+	qsize_t reserved_quota;
 };
 
 struct tlfs_heir {
@@ -290,6 +297,12 @@ struct xattr_handler;
 extern const struct xattr_handler * const tlfs_xattr_handlers[];
 int tlfs_op_replace_xattrs(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len);
 ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size);
+struct dquot __rcu **tlfs_get_dquots(struct inode *inode);
+ssize_t tlfs_quota_read(struct super_block *sb, int type, char *data, size_t len, loff_t off);
+ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, size_t len, loff_t off);
+int tlfs_quota_on_mount(struct tlfs_fs *fs, unsigned int types);
+void tlfs_quota_off(struct tlfs_fs *fs);
+int tlfs_quota_branch(struct tlfs_branch *br, bool add);
 long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg);
 long tlfs_worktree_ioctl(struct file *file, struct tlfs_worktree_arg __user *uarg);
 struct inode *tlfs_worktree_enter(struct inode *link);

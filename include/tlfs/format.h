@@ -99,7 +99,8 @@ struct tlfs_super {
 	__le64 next_conflict;
 	__le64 next_snapshot;
 	__le64 keep_versions;
-	__le64 reserved[23];
+	__le64 quota_ino[3];
+	__le64 reserved[20];
 };
 
 struct tlfs_rc_page {
@@ -205,7 +206,7 @@ struct tlfs_inode_item {
 	__le32 gid;
 	__le32 nlink;
 	__le32 rdev;
-	__le32 reserved0;
+	__le32 projid;
 	struct tlfs_timespec atime;
 	struct tlfs_timespec mtime;
 	struct tlfs_timespec ctime;
@@ -260,6 +261,7 @@ struct tlfs_history_item {
 
 #define TLFS_INODE_RETIRED	1
 #define TLFS_INODE_WORKTREE	2
+#define TLFS_INODE_SYSTEM	4
 
 struct tlfs_lineage_item {
 	__le64 owner;
