@@ -321,6 +321,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_magic = TLFS_SUPER_MAGIC;
 	sb->s_op = &tlfs_super_ops;
 	sb->s_export_op = &tlfs_export_ops;
+	sb->s_xattr = tlfs_xattr_handlers;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
 	err = read_super(sb, fs);

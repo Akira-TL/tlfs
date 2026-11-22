@@ -78,7 +78,7 @@ static void make_base(void)
 		die("open base image");
 	memset(data, 0x5a, sizeof(data));
 	for (u64 i = 0; i < 400; i++) {
-		struct tlfs_key key = { TLFS_ROOT_INO, TLFS_XATTR_KEY, i };
+		struct tlfs_key key = { TLFS_ROOT_INO, TLFS_XATTR_KEY, (i << 8) | 1 };
 
 		if (tlfs_tree_put(&image_tx_ops, &img, img.generation, &img.main, &key, data, sizeof(data), false))
 			die("fill main tree");

@@ -4,6 +4,7 @@
 #include <linux/slab.h>
 #include <linux/sort.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 
 #include <tlfs/ioctl.h>
 
@@ -423,6 +424,8 @@ static int plan_merge(struct plan *p)
 
 struct source {
 	struct tlfs_inode_item item;
+	u8 *xattrs;
+	u32 xlen;
 	struct tlfs_runs runs;
 	struct tlfs_runs base;
 	char *link;
@@ -492,6 +495,40 @@ static int read_link(const struct view *v, u64 ino, u64 len, char **out)
 	return 0;
 }
 
+static int read_xattrs(const struct view *v, u64 ino, struct source *s)
+{
+	struct tlfs_key after = { ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
+	u8 buf[TLFS_XATTR_PART];
+	u32 cap = 0;
+	u16 size;
+	int err;
+
+	for (;;) {
+		err = view_next(v, &after, &key, buf, sizeof(buf), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != ino || key.type != TLFS_XATTR_KEY)))
+			return 0;
+		if (err)
+			return err;
+		after = key;
+		if (s->xlen + 10 + size > cap) {
+			u8 *more = kvmalloc(cap ? cap * 2 : 4096, GFP_KERNEL);
+
+			if (!more)
+				return -ENOMEM;
+			if (s->xlen)
+				memcpy(more, s->xattrs, s->xlen);
+			kvfree(s->xattrs);
+			s->xattrs = more;
+			cap = cap ? cap * 2 : 4096;
+		}
+		put_unaligned_le64(key.offset, s->xattrs + s->xlen);
+		put_unaligned_le16(size, s->xattrs + s->xlen + 8);
+		memcpy(s->xattrs + s->xlen + 10, buf, size);
+		s->xlen += 10 + size;
+	}
+}
+
 static int load_source(struct plan *p, struct source *src)
 {
 	struct tlfs_branch *br = p->src.live;
@@ -510,6 +547,8 @@ static int load_source(struct plan *p, struct source *src)
 		if (a->kind != ACT_CREATE && a->kind != ACT_TAKE && a->kind != ACT_TEXT)
 			continue;
 		err = view_inode(&raw, a->from, &s->item);
+		if (!err && a->kind != ACT_TEXT)
+			err = read_xattrs(&raw, a->from, s);
 		mode = le32_to_cpu(s->item.mode);
 		if (!err && S_ISREG(mode))
 			err = read_runs(&raw, a->from, le64_to_cpu(s->item.size), &s->runs);
@@ -590,12 +629,16 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		}
 		if (!err && S_ISREG(inode->i_mode))
 			err = tlfs_op_apply_runs(op, inode, &s->runs);
+		if (!err)
+			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
 		return err ? err : keep_mtime(op, inode, &s->item);
 	case ACT_ADD:
 		return tlfs_op_merge_add(op, dir, &q, inode, buf, created(p, a->ino) != NULL);
 	case ACT_TAKE:
 		take_attrs(inode, &s->item);
 		err = tlfs_op_apply_runs(op, inode, &s->runs);
+		if (!err)
+			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
 		return err ? err : keep_mtime(op, inode, &s->item);
 	default:
 		return a->gone ? tlfs_op_drop_name(op, dir, &q, inode, buf) :
@@ -850,6 +893,7 @@ out:
 	for (i = 0; src && i < p->nacts; i++) {
 		tlfs_free_runs(&src[i].runs);
 		tlfs_free_runs(&src[i].base);
+		kvfree(src[i].xattrs);
 		kfree(src[i].link);
 	}
 	kvfree(h.v);

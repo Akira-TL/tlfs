@@ -673,6 +673,7 @@ const struct inode_operations tlfs_dir_inode_operations = {
 	.tmpfile = tlfs_tmpfile,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.listxattr = tlfs_listxattr,
 	.fileattr_get = tlfs_fileattr_get,
 	.fileattr_set = tlfs_fileattr_set,
 };

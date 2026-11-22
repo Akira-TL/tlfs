@@ -495,6 +495,17 @@ static void add_line_item(struct ns *ns, const struct tlfs_key *key, const u8 *d
 		report_ino(ns->c, key->objectid, "line record item is malformed");
 }
 
+static void check_xattr(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_xattr *x = (const struct tlfs_xattr *)data;
+	bool ok = (key->offset & 0xff) ? size && size <= TLFS_XATTR_PART :
+		  size >= sizeof(*x) && size == sizeof(*x) + x->name_len && x->name_len && x->index &&
+			  x->index <= TLFS_XATTR_SECURITY && le32_to_cpu(x->value_len) <= 65536;
+
+	if (!ok)
+		report_ino(ns->c, key->objectid, "extended attribute item is malformed");
+}
+
 static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_grave *g = (const struct tlfs_grave *)data;
@@ -657,6 +668,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_index_item(ns, &key, data, size);
 		else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			add_extent(ns, &key, data, size);
+		else if (key.type == TLFS_XATTR_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			check_xattr(ns, &key, data, size);
 		else if (key.type == TLFS_GRAVE_KEY)
 			add_grave(ns, &key, data, size);
 		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)

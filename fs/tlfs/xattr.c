@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/capability.h>
+#include <linux/slab.h>
+#include <linux/xattr.h>
+#include <linux/unaligned.h>
+
+#include "tlfs.h"
+
+#define HEAD_ROOM (sizeof(struct tlfs_xattr) + XATTR_NAME_MAX)
+
+static u64 xattr_hash(u8 index, const char *name, u8 len)
+{
+	char buf[XATTR_NAME_MAX + 1];
+
+	buf[0] = index;
+	memcpy(buf + 1, name, len);
+	return tlfs_name_hash(buf, len + 1) & ~0xffULL;
+}
+
+static struct tlfs_key part_key(u64 ino, u64 hash, u32 part)
+{
+	return (struct tlfs_key){ ino, TLFS_XATTR_KEY, hash | part };
+}
+
+static bool same_name(const u8 *head, u16 size, u8 index, const char *name, u8 len)
+{
+	const struct tlfs_xattr *x = (const struct tlfs_xattr *)head;
+
+	return size == sizeof(*x) + x->name_len && x->index == index && x->name_len == len &&
+	       !memcmp(x + 1, name, len);
+}
+
+static int xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode,
+		     const char *name, void *buffer, size_t size)
+{
+	struct tlfs_branch *br = TLFS_BR(inode);
+	u8 index = handler->flags, len = strlen(name);
+	u64 hash = xattr_hash(index, name, len);
+	struct tlfs_key key = part_key(inode->i_ino, hash, 0);
+	u8 head[HEAD_ROOM];
+	u32 value_len, done = 0, part;
+	u16 got;
+	int err = tlfs_br_lookup(br, &key, head, sizeof(head), &got);
+
+	if (err == -ENOENT || (!err && !same_name(head, got, index, name, len)))
+		return -ENODATA;
+	if (err)
+		return err;
+	value_len = le32_to_cpu(((struct tlfs_xattr *)head)->value_len);
+	if (!size)
+		return value_len;
+	if (size < value_len)
+		return -ERANGE;
+	for (part = 1; done < value_len; part++) {
+		key = part_key(inode->i_ino, hash, part);
+		err = tlfs_br_lookup(br, &key, buffer + done, min_t(u32, value_len - done, TLFS_XATTR_PART), &got);
+		if (err)
+			return err == -ENOENT ? -EUCLEAN : err;
+		done += got;
+	}
+	return value_len;
+}
+
+static int drop_parts(struct tlfs_op *op, u64 ino, u64 hash, u32 value_len)
+{
+	u32 part, parts = DIV_ROUND_UP(value_len, TLFS_XATTR_PART);
+	int err = 0;
+
+	for (part = 0; !err && part <= parts; part++) {
+		struct tlfs_key key = part_key(ino, hash, part);
+
+		err = tlfs_op_delete(op, &key);
+		if (err == -ENOENT)
+			err = 0;
+	}
+	return err;
+}
+
+static int put_parts(struct tlfs_op *op, u64 ino, u64 hash, u8 index, const char *name, u8 len, const void *value,
+		     u32 value_len)
+{
+	u8 head[HEAD_ROOM];
+	struct tlfs_xattr *x = (struct tlfs_xattr *)head;
+	struct tlfs_key key = part_key(ino, hash, 0);
+	u32 done, part;
+	int err;
+
+	*x = (struct tlfs_xattr){ .index = index, .name_len = len, .value_len = cpu_to_le32(value_len) };
+	memcpy(x + 1, name, len);
+	err = tlfs_op_put(op, &key, head, sizeof(*x) + len, false);
+	for (done = 0, part = 1; !err && done < value_len; part++) {
+		u32 n = min_t(u32, value_len - done, TLFS_XATTR_PART);
+
+		key = part_key(ino, hash, part);
+		err = tlfs_op_put(op, &key, value + done, n, false);
+		done += n;
+	}
+	return err;
+}
+
+static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idmap, struct dentry *dentry,
+		     struct inode *inode, const char *name, const void *value, size_t size, int flags)
+{
+	u8 index = handler->flags, len = strlen(name);
+	u64 hash = xattr_hash(index, name, len);
+	struct tlfs_key key = part_key(inode->i_ino, hash, 0);
+	u8 head[HEAD_ROOM];
+	struct tlfs_op op;
+	bool exists;
+	u16 got;
+	int err;
+
+	if (len == 0 || size > XATTR_SIZE_MAX)
+		return len ? -E2BIG : -EINVAL;
+	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	if (err)
+		return err;
+	err = tlfs_op_lookup(&op, &key, head, sizeof(head), &got);
+	exists = !err;
+	if (err == -ENOENT)
+		err = 0;
+	if (!err && exists && !same_name(head, got, index, name, len))
+		err = -ENOSPC;
+	else if (!err && exists && (flags & XATTR_CREATE))
+		err = -EEXIST;
+	else if (!err && !exists && ((flags & XATTR_REPLACE) || !value))
+		err = -ENODATA;
+	if (!err && exists)
+		err = drop_parts(&op, inode->i_ino, hash, le32_to_cpu(((struct tlfs_xattr *)head)->value_len));
+	if (!err && value)
+		err = put_parts(&op, inode->i_ino, hash, index, name, len, value, size);
+	if (!err) {
+		if (xa_is_err(xa_store(&op.br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+			op.fs->names_lost = true;
+		inode_set_ctime_current(inode);
+		err = tlfs_op_write_inode(&op, inode, false);
+	}
+	return tlfs_op_end(&op, err);
+}
+
+static const char *const prefixes[] = { NULL, XATTR_USER_PREFIX, XATTR_TRUSTED_PREFIX, XATTR_SECURITY_PREFIX };
+
+ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
+{
+	struct inode *inode = d_inode(dentry);
+	struct tlfs_key after = { inode->i_ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
+	u8 head[HEAD_ROOM];
+	size_t total = 0;
+	u16 got;
+	int err;
+
+	for (;;) {
+		const struct tlfs_xattr *x = (const struct tlfs_xattr *)head;
+		size_t plen, need;
+
+		err = tlfs_br_next(TLFS_BR(inode), &after, &key, head, sizeof(head), &got);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != inode->i_ino || key.type != TLFS_XATTR_KEY)))
+			break;
+		after = key;
+		if ((key.offset & 0xff) || err == -EOVERFLOW)
+			continue;
+		if (err)
+			return err;
+		if (got < sizeof(*x) || got != sizeof(*x) + x->name_len || !x->index || x->index > 3)
+			return -EUCLEAN;
+		if (x->index == TLFS_XATTR_TRUSTED && !capable(CAP_SYS_ADMIN))
+			continue;
+		plen = strlen(prefixes[x->index]);
+		need = plen + x->name_len + 1;
+		if (buffer) {
+			if (total + need > size)
+				return -ERANGE;
+			memcpy(buffer + total, prefixes[x->index], plen);
+			memcpy(buffer + total + plen, x + 1, x->name_len);
+			buffer[total + plen + x->name_len] = 0;
+		}
+		total += need;
+	}
+	return total;
+}
+
+static bool trusted_list(struct dentry *dentry)
+{
+	return capable(CAP_SYS_ADMIN);
+}
+
+static const struct xattr_handler user_handler = {
+	.prefix = XATTR_USER_PREFIX, .flags = TLFS_XATTR_USER, .get = xattr_get, .set = xattr_set,
+};
+
+static const struct xattr_handler trusted_handler = {
+	.prefix = XATTR_TRUSTED_PREFIX, .flags = TLFS_XATTR_TRUSTED, .list = trusted_list,
+	.get = xattr_get, .set = xattr_set,
+};
+
+static const struct xattr_handler security_handler = {
+	.prefix = XATTR_SECURITY_PREFIX, .flags = TLFS_XATTR_SECURITY, .get = xattr_get, .set = xattr_set,
+};
+
+const struct xattr_handler * const tlfs_xattr_handlers[] = {
+	&user_handler, &trusted_handler, &security_handler, NULL,
+};
+
+int tlfs_op_replace_xattrs(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len)
+{
+	struct tlfs_key after = { ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
+	u8 head[HEAD_ROOM];
+	u32 pos = 0;
+	u16 got;
+	int err;
+
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, head, sizeof(head), &got);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != ino || key.type != TLFS_XATTR_KEY))) {
+			err = 0;
+			break;
+		}
+		if (err && err != -EOVERFLOW)
+			return err;
+		err = tlfs_op_delete(op, &key);
+		if (err)
+			return err;
+	}
+	while (!err && pos + 10 <= len) {
+		u64 offset = get_unaligned_le64(packed + pos);
+		u16 size = get_unaligned_le16(packed + pos + 8);
+
+		key = (struct tlfs_key){ ino, TLFS_XATTR_KEY, offset };
+		err = pos + 10 + size > len ? -EUCLEAN : tlfs_op_put(op, &key, packed + pos + 10, size, false);
+		pos += 10 + size;
+	}
+	return err;
+}

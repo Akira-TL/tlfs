@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -805,8 +806,48 @@ static int fs_control(int argc, char **argv)
 	return 0;
 }
 
+static int cmd_xattr(int argc, char **argv)
+{
+	static char buf[65536];
+	ssize_t n;
+
+	if (!strcmp(argv[1], "setxattr") && argc == 5) {
+		size_t len = strlen(argv[4]);
+
+		if (!strncmp(argv[4], "size=", 5)) {
+			len = strtoul(argv[4] + 5, NULL, 0);
+			if (len > sizeof(buf))
+				len = sizeof(buf);
+			for (size_t i = 0; i < len; i++)
+				buf[i] = (char)('a' + i % 26);
+		} else {
+			memcpy(buf, argv[4], len);
+		}
+		n = lsetxattr(argv[2], argv[3], buf, len, 0);
+	} else if (!strcmp(argv[1], "getxattr") && argc == 4) {
+		n = lgetxattr(argv[2], argv[3], buf, sizeof(buf));
+		if (n >= 0)
+			fwrite(buf, 1, (size_t)n, stdout);
+	} else if (!strcmp(argv[1], "listxattr") && argc == 3) {
+		n = llistxattr(argv[2], buf, sizeof(buf));
+		for (ssize_t i = 0; n > 0 && i < n; i += (ssize_t)strlen(buf + i) + 1)
+			printf("%s\n", buf + i);
+	} else if (!strcmp(argv[1], "rmxattr") && argc == 4) {
+		n = lremovexattr(argv[2], argv[3]);
+	} else {
+		return 2;
+	}
+	if (n < 0) {
+		perror(argv[1]);
+		return 1;
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && strstr(argv[1], "xattr"))
+		return cmd_xattr(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "as"))
 		return run_as(argv);
 	if (argc >= 3 && !strcmp(argv[1], "where"))

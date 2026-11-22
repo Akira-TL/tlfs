@@ -381,6 +381,18 @@ struct tlfs_conflict {
 	__le32 theirs_len;
 };
 
+#define TLFS_XATTR_USER		1
+#define TLFS_XATTR_TRUSTED	2
+#define TLFS_XATTR_SECURITY	3
+#define TLFS_XATTR_PART		768
+
+struct tlfs_xattr {
+	__u8 index;
+	__u8 name_len;
+	__le16 reserved;
+	__le32 value_len;
+};
+
 #define TLFS_WORKTREE_PATH	512
 
 struct tlfs_worktree {

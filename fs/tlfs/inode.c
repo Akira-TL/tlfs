@@ -64,6 +64,7 @@ void tlfs_inode_cache_exit(void)
 static const struct inode_operations tlfs_file_inode_operations = {
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.listxattr = tlfs_listxattr,
 	.fiemap = tlfs_fiemap,
 	.fileattr_get = tlfs_fileattr_get,
 	.fileattr_set = tlfs_fileattr_set,
@@ -73,11 +74,13 @@ static const struct inode_operations tlfs_symlink_inode_operations = {
 	.get_link = simple_get_link,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.listxattr = tlfs_listxattr,
 };
 
 static const struct inode_operations tlfs_special_inode_operations = {
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
+	.listxattr = tlfs_listxattr,
 };
 
 static void set_ops(struct inode *inode)
