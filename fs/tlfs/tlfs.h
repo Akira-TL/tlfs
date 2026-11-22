@@ -301,6 +301,7 @@ ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size);
 struct dquot __rcu **tlfs_get_dquots(struct inode *inode);
 ssize_t tlfs_quota_read(struct super_block *sb, int type, char *data, size_t len, loff_t off);
 ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, size_t len, loff_t off);
+void tlfs_quota_setup(struct super_block *sb);
 int tlfs_quota_on_mount(struct tlfs_fs *fs, unsigned int types);
 void tlfs_quota_off(struct tlfs_fs *fs);
 int tlfs_quota_branch(struct tlfs_branch *br, bool add);

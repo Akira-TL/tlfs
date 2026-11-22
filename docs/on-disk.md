@@ -137,7 +137,7 @@
 
 ## 配额
 
-- 开启：挂载选项 `usrquota`（或 `quota`）、`grpquota`、`prjquota`。配额文件是隐藏的系统 inode（状态带 `TLFS_INODE_SYSTEM`，关闭版本、不可变、不挂在任何目录下），编号记在超级块 `quota_ino`，第一次开启时建出；用内核的 `dquot_quotactl_sysfile_ops` 与 `dquot_load_quota_inode`（格式 `QFMT_VFS_V1`），配额工具照常使用。配额文件的读写直接读写该 inode 的块；写入按写时复制（新块写好再换上），与其他改动在同一次提交里落盘。
+- 开启：挂载选项 `usrquota`（或 `quota`）、`grpquota`、`prjquota`。配额文件是隐藏的系统 inode（状态带 `TLFS_INODE_SYSTEM`，关闭版本、不可变、不挂在任何目录下），编号记在超级块 `quota_ino`，第一次开启时建出；用内核的 `dquot_quotactl_sysfile_ops` 与 `dquot_load_quota_inode`（格式 `QFMT_VFS_V1`），配额工具照常使用。配额操作表在每次挂载时都装上（不开配额也装，内核在配额未开时仍经它取预留量）。配额文件的读写直接读写该 inode 的块；写入按写时复制（新块写好再换上），与其他改动在同一次提交里落盘。
 - 计量（用户 2026-11-22 定：只计各文件当前内容，历史不计，每个分支各算一份）：
   - 用量的来源：挂载时遍历各分支的 inode 条目，按属主、属组、项目号把 inode 数与块数直接加到用量上（不经限额检查）；配额文件只保存限额与宽限期，崩溃前没写进去的用量不影响下次挂载。
   - 写数据弄脏空洞页时每块预留一块（超额报 `EDQUOT`），写回完成撤销“待写回”时释放预留；挂区段时记入、换下旧区段（进历史或释放）时扣除；预分配先按洞的块数检查再分配；新建 inode 计入（超额则新建失败）；删除时扣除 inode 与块数（保留为历史的文件块数也扣掉，inode 自己记录的块数不变）；改属主、属组用 `dquot_transfer`，改项目号（`FS_IOC_FSSETXATTR` 的 `fsx_projid`）转移项目配额。

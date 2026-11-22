@@ -236,6 +236,13 @@ static int count_usage(struct tlfs_fs *fs)
 	return err;
 }
 
+void tlfs_quota_setup(struct super_block *sb)
+{
+	sb->dq_op = &tlfs_dquot_ops;
+	sb->s_qcop = &dquot_quotactl_sysfile_ops;
+	sb->s_quota_types = QTYPE_MASK_USR | QTYPE_MASK_GRP | QTYPE_MASK_PRJ;
+}
+
 int tlfs_quota_branch(struct tlfs_branch *br, bool add)
 {
 	return sb_any_quota_loaded(br->fs->sb) ? charge_branch(br, add ? 1 : -1) : 0;
@@ -248,9 +255,6 @@ int tlfs_quota_on_mount(struct tlfs_fs *fs, unsigned int types)
 
 	if (!types)
 		return 0;
-	sb->dq_op = &tlfs_dquot_ops;
-	sb->s_qcop = &dquot_quotactl_sysfile_ops;
-	sb->s_quota_types = QTYPE_MASK_USR | QTYPE_MASK_GRP | QTYPE_MASK_PRJ;
 	for (type = 0; !err && type < MAXQUOTAS; type++) {
 		struct inode *inode;
 
