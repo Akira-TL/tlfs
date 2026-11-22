@@ -265,7 +265,7 @@ int tlfs_log_inode(struct inode *inode)
 	u64 head;
 	int err;
 
-	if (w.br != &fs->main)
+	if (w.br->fresh)
 		return tlfs_commit(fs);
 	tlfs_wait_merge(fs);
 	err = tlfs_tx_begin(fs);
@@ -517,8 +517,6 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 	u16 size;
 
 	(*records)++;
-	if (le32_to_cpu(rec->branch) && le32_to_cpu(rec->branch) != op->br->id)
-		return -EUCLEAN;
 	switch (le16_to_cpu(rec->type)) {
 	case TLFS_LOG_INODE:
 		if (len != sizeof(struct tlfs_inode_item))
@@ -539,6 +537,21 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 	}
 }
 
+static int switch_branch(struct tlfs_op *op, u64 id)
+{
+	struct tlfs_branch *br;
+
+	if (op->br->id == id)
+		return 0;
+	br = xa_load(&op->fs->branches, id);
+	if (!br)
+		return -EUCLEAN;
+	tlfs_op_leave(op, 0);
+	tlfs_op_enter(br, op);
+	op->changed = true;
+	return 0;
+}
+
 static int apply_block(struct tlfs_op *op, const u8 *block, unsigned int *records)
 {
 	u32 used = le32_to_cpu(((const struct tlfs_log_block *)block)->used);
@@ -550,7 +563,9 @@ static int apply_block(struct tlfs_op *op, const u8 *block, unsigned int *record
 
 		if (used - pos < sizeof(*rec) || used - pos - sizeof(*rec) < le16_to_cpu(rec->len))
 			return -EUCLEAN;
-		err = apply_record(op, rec, records);
+		err = switch_branch(op, le32_to_cpu(rec->branch) ?: TLFS_MAIN_BRANCH);
+		if (!err)
+			err = apply_record(op, rec, records);
 		pos += sizeof(*rec) + le16_to_cpu(rec->len);
 	}
 	return err;
