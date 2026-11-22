@@ -13,6 +13,7 @@ for v in 1 2 3; do echo "$M content $v" >secret/${M}name.txt; done
 mkdir secret/sub && echo b >secret/sub/b && ln -s ${M}name.txt secret/link || fail "filling it failed"
 echo "PLAIN content" >plain/p
 expect_eq "$(cat secret/${M}name.txt)" "$M content 3" "content with the key"
+expect_eq "$(ls secret | tr '\n' ' ')" "${M}name.txt link sub " "listing with the key"
 expect_eq "$(readlink secret/link)" "${M}name.txt" "symbolic link with the key"
 expect_eq "$(tlfs cat -v 1 secret/${M}name.txt)" "$M content 1" "old version with the key"
 tlfs blame secret/${M}name.txt >/dev/null 2>&1 && fail "an encrypted file has line records"

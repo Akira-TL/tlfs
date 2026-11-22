@@ -134,6 +134,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 	struct inode *dir = file_inode(file);
 	u64 last = *(u64 *)file->private_data;
 	struct fscrypt_str shown = FSTR_INIT(NULL, 0);
+	u32 room = 0;
 	struct tlfs_key key;
 	u8 *buf;
 	u16 size;
@@ -147,6 +148,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		err = fscrypt_fname_alloc_buffer(TLFS_NAME_LEN, &shown);
 		if (err)
 			return err;
+		room = shown.len;
 	}
 	buf = kmalloc(tlfs_dirent_size(TLFS_NAME_LEN), GFP_KERNEL);
 	if (!buf) {
@@ -167,6 +169,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		}
 		if (!err && tlfs_dirent_next(buf, size, &pos, &de, &name) != 1)
 			err = -EUCLEAN;
+		shown.len = room;
 		if (!err && shown.name)
 			err = tlfs_fname_show(dir, name, le16_to_cpu(de->name_len), &shown);
 		if (err)
