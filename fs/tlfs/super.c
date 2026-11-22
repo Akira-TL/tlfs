@@ -214,6 +214,10 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case FS_IOC_GET_ENCRYPTION_KEY_STATUS:
 	case FS_IOC_GET_ENCRYPTION_NONCE:
 		return tlfs_crypt_ioctl(file, cmd, arg);
+	case FS_IOC_ENABLE_VERITY:
+	case FS_IOC_MEASURE_VERITY:
+	case FS_IOC_READ_VERITY_METADATA:
+		return tlfs_verity_ioctl(file, cmd, arg);
 	default:
 		if (S_ISDIR(file_inode(file)->i_mode))
 			return tlfs_dir_ioctl(file, cmd, arg);
@@ -346,6 +350,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_xattr = tlfs_xattr_handlers;
 	tlfs_quota_setup(sb);
 	tlfs_crypt_setup(sb);
+	tlfs_verity_setup(sb);
 	generic_set_sb_d_ops(sb);
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
@@ -490,10 +495,16 @@ static int __init tlfs_init(void)
 
 	if (err)
 		return err;
+	err = tlfs_read_init();
+	if (err) {
+		tlfs_inode_cache_exit();
+		return err;
+	}
 	tlfs_perm_init();
 	err = register_filesystem(&tlfs_fs_type);
 	if (err) {
 		tlfs_perm_exit();
+		tlfs_read_exit();
 		tlfs_inode_cache_exit();
 	}
 	return err;
@@ -503,6 +514,7 @@ static void __exit tlfs_exit(void)
 {
 	unregister_filesystem(&tlfs_fs_type);
 	tlfs_perm_exit();
+	tlfs_read_exit();
 	tlfs_inode_cache_exit();
 }
 

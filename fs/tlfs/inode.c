@@ -34,6 +34,8 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
 	ti->encrypted = false;
+	ti->verity = false;
+	ti->verity_building = false;
 	return &ti->vfs;
 }
 
@@ -158,6 +160,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->worktree = le64_to_cpu(it->state) & TLFS_INODE_WORKTREE;
 	ti->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
 	ti->encrypted = le64_to_cpu(it->state) & TLFS_INODE_ENCRYPTED;
+	ti->verity = le64_to_cpu(it->state) & TLFS_INODE_VERITY;
 	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
@@ -179,7 +182,8 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);
 	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
-				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0));
+				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0) |
+				   (ti->verity ? TLFS_INODE_VERITY : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
@@ -542,6 +546,8 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 
 	if (!err)
 		err = fscrypt_prepare_setattr(dentry, attr);
+	if (!err && IS_VERITY(inode) && (attr->ia_valid & ATTR_SIZE))
+		err = -EPERM;
 	if (err)
 		return err;
 	if (tlfs_acl_system(inode))
@@ -602,7 +608,10 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 		stat->attributes |= STATX_ATTR_NODUMP;
 	if (IS_ENCRYPTED(inode))
 		stat->attributes |= STATX_ATTR_ENCRYPTED;
-	stat->attributes_mask |= STATX_ATTR_APPEND | STATX_ATTR_IMMUTABLE | STATX_ATTR_NODUMP | STATX_ATTR_ENCRYPTED;
+	if (IS_VERITY(inode))
+		stat->attributes |= STATX_ATTR_VERITY;
+	stat->attributes_mask |= STATX_ATTR_APPEND | STATX_ATTR_IMMUTABLE | STATX_ATTR_NODUMP | STATX_ATTR_ENCRYPTED |
+				 STATX_ATTR_VERITY;
 	stat->result_mask |= STATX_BTIME;
 	stat->btime = TLFS_I(inode)->btime;
 	return 0;
@@ -624,12 +633,17 @@ static void apply_flags(struct inode *inode)
 		s |= S_DIRSYNC;
 	if (TLFS_I(inode)->encrypted)
 		s |= S_ENCRYPTED;
-	inode_set_flags(inode, s, S_APPEND | S_IMMUTABLE | S_NOATIME | S_SYNC | S_DIRSYNC | S_ENCRYPTED);
+	if (TLFS_I(inode)->verity)
+		s |= S_VERITY;
+	inode_set_flags(inode, s, S_APPEND | S_IMMUTABLE | S_NOATIME | S_SYNC | S_DIRSYNC | S_ENCRYPTED | S_VERITY);
 }
 
 int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 {
-	fileattr_fill_flags(fa, TLFS_I(d_inode(dentry))->flags | (IS_ENCRYPTED(d_inode(dentry)) ? FS_ENCRYPT_FL : 0));
+	struct inode *inode = d_inode(dentry);
+
+	fileattr_fill_flags(fa, TLFS_I(inode)->flags | (IS_ENCRYPTED(inode) ? FS_ENCRYPT_FL : 0) |
+				    (IS_VERITY(inode) ? FS_VERITY_FL : 0));
 	fa->fsx_projid = TLFS_I(d_inode(dentry))->projid;
 	return 0;
 }

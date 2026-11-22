@@ -5,6 +5,7 @@
 #include <linux/buffer_head.h>
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
+#include <linux/fsverity.h>
 #include <linux/quota.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
@@ -157,6 +158,8 @@ struct tlfs_inode {
 	struct tlfs_acl_mem __rcu *acl;
 	struct fscrypt_inode_info *crypt_info;
 	bool encrypted;
+	bool verity;
+	bool verity_building;
 };
 
 struct tlfs_fname {
@@ -306,7 +309,9 @@ struct tlfs_merge_arg;
 int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *conflicts);
 struct xattr_handler;
 extern const struct xattr_handler * const tlfs_xattr_handlers[];
-int tlfs_op_replace_xattrs(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len);
+#define TLFS_SIDE_TYPES 3
+extern const u8 tlfs_side_item_types[TLFS_SIDE_TYPES];
+int tlfs_op_replace_side_items(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len);
 ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size);
 struct dquot __rcu **tlfs_get_dquots(struct inode *inode);
 ssize_t tlfs_quota_read(struct super_block *sb, int type, char *data, size_t len, loff_t off);
@@ -436,8 +441,10 @@ long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
 
 void tlfs_crypt_setup(struct super_block *sb);
 extern const struct inode_operations tlfs_crypt_symlink_inode_operations;
-void tlfs_crypt_read_folio(struct folio *folio, const struct iomap_ops *ops);
-void tlfs_crypt_readahead(struct readahead_control *rac, const struct iomap_ops *ops);
+int tlfs_read_init(void);
+void tlfs_read_exit(void);
+void tlfs_verity_setup(struct super_block *sb);
+long tlfs_verity_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_fname_setup(struct inode *dir, const struct qstr *name, int lookup, struct tlfs_fname *n);
 int tlfs_fname_lookup(struct inode *dir, struct dentry *dentry, struct tlfs_fname *n);
 void tlfs_fname_free(struct tlfs_fname *n);

@@ -80,45 +80,6 @@ void tlfs_crypt_setup(struct super_block *sb)
 }
 #endif
 
-static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx)
-{
-	iomap_bio_read_ops.submit_read(iter, ctx);
-}
-
-static int read_range(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx, size_t len)
-{
-	struct bio *bio = ctx->read_ctx;
-	int err;
-
-	if (bio && !fscrypt_mergeable_bio(bio, iter->inode, iter->pos)) {
-		submit_read(iter, ctx);
-		bio = NULL;
-	}
-	err = iomap_bio_read_folio_range(iter, ctx, len);
-	if (!err && ctx->read_ctx && ctx->read_ctx != bio)
-		fscrypt_set_bio_crypt_ctx(ctx->read_ctx, iter->inode, iter->pos, GFP_NOFS);
-	return err;
-}
-
-static const struct iomap_read_ops read_ops = {
-	.read_folio_range = read_range,
-	.submit_read = submit_read,
-};
-
-void tlfs_crypt_read_folio(struct folio *folio, const struct iomap_ops *ops)
-{
-	struct iomap_read_folio_ctx ctx = { .ops = &read_ops, .cur_folio = folio };
-
-	iomap_read_folio(ops, &ctx, NULL);
-}
-
-void tlfs_crypt_readahead(struct readahead_control *rac, const struct iomap_ops *ops)
-{
-	struct iomap_read_folio_ctx ctx = { .ops = &read_ops, .rac = rac };
-
-	iomap_readahead(ops, &ctx, NULL);
-}
-
 static int find_nokey(struct inode *dir, struct tlfs_fname *n)
 {
 	struct tlfs_key key = { dir->i_ino, TLFS_DIRENT_KEY, ((u64)n->f.hash << 32) | n->f.minor_hash };

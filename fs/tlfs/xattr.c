@@ -202,34 +202,40 @@ const struct xattr_handler * const tlfs_xattr_handlers[] = {
 	&user_handler, &trusted_handler, &security_handler, NULL,
 };
 
-int tlfs_op_replace_xattrs(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len)
+const u8 tlfs_side_item_types[TLFS_SIDE_TYPES] = { TLFS_XATTR_KEY, TLFS_VERITY_KEY, TLFS_VERITY_DESC_KEY };
+
+static int drop_type(struct tlfs_op *op, u64 ino, u8 type)
 {
-	struct tlfs_key after = { ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
+	struct tlfs_key after = { ino, type - 1, ~0ULL }, key;
 	u8 head[HEAD_ROOM];
-	u32 pos = 0;
 	u16 got;
 	int err;
 
 	for (;;) {
 		err = tlfs_op_next(op, &after, &key, head, sizeof(head), &got);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != ino || key.type != TLFS_XATTR_KEY))) {
-			err = 0;
-			break;
-		}
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != ino || key.type != type)))
+			return 0;
 		if (err && err != -EOVERFLOW)
 			return err;
 		err = tlfs_op_delete(op, &key);
 		if (err)
 			return err;
 	}
-	while (!err && pos + 10 <= len) {
-		u64 offset = get_unaligned_le64(packed + pos);
-		u16 size = get_unaligned_le16(packed + pos + 8);
+}
 
-		key = (struct tlfs_key){ ino, TLFS_XATTR_KEY, offset };
-		err = pos + 10 + size > len ? -EUCLEAN : tlfs_op_put(op, &key, packed + pos + 10, size, false);
-		pos += 10 + size;
+int tlfs_op_replace_side_items(struct tlfs_op *op, u64 ino, const u8 *packed, u32 len)
+{
+	u32 pos = 0;
+	int i, err = 0;
+
+	for (i = 0; !err && i < TLFS_SIDE_TYPES; i++)
+		err = drop_type(op, ino, tlfs_side_item_types[i]);
+	while (!err && pos + 11 <= len) {
+		struct tlfs_key key = { ino, packed[pos], get_unaligned_le64(packed + pos + 1) };
+		u16 size = get_unaligned_le16(packed + pos + 9);
+
+		err = pos + 11 + size > len ? -EUCLEAN : tlfs_op_put(op, &key, packed + pos + 11, size, false);
+		pos += 11 + size;
 	}
 	return err;
 }

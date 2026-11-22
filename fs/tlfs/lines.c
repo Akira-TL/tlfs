@@ -1811,6 +1811,8 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 
 	if (!S_ISREG(inode->i_mode))
 		return -EINVAL;
+	if (IS_VERITY(inode))
+		return -EPERM;
 	if (ti->flags & FS_NOCOW_FL)
 		return -EOPNOTSUPP;
 	inode_lock(inode);

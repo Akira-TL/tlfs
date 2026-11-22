@@ -213,8 +213,12 @@ static int by_mode(struct mnt_idmap *idmap, struct inode *inode, int mask, int o
 int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
 {
 	bool rcu = mask & MAY_NOT_BLOCK, system = false;
-	int owner = acts_for_owner(inode, current_cred(), rcu);
-	int err = by_list(inode, mask, owner, &system);
+	int owner, err;
+
+	if ((mask & (MAY_WRITE | MAY_APPEND)) && IS_VERITY(inode))
+		return -EPERM;
+	owner = acts_for_owner(inode, current_cred(), rcu);
+	err = by_list(inode, mask, owner, &system);
 
 	if (err == -ENODATA)
 		err = by_mode(idmap, inode, mask, owner);

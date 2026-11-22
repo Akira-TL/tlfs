@@ -521,24 +521,22 @@ static int read_link(const struct view *v, u64 ino, u64 len, char **out)
 	return 0;
 }
 
-static int read_xattrs(const struct view *v, u64 ino, struct source *s)
+static int read_type(const struct view *v, u64 ino, u8 type, struct source *s, u32 *cap)
 {
-	struct tlfs_key after = { ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
-	u8 buf[TLFS_XATTR_PART];
-	u32 cap = 0;
+	struct tlfs_key after = { ino, type - 1, ~0ULL }, key;
+	u8 buf[TLFS_MAX_ITEM];
 	u16 size;
 	int err;
 
 	for (;;) {
 		err = view_next(v, &after, &key, buf, sizeof(buf), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != ino || key.type != TLFS_XATTR_KEY)))
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != ino || key.type != type)))
 			return 0;
 		if (err)
-			return err;
+			return err == -EOVERFLOW ? -EUCLEAN : err;
 		after = key;
-		if (s->xlen + 10 + size > cap) {
-			u8 *more = kvmalloc(cap ? cap * 2 : 4096, GFP_KERNEL);
+		if (s->xlen + 11 + size > *cap) {
+			u8 *more = kvmalloc(*cap ? *cap * 2 : 4096, GFP_KERNEL);
 
 			if (!more)
 				return -ENOMEM;
@@ -546,13 +544,24 @@ static int read_xattrs(const struct view *v, u64 ino, struct source *s)
 				memcpy(more, s->xattrs, s->xlen);
 			kvfree(s->xattrs);
 			s->xattrs = more;
-			cap = cap ? cap * 2 : 4096;
+			*cap = *cap ? *cap * 2 : 4096;
 		}
-		put_unaligned_le64(key.offset, s->xattrs + s->xlen);
-		put_unaligned_le16(size, s->xattrs + s->xlen + 8);
-		memcpy(s->xattrs + s->xlen + 10, buf, size);
-		s->xlen += 10 + size;
+		s->xattrs[s->xlen] = type;
+		put_unaligned_le64(key.offset, s->xattrs + s->xlen + 1);
+		put_unaligned_le16(size, s->xattrs + s->xlen + 9);
+		memcpy(s->xattrs + s->xlen + 11, buf, size);
+		s->xlen += 11 + size;
 	}
+}
+
+static int read_xattrs(const struct view *v, u64 ino, struct source *s)
+{
+	u32 cap = 0;
+	int i, err = 0;
+
+	for (i = 0; !err && i < TLFS_SIDE_TYPES; i++)
+		err = read_type(v, ino, tlfs_side_item_types[i], s, &cap);
+	return err;
 }
 
 static int load_source(struct plan *p, struct source *src)
@@ -662,7 +671,7 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		if (!err && S_ISREG(inode->i_mode))
 			err = tlfs_op_apply_runs(op, inode, &s->runs);
 		if (!err)
-			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
+			err = tlfs_op_replace_side_items(op, inode->i_ino, s->xattrs, s->xlen);
 		if (!err)
 			err = tlfs_op_take_acl(op, inode, s->acl, s->acl_len);
 		return err ? err : keep_mtime(op, inode, &s->item);
@@ -672,7 +681,7 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		take_attrs(inode, &s->item);
 		err = tlfs_op_apply_runs(op, inode, &s->runs);
 		if (!err)
-			err = tlfs_op_replace_xattrs(op, inode->i_ino, s->xattrs, s->xlen);
+			err = tlfs_op_replace_side_items(op, inode->i_ino, s->xattrs, s->xlen);
 		if (!err)
 			err = tlfs_op_take_acl(op, inode, s->acl, s->acl_len);
 		return err ? err : keep_mtime(op, inode, &s->item);

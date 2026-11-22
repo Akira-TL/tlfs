@@ -691,6 +691,10 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 		else if (key.type == TLFS_CRYPT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid &&
 			 (key.offset || !size || size > TLFS_CRYPT_CONTEXT_MAX))
 			report_ino(ns->c, key.objectid, "encryption context item is malformed");
+		else if ((key.type == TLFS_VERITY_KEY || key.type == TLFS_VERITY_DESC_KEY) && ns->ninodes &&
+			 ns->inodes[ns->ninodes - 1].ino == key.objectid &&
+			 (!size || size > TLFS_INLINE_CHUNK || key.offset % TLFS_INLINE_CHUNK))
+			report_ino(ns->c, key.objectid, "verity item is malformed");
 		else if (key.type == TLFS_GRAVE_KEY)
 			add_grave(ns, &key, data, size);
 		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)

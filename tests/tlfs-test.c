@@ -14,6 +14,7 @@
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
+#include <linux/fsverity.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -806,6 +807,33 @@ static int crypt_remove(const char *mnt, const char *hex)
 	return 0;
 }
 
+static int verity_enable(const char *path)
+{
+	struct fsverity_enable_arg arg = { .version = 1, .hash_algorithm = FS_VERITY_HASH_ALG_SHA256,
+					   .block_size = 4096 };
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0 || ioctl(fd, FS_IOC_ENABLE_VERITY, &arg))
+		return fail("enable verity on %s", path);
+	return 0;
+}
+
+static int verity_measure(const char *path)
+{
+	struct fsverity_digest *d = calloc(1, sizeof(*d) + 64);
+	int fd = open(path, O_RDONLY);
+
+	if (!d || fd < 0)
+		return fail("open %s", path);
+	d->digest_size = 64;
+	if (ioctl(fd, FS_IOC_MEASURE_VERITY, d))
+		return fail("measure %s", path);
+	for (int i = 0; i < d->digest_size; i++)
+		printf("%02x", d->digest[i]);
+	printf("\n");
+	return 0;
+}
+
 static int run_as(char **argv)
 {
 	unsigned int id = (unsigned int)strtoul(argv[2], NULL, 0);
@@ -908,6 +936,10 @@ int main(int argc, char **argv)
 {
 	if (argc >= 3 && strstr(argv[1], "xattr"))
 		return cmd_xattr(argc, argv);
+	if (argc == 3 && !strcmp(argv[1], "verity-enable"))
+		return verity_enable(argv[2]);
+	if (argc == 3 && !strcmp(argv[1], "verity-measure"))
+		return verity_measure(argv[2]);
 	if (argc == 4 && !strcmp(argv[1], "crypt-key"))
 		return crypt_key(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "crypt-policy"))

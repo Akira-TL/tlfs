@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/bio.h>
+#include <linux/fsverity.h>
 #include <linux/iomap.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
@@ -402,21 +404,92 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 	return iomap_writepages(&wpc);
 }
 
+struct read_bio {
+	struct work_struct work;
+	struct bio bio;
+};
+
+static struct bio_set read_bioset;
+
+static void verify_work(struct work_struct *work)
+{
+	struct bio *bio = &container_of(work, struct read_bio, work)->bio;
+	struct folio_iter fi;
+	int err;
+
+	if (!bio->bi_status)
+		fsverity_verify_bio(fsverity_get_info(bio_first_folio_all(bio)->mapping->host), bio);
+	err = blk_status_to_errno(bio->bi_status);
+	bio_for_each_folio_all(fi, bio)
+		iomap_finish_folio_read(fi.folio, fi.offset, fi.length, err);
+	bio_put(bio);
+}
+
+static void verity_end_io(struct bio *bio)
+{
+	struct read_bio *rb = container_of(bio, struct read_bio, bio);
+
+	INIT_WORK(&rb->work, verify_work);
+	fsverity_enqueue_verify_work(&rb->work);
+}
+
+static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx)
+{
+	if (IS_VERITY(iter->inode))
+		iomap_bio_submit_read_endio(iter, ctx, verity_end_io);
+	else
+		iomap_bio_read_ops.submit_read(iter, ctx);
+}
+
+static int read_range(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx, size_t len)
+{
+	struct bio *bio = ctx->read_ctx;
+	int err;
+
+	if (bio && IS_ENCRYPTED(iter->inode) && !fscrypt_mergeable_bio(bio, iter->inode, iter->pos)) {
+		submit_read(iter, ctx);
+		bio = NULL;
+	}
+	err = iomap_bio_read_folio_range(iter, ctx, len);
+	if (!err && IS_ENCRYPTED(iter->inode) && ctx->read_ctx && ctx->read_ctx != bio)
+		fscrypt_set_bio_crypt_ctx(ctx->read_ctx, iter->inode, iter->pos, GFP_NOFS);
+	return err;
+}
+
+static const struct iomap_read_ops read_ops = {
+	.read_folio_range = read_range,
+	.submit_read = submit_read,
+	.bio_set = &read_bioset,
+};
+
+static const struct iomap_read_ops *read_ops_for(struct inode *inode)
+{
+	return IS_ENCRYPTED(inode) || IS_VERITY(inode) ? &read_ops : &iomap_bio_read_ops;
+}
+
+int tlfs_read_init(void)
+{
+	return bioset_init(&read_bioset, BIO_POOL_SIZE, offsetof(struct read_bio, bio), BIOSET_NEED_BVECS);
+}
+
+void tlfs_read_exit(void)
+{
+	bioset_exit(&read_bioset);
+}
+
 static int tlfs_read_folio(struct file *file, struct folio *folio)
 {
-	if (IS_ENCRYPTED(folio->mapping->host))
-		tlfs_crypt_read_folio(folio, &tlfs_iomap_ops);
-	else
-		iomap_bio_read_folio(folio, &tlfs_iomap_ops);
+	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(folio->mapping->host), .cur_folio = folio };
+
+	iomap_read_folio(&tlfs_iomap_ops, &ctx, NULL);
 	return 0;
 }
 
 static void tlfs_readahead(struct readahead_control *rac)
 {
-	if (IS_ENCRYPTED(rac->mapping->host))
-		tlfs_crypt_readahead(rac, &tlfs_iomap_ops);
-	else
-		iomap_bio_readahead(rac, &tlfs_iomap_ops);
+	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(rac->mapping->host), .rac = rac };
+
+	iomap_readahead(&tlfs_iomap_ops, &ctx, NULL);
 }
 
 static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
@@ -490,7 +563,7 @@ static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (gone(inode))
 		return -EIO;
-	if (IS_ENCRYPTED(inode))
+	if (IS_ENCRYPTED(inode) || IS_VERITY(inode))
 		iocb->ki_flags &= ~IOCB_DIRECT;
 	if (!(iocb->ki_flags & IOCB_DIRECT))
 		return generic_file_read_iter(iocb, to);
@@ -578,7 +651,7 @@ static int tlfs_mmap_prepare(struct vm_area_desc *desc)
 
 static int tlfs_file_open(struct inode *inode, struct file *file)
 {
-	int err = fscrypt_file_open(inode, file);
+	int err = fscrypt_file_open(inode, file) ?: fsverity_file_open(inode, file);
 
 	if (err)
 		return err;
