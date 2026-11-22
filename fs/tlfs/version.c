@@ -726,13 +726,15 @@ static int map_block(struct version_view *v, u64 block, struct tlfs_ext *x)
 	return err;
 }
 
-static int read_disk_block(struct block_device *bdev, u64 bnr, struct page *page)
+static int read_disk_block(struct inode *inode, u64 bnr, u64 block, struct page *page)
 {
 	struct bio_vec bv;
 	struct bio bio;
 	int err;
 
-	bio_init(&bio, bdev, &bv, 1, REQ_OP_READ);
+	bio_init(&bio, inode->i_sb->s_bdev, &bv, 1, REQ_OP_READ);
+	if (IS_ENCRYPTED(inode))
+		fscrypt_set_bio_crypt_ctx(&bio, inode, block << TLFS_BLOCK_SHIFT, GFP_NOFS);
 	bio.bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	__bio_add_page(&bio, page, TLFS_BLOCK_SIZE, 0);
 	err = submit_bio_wait(&bio);
@@ -754,7 +756,7 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 		memset(page_address(page), 0, TLFS_BLOCK_SIZE);
 		return 0;
 	}
-	return err ? err : read_disk_block(inode->i_sb->s_bdev, x.bytenr + block - x.first, page);
+	return err ? err : read_disk_block(inode, x.bytenr + block - x.first, block, page);
 }
 
 static long read_extents(struct inode *inode, u64 version, u64 offset, u64 end, void __user *ubuf, void *kbuf)

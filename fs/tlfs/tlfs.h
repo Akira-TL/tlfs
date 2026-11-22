@@ -4,6 +4,7 @@
 
 #include <linux/buffer_head.h>
 #include <linux/fs.h>
+#include <linux/fscrypt.h>
 #include <linux/quota.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
@@ -13,6 +14,7 @@
 #include "core/core.h"
 
 struct iomap_ops;
+struct readahead_control;
 struct fiemap_extent_info;
 struct file_kattr;
 
@@ -153,6 +155,14 @@ struct tlfs_inode {
 	struct dquot __rcu *i_dquot[MAXQUOTAS];
 	qsize_t reserved_quota;
 	struct tlfs_acl_mem __rcu *acl;
+	struct fscrypt_inode_info *crypt_info;
+	bool encrypted;
+};
+
+struct tlfs_fname {
+	struct fscrypt_name f;
+	struct qstr q;
+	char buf[TLFS_NAME_LEN];
 };
 
 struct tlfs_heir {
@@ -423,6 +433,17 @@ int tlfs_op_acl_chmod(struct tlfs_op *op, struct inode *inode);
 int tlfs_inherit_acl(struct inode *dir, struct inode *inode);
 bool tlfs_acl_system(struct inode *inode);
 long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
+
+void tlfs_crypt_setup(struct super_block *sb);
+extern const struct inode_operations tlfs_crypt_symlink_inode_operations;
+void tlfs_crypt_read_folio(struct folio *folio, const struct iomap_ops *ops);
+void tlfs_crypt_readahead(struct readahead_control *rac, const struct iomap_ops *ops);
+int tlfs_fname_setup(struct inode *dir, const struct qstr *name, int lookup, struct tlfs_fname *n);
+int tlfs_fname_lookup(struct inode *dir, struct dentry *dentry, struct tlfs_fname *n);
+void tlfs_fname_free(struct tlfs_fname *n);
+int tlfs_fname_show(struct inode *dir, const char *name, u16 len, struct fscrypt_str *out);
+int tlfs_read_link(struct inode *inode, char **out);
+long tlfs_crypt_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa);
 int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct file_kattr *fa);
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,

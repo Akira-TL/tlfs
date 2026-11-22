@@ -32,6 +32,8 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->reserved_quota = 0;
 	ti->changes = 0;
 	RCU_INIT_POINTER(ti->acl, NULL);
+	ti->crypt_info = NULL;
+	ti->encrypted = false;
 	return &ti->vfs;
 }
 
@@ -43,6 +45,7 @@ void tlfs_destroy_inode(struct inode *inode)
 
 void tlfs_free_inode(struct inode *inode)
 {
+	fscrypt_free_inode(inode);
 	if (S_ISLNK(inode->i_mode))
 		kfree(inode->i_link);
 	tlfs_free_acl(inode);
@@ -106,7 +109,8 @@ static void set_ops(struct inode *inode)
 		inode->i_mapping->a_ops = &tlfs_aops;
 		break;
 	case S_IFLNK:
-		inode->i_op = &tlfs_symlink_inode_operations;
+		inode->i_op = IS_ENCRYPTED(inode) ? &tlfs_crypt_symlink_inode_operations :
+						    &tlfs_symlink_inode_operations;
 		break;
 	default:
 		inode->i_op = &tlfs_special_inode_operations;
@@ -153,6 +157,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 	ti->worktree = le64_to_cpu(it->state) & TLFS_INODE_WORKTREE;
 	ti->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
+	ti->encrypted = le64_to_cpu(it->state) & TLFS_INODE_ENCRYPTED;
 	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
@@ -174,7 +179,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);
 	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
-				   (ti->system ? TLFS_INODE_SYSTEM : 0));
+				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
@@ -202,7 +207,7 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 	return err;
 }
 
-static int read_symlink(struct inode *inode)
+int tlfs_read_link(struct inode *inode, char **out)
 {
 	loff_t len = inode->i_size, done = 0;
 	char *target;
@@ -227,8 +232,13 @@ static int read_symlink(struct inode *inode)
 		done += size;
 	}
 	target[len] = 0;
-	inode->i_link = target;
+	*out = target;
 	return 0;
+}
+
+static int read_symlink(struct inode *inode)
+{
+	return IS_ENCRYPTED(inode) ? 0 : tlfs_read_link(inode, &inode->i_link);
 }
 
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len)
@@ -363,6 +373,7 @@ struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlf
 		inode->i_size = 0;
 	}
 	ti->disk_size = inode->i_size;
+	apply_flags(inode);
 	set_ops(inode);
 	if (insert_inode_locked4(inode, inode_hash(br, ino), same_inode, &(struct inode_id){ br, ino })) {
 		make_bad_inode(inode);
@@ -397,6 +408,13 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->disk_size = 0;
 	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
+	err = fscrypt_prepare_new_inode(dir, inode, &ti->encrypted);
+	if (err) {
+		make_bad_inode(inode);
+		iput(inode);
+		return ERR_PTR(err);
+	}
+	apply_flags(inode);
 	set_ops(inode);
 	if (TLFS_I(dir)->flags & FS_PROJINHERIT_FL) {
 		ti->projid = TLFS_I(dir)->projid;
@@ -513,6 +531,7 @@ void tlfs_evict_inode(struct inode *inode)
 	}
 	clear_inode(inode);
 	dquot_drop(inode);
+	fscrypt_put_encryption_info(inode);
 }
 
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
@@ -521,6 +540,8 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 	struct tlfs_op op;
 	int err = setattr_prepare(idmap, dentry, attr);
 
+	if (!err)
+		err = fscrypt_prepare_setattr(dentry, attr);
 	if (err)
 		return err;
 	if (tlfs_acl_system(inode))
@@ -579,7 +600,9 @@ int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat 
 		stat->attributes |= STATX_ATTR_IMMUTABLE;
 	if (fl & FS_NODUMP_FL)
 		stat->attributes |= STATX_ATTR_NODUMP;
-	stat->attributes_mask |= STATX_ATTR_APPEND | STATX_ATTR_IMMUTABLE | STATX_ATTR_NODUMP;
+	if (IS_ENCRYPTED(inode))
+		stat->attributes |= STATX_ATTR_ENCRYPTED;
+	stat->attributes_mask |= STATX_ATTR_APPEND | STATX_ATTR_IMMUTABLE | STATX_ATTR_NODUMP | STATX_ATTR_ENCRYPTED;
 	stat->result_mask |= STATX_BTIME;
 	stat->btime = TLFS_I(inode)->btime;
 	return 0;
@@ -599,12 +622,14 @@ static void apply_flags(struct inode *inode)
 		s |= S_SYNC;
 	if (fl & FS_DIRSYNC_FL)
 		s |= S_DIRSYNC;
-	inode_set_flags(inode, s, S_APPEND | S_IMMUTABLE | S_NOATIME | S_SYNC | S_DIRSYNC);
+	if (TLFS_I(inode)->encrypted)
+		s |= S_ENCRYPTED;
+	inode_set_flags(inode, s, S_APPEND | S_IMMUTABLE | S_NOATIME | S_SYNC | S_DIRSYNC | S_ENCRYPTED);
 }
 
 int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 {
-	fileattr_fill_flags(fa, TLFS_I(d_inode(dentry))->flags);
+	fileattr_fill_flags(fa, TLFS_I(d_inode(dentry))->flags | (IS_ENCRYPTED(d_inode(dentry)) ? FS_ENCRYPT_FL : 0));
 	fa->fsx_projid = TLFS_I(d_inode(dentry))->projid;
 	return 0;
 }

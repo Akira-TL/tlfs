@@ -205,6 +205,15 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_revert_ioctl(file, (struct tlfs_revert_arg __user *)arg);
 	case TLFS_IOC_ACL:
 		return tlfs_acl_ioctl(file, (struct tlfs_acl_arg __user *)arg);
+	case FS_IOC_SET_ENCRYPTION_POLICY:
+	case FS_IOC_GET_ENCRYPTION_POLICY:
+	case FS_IOC_GET_ENCRYPTION_POLICY_EX:
+	case FS_IOC_ADD_ENCRYPTION_KEY:
+	case FS_IOC_REMOVE_ENCRYPTION_KEY:
+	case FS_IOC_REMOVE_ENCRYPTION_KEY_ALL_USERS:
+	case FS_IOC_GET_ENCRYPTION_KEY_STATUS:
+	case FS_IOC_GET_ENCRYPTION_NONCE:
+		return tlfs_crypt_ioctl(file, cmd, arg);
 	default:
 		if (S_ISDIR(file_inode(file)->i_mode))
 			return tlfs_dir_ioctl(file, cmd, arg);
@@ -243,7 +252,7 @@ static int tlfs_drop_inode(struct inode *inode)
 {
 	if (TLFS_BR(inode) != &TLFS_FS(inode->i_sb)->main)
 		inode_state_set(inode, I_DONTCACHE);
-	return inode_generic_drop(inode);
+	return inode_generic_drop(inode) || fscrypt_drop_inode(inode);
 }
 
 static const struct super_operations tlfs_super_ops = {
@@ -336,6 +345,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_export_op = &tlfs_export_ops;
 	sb->s_xattr = tlfs_xattr_handlers;
 	tlfs_quota_setup(sb);
+	tlfs_crypt_setup(sb);
+	generic_set_sb_d_ops(sb);
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
 	err = read_super(sb, fs);

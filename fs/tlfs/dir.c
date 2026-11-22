@@ -105,6 +105,7 @@ static void touch(struct inode *dir)
 static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags)
 {
 	struct inode *inode = NULL;
+	struct tlfs_fname n;
 	struct entry e;
 	u16 size, at;
 	u8 *buf;
@@ -112,11 +113,13 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 
 	if (dentry->d_name.len > TLFS_NAME_LEN)
 		return ERR_PTR(-ENAMETOOLONG);
+	err = tlfs_fname_lookup(dir, dentry, &n);
+	if (err)
+		return err == -ENOENT ? d_splice_alias(NULL, dentry) : ERR_PTR(err);
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
-	if (!buf)
-		return ERR_PTR(-ENOMEM);
-	err = find_entry(NULL, dir, &dentry->d_name, buf, &e, &size, &at);
+	err = buf ? find_entry(NULL, dir, &n.q, buf, &e, &size, &at) : -ENOMEM;
 	kfree(buf);
+	tlfs_fname_free(&n);
 	if (!err)
 		inode = tlfs_iget_br(TLFS_BR(dir), e.ino);
 	else if (err != -ENOENT)
@@ -130,16 +133,26 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 {
 	struct inode *dir = file_inode(file);
 	u64 last = *(u64 *)file->private_data;
+	struct fscrypt_str shown = FSTR_INIT(NULL, 0);
 	struct tlfs_key key;
 	u8 *buf;
 	u16 size;
-	int err = 0;
+	int err = fscrypt_prepare_readdir(dir);
 
+	if (err)
+		return err;
 	if (!dir_emit_dots(file, ctx))
 		return 0;
+	if (IS_ENCRYPTED(dir)) {
+		err = fscrypt_fname_alloc_buffer(TLFS_NAME_LEN, &shown);
+		if (err)
+			return err;
+	}
 	buf = kmalloc(tlfs_dirent_size(TLFS_NAME_LEN), GFP_KERNEL);
-	if (!buf)
+	if (!buf) {
+		fscrypt_fname_free_buffer(&shown);
 		return -ENOMEM;
+	}
 	for (;;) {
 		struct tlfs_key after = { dir->i_ino, TLFS_DIRINDEX_KEY, ctx->pos - 1 };
 		const struct tlfs_dirent *de;
@@ -154,12 +167,17 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 		}
 		if (!err && tlfs_dirent_next(buf, size, &pos, &de, &name) != 1)
 			err = -EUCLEAN;
+		if (!err && shown.name)
+			err = tlfs_fname_show(dir, name, le16_to_cpu(de->name_len), &shown);
 		if (err)
 			break;
-		if (!dir_emit(ctx, name, le16_to_cpu(de->name_len), le64_to_cpu(de->ino), de->type))
+		if (!dir_emit(ctx, shown.name ? (const char *)shown.name : name,
+			      shown.name ? shown.len : le16_to_cpu(de->name_len),
+			      le64_to_cpu(de->ino), de->type))
 			break;
 		ctx->pos = key.offset + 1;
 	}
+	fscrypt_fname_free_buffer(&shown);
 	kfree(buf);
 	return err == -EOVERFLOW ? -EUCLEAN : err;
 }
@@ -239,45 +257,72 @@ static int inherit(struct tlfs_op *op, struct inode *dir, const struct qstr *nam
 	return err ? err : tlfs_op_leave_lineage(op, src);
 }
 
+static int make_link(struct inode *inode, const char *symname, unsigned int len, struct fscrypt_str *link)
+{
+	int err = IS_ENCRYPTED(inode) ? fscrypt_encrypt_symlink(inode, symname, len, link) : 0;
+
+	if (err)
+		return err;
+	inode->i_size = link->len - 1;
+	if (IS_ENCRYPTED(inode))
+		return 0;
+	inode->i_link = kmemdup_nul(symname, len, GFP_NOFS);
+	return inode->i_link ? 0 : -ENOMEM;
+}
+
+static void free_link(struct fscrypt_str *link, const char *symname)
+{
+	if (link->name != (unsigned char *)symname)
+		kfree(link->name);
+}
+
 static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
 		const char *symname)
 {
 	unsigned int len = symname ? strlen(symname) : 0;
+	struct fscrypt_str link = FSTR_INIT(NULL, 0);
 	struct inode *inode, *src = NULL;
+	struct tlfs_fname *n;
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
 
-	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	buf = kmalloc(TLFS_MAX_ITEM + sizeof(*n), GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
+	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
+	err = tlfs_fname_setup(dir, &dentry->d_name, 0, n);
+	if (!err && symname)
+		err = fscrypt_prepare_symlink(dir, symname, len, PATH_MAX, &link);
+	if (err) {
+		kfree(buf);
+		return err;
+	}
 	inode = tlfs_new_inode(idmap, dir, mode, rdev);
 	if (IS_ERR(inode)) {
+		tlfs_fname_free(n);
 		kfree(buf);
 		return PTR_ERR(inode);
 	}
 	if (S_ISREG(mode))
-		src = moved_source(dir, &dentry->d_name);
-	if (symname) {
-		inode->i_size = len;
-		inode->i_link = kmemdup_nul(symname, len, GFP_NOFS);
-		if (!inode->i_link) {
-			err = -ENOMEM;
-			goto fail;
-		}
-	}
-	err = tlfs_op_begin(TLFS_BR(dir), &op);
+		src = moved_source(dir, &n->q);
+	if (symname)
+		err = make_link(inode, symname, len, &link);
+	if (!err)
+		err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (err)
 		goto fail;
 	err = tlfs_op_write_inode(&op, inode, true);
+	if (!err && IS_ENCRYPTED(inode))
+		err = fscrypt_set_context(inode, &op);
 	if (!err && symname)
-		err = tlfs_op_write_symlink(&op, inode, symname, len);
+		err = tlfs_op_write_symlink(&op, inode, link.name, inode->i_size);
 	if (!err)
-		err = add_entry(&op, dir, &dentry->d_name, inode, buf);
+		err = add_entry(&op, dir, &n->q, inode, buf);
 	if (!err)
-		err = tlfs_op_note_dir(&op, dir, TLFS_DIR_ADD, &dentry->d_name, inode, NULL, NULL, NULL);
+		err = tlfs_op_note_dir(&op, dir, TLFS_DIR_ADD, &n->q, inode, NULL, NULL, NULL);
 	if (!err && S_ISREG(mode))
-		err = inherit(&op, dir, &dentry->d_name, src, inode);
+		err = inherit(&op, dir, &n->q, src, inode);
 	if (!err) {
 		if (S_ISDIR(mode))
 			inc_nlink(dir);
@@ -292,11 +337,15 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	if (err)
 		goto fail;
 	put_source(src);
+	free_link(&link, symname);
+	tlfs_fname_free(n);
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
 	return 0;
 fail:
 	put_source(src);
+	free_link(&link, symname);
+	tlfs_fname_free(n);
 	kfree(buf);
 	tlfs_discard_inode(inode);
 	return err;
@@ -335,6 +384,8 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 		goto fail;
 	clear_nlink(inode);
 	err = tlfs_op_write_inode(&op, inode, true);
+	if (!err && IS_ENCRYPTED(inode))
+		err = fscrypt_set_context(inode, &op);
 	if (!err)
 		err = tlfs_op_add_orphan(&op, inode);
 	if (!err) {
@@ -356,18 +407,29 @@ fail:
 static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(old);
+	struct tlfs_fname *n;
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
 
 	if (TLFS_BR(inode) != TLFS_BR(dir))
 		return -EXDEV;
-	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	err = fscrypt_prepare_link(old, dir, dentry);
+	if (err)
+		return err;
+	buf = kmalloc(TLFS_MAX_ITEM + sizeof(*n), GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
+	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
+	err = tlfs_fname_setup(dir, &dentry->d_name, 0, n);
+	if (err) {
+		kfree(buf);
+		return err;
+	}
 	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err)
-		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &dentry->d_name, inode, buf));
+		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &n->q, inode, buf));
+	tlfs_fname_free(n);
 	kfree(buf);
 	if (err)
 		return err;
@@ -482,16 +544,24 @@ int tlfs_op_merge_move_out(struct tlfs_op *op, struct inode *dir, const struct q
 
 static int drop_entry(struct inode *dir, struct dentry *dentry)
 {
+	struct tlfs_fname *n;
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
 
-	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	buf = kmalloc(TLFS_MAX_ITEM + sizeof(*n), GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
+	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
+	err = tlfs_fname_setup(dir, &dentry->d_name, 1, n);
+	if (err) {
+		kfree(buf);
+		return err;
+	}
 	err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err)
-		err = tlfs_op_end(&op, tlfs_op_drop_name(&op, dir, &dentry->d_name, d_inode(dentry), buf));
+		err = tlfs_op_end(&op, tlfs_op_drop_name(&op, dir, &n->q, d_inode(dentry), buf));
+	tlfs_fname_free(n);
 	kfree(buf);
 	return err;
 }
@@ -563,11 +633,9 @@ static int note_rename(struct tlfs_op *op, struct inode *old_dir, const struct q
 	return err ? err : tlfs_op_note_dir(op, new_dir, TLFS_DIR_MOVE_IN, new_name, old, NULL, new, new);
 }
 
-static int do_rename(struct tlfs_op *op, struct inode *old_dir, struct dentry *old_dentry, struct inode *new_dir,
-		     struct dentry *new_dentry, unsigned int flags, u8 *buf)
+static int do_rename(struct tlfs_op *op, struct inode *old_dir, const struct qstr *old_name, struct inode *old,
+		     struct inode *new_dir, const struct qstr *new_name, struct inode *new, unsigned int flags, u8 *buf)
 {
-	struct inode *old = d_inode(old_dentry), *new = d_inode(new_dentry);
-	const struct qstr *old_name = &old_dentry->d_name, *new_name = &new_dentry->d_name;
 	int err;
 
 	err = remove_entry(op, old_dir, old_name, buf);
@@ -630,6 +698,7 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	struct inode *old = d_inode(old_dentry), *new = d_inode(new_dentry);
 	bool plain = !(flags & RENAME_EXCHANGE), fresh = plain && tlfs_fresh(old);
 	bool backup = plain && old_dir == new_dir && S_ISREG(old->i_mode);
+	struct tlfs_fname *n;
 	struct tlfs_op op;
 	u8 *buf;
 	int err;
@@ -644,23 +713,40 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		return -EPERM;
 	if (!(flags & RENAME_EXCHANGE) && new && S_ISDIR(new->i_mode) && new->i_size)
 		return -ENOTEMPTY;
-	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
+	err = fscrypt_prepare_rename(old_dir, old_dentry, new_dir, new_dentry, flags);
+	if (err)
+		return err;
+	buf = kmalloc(TLFS_MAX_ITEM + 2 * sizeof(*n), GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
+	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
+	err = tlfs_fname_setup(old_dir, &old_dentry->d_name, 1, &n[0]);
+	if (err) {
+		kfree(buf);
+		return err;
+	}
+	err = tlfs_fname_setup(new_dir, &new_dentry->d_name, 1, &n[1]);
+	if (err) {
+		tlfs_fname_free(&n[0]);
+		kfree(buf);
+		return err;
+	}
 	if (plain && new && S_ISREG(new->i_mode) && new->i_nlink == 1)
 		tlfs_version_seal(new);
 	if (backup)
 		tlfs_version_seal(old);
 	err = tlfs_op_begin(TLFS_BR(old_dir), &op);
 	if (!err) {
-		err = do_rename(&op, old_dir, old_dentry, new_dir, new_dentry, flags, buf);
+		err = do_rename(&op, old_dir, &n[0].q, old, new_dir, &n[1].q, new, flags, buf);
 		if (!err && plain)
-			err = follow_save(&op, new_dir, &new_dentry->d_name, old, new, fresh);
+			err = follow_save(&op, new_dir, &n[1].q, old, new, fresh);
 		err = tlfs_op_end(&op, err);
 	}
-	kfree(buf);
 	if (!err && backup && TLFS_I(old)->versions)
-		tlfs_moved_note(TLFS_FS(old_dir->i_sb), old_dir->i_ino, &old_dentry->d_name, old->i_ino);
+		tlfs_moved_note(TLFS_FS(old_dir->i_sb), old_dir->i_ino, &n[0].q, old->i_ino);
+	tlfs_fname_free(&n[0]);
+	tlfs_fname_free(&n[1]);
+	kfree(buf);
 	if (!err && fresh && TLFS_I(old)->versions)
 		tlfs_version_seal(old);
 	return err;

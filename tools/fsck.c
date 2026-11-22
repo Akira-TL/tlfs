@@ -688,6 +688,9 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			check_xattr(ns, &key, data, size);
 		else if (key.type == TLFS_ACL_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			check_acl(ns, &key, data, size);
+		else if (key.type == TLFS_CRYPT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid &&
+			 (key.offset || !size || size > TLFS_CRYPT_CONTEXT_MAX))
+			report_ino(ns->c, key.objectid, "encryption context item is malformed");
 		else if (key.type == TLFS_GRAVE_KEY)
 			add_grave(ns, &key, data, size);
 		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)

@@ -381,6 +381,8 @@ static int tlfs_writeback_submit(struct iomap_writepage_ctx *wpc, int error)
 	struct iomap_ioend *ioend = wpc->wb_ctx;
 
 	ioend->io_bio.bi_end_io = tlfs_end_bio;
+	if (IS_ENCRYPTED(wpc->inode))
+		fscrypt_set_bio_crypt_ctx(&ioend->io_bio, wpc->inode, ioend->io_offset, GFP_NOFS);
 	return iomap_ioend_writeback_submit(wpc, error);
 }
 
@@ -402,13 +404,19 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 
 static int tlfs_read_folio(struct file *file, struct folio *folio)
 {
-	iomap_bio_read_folio(folio, &tlfs_iomap_ops);
+	if (IS_ENCRYPTED(folio->mapping->host))
+		tlfs_crypt_read_folio(folio, &tlfs_iomap_ops);
+	else
+		iomap_bio_read_folio(folio, &tlfs_iomap_ops);
 	return 0;
 }
 
 static void tlfs_readahead(struct readahead_control *rac)
 {
-	iomap_bio_readahead(rac, &tlfs_iomap_ops);
+	if (IS_ENCRYPTED(rac->mapping->host))
+		tlfs_crypt_readahead(rac, &tlfs_iomap_ops);
+	else
+		iomap_bio_readahead(rac, &tlfs_iomap_ops);
 }
 
 static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
@@ -482,6 +490,8 @@ static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (gone(inode))
 		return -EIO;
+	if (IS_ENCRYPTED(inode))
+		iocb->ki_flags &= ~IOCB_DIRECT;
 	if (!(iocb->ki_flags & IOCB_DIRECT))
 		return generic_file_read_iter(iocb, to);
 	if (!iov_iter_count(to))
@@ -568,6 +578,10 @@ static int tlfs_mmap_prepare(struct vm_area_desc *desc)
 
 static int tlfs_file_open(struct inode *inode, struct file *file)
 {
+	int err = fscrypt_file_open(inode, file);
+
+	if (err)
+		return err;
 	file->f_mode |= FMODE_CAN_ODIRECT;
 	return generic_file_open(inode, file);
 }

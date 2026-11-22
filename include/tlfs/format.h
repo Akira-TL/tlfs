@@ -60,6 +60,7 @@
 #define TLFS_SNAP_KEY		18
 #define TLFS_WORKTREE_KEY	19
 #define TLFS_ACL_KEY		20
+#define TLFS_CRYPT_KEY		21
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -263,6 +264,8 @@ struct tlfs_history_item {
 #define TLFS_INODE_RETIRED	1
 #define TLFS_INODE_WORKTREE	2
 #define TLFS_INODE_SYSTEM	4
+#define TLFS_INODE_ENCRYPTED	8
+#define TLFS_CRYPT_CONTEXT_MAX	40
 
 struct tlfs_lineage_item {
 	__le64 owner;

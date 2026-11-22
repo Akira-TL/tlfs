@@ -13,6 +13,7 @@
 #include <linux/falloc.h>
 #include <linux/fiemap.h>
 #include <linux/fs.h>
+#include <linux/fscrypt.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -747,6 +748,64 @@ static int bench(int argc, char **argv)
 	return failed;
 }
 
+static int crypt_key(const char *mnt, const char *seed)
+{
+	struct fscrypt_add_key_arg *arg = calloc(1, sizeof(*arg) + 64);
+	int fd = open(mnt, O_RDONLY | O_DIRECTORY);
+
+	if (!arg || fd < 0)
+		return fail("open %s", mnt);
+	arg->key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
+	arg->raw_size = 64;
+	for (int i = 0; i < 64; i++)
+		arg->raw[i] = (unsigned char)(seed[i % strlen(seed)] + i);
+	if (ioctl(fd, FS_IOC_ADD_ENCRYPTION_KEY, arg))
+		return fail("add key on %s", mnt);
+	for (int i = 0; i < FSCRYPT_KEY_IDENTIFIER_SIZE; i++)
+		printf("%02x", arg->key_spec.u.identifier[i]);
+	printf("\n");
+	return 0;
+}
+
+static int parse_id(const char *hex, __u8 *id)
+{
+	for (int i = 0; i < FSCRYPT_KEY_IDENTIFIER_SIZE; i++) {
+		unsigned int b;
+
+		if (sscanf(hex + 2 * i, "%2x", &b) != 1)
+			return -1;
+		id[i] = (__u8)b;
+	}
+	return 0;
+}
+
+static int crypt_policy(const char *dir, const char *hex)
+{
+	struct fscrypt_policy_v2 p = { .version = FSCRYPT_POLICY_V2,
+				       .contents_encryption_mode = FSCRYPT_MODE_AES_256_XTS,
+				       .filenames_encryption_mode = FSCRYPT_MODE_AES_256_CTS,
+				       .flags = FSCRYPT_POLICY_FLAGS_PAD_32 };
+	int fd = open(dir, O_RDONLY | O_DIRECTORY);
+
+	if (fd < 0 || parse_id(hex, p.master_key_identifier))
+		return fail("open %s", dir);
+	if (ioctl(fd, FS_IOC_SET_ENCRYPTION_POLICY, &p))
+		return fail("set policy on %s", dir);
+	return 0;
+}
+
+static int crypt_remove(const char *mnt, const char *hex)
+{
+	struct fscrypt_remove_key_arg arg = { .key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER };
+	int fd = open(mnt, O_RDONLY | O_DIRECTORY);
+
+	if (fd < 0 || parse_id(hex, arg.key_spec.u.identifier))
+		return fail("open %s", mnt);
+	if (ioctl(fd, FS_IOC_REMOVE_ENCRYPTION_KEY, &arg))
+		return fail("remove key on %s", mnt);
+	return 0;
+}
+
 static int run_as(char **argv)
 {
 	unsigned int id = (unsigned int)strtoul(argv[2], NULL, 0);
@@ -849,6 +908,12 @@ int main(int argc, char **argv)
 {
 	if (argc >= 3 && strstr(argv[1], "xattr"))
 		return cmd_xattr(argc, argv);
+	if (argc == 4 && !strcmp(argv[1], "crypt-key"))
+		return crypt_key(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "crypt-policy"))
+		return crypt_policy(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "crypt-remove"))
+		return crypt_remove(argv[2], argv[3]);
 	if (argc >= 4 && !strcmp(argv[1], "as"))
 		return run_as(argv);
 	if (argc >= 3 && !strcmp(argv[1], "where"))

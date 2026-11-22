@@ -845,7 +845,7 @@ static int convert_inode(struct inode *inode)
 	struct tlfs_line_state st;
 	int err;
 
-	if (!lineage || (TLFS_I(inode)->flags & FS_NOCOW_FL))
+	if (!lineage || (TLFS_I(inode)->flags & FS_NOCOW_FL) || IS_ENCRYPTED(inode))
 		return 0;
 	err = read_state(TLFS_BR(inode), NULL, lineage, &st);
 	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && !READ_ONCE(fs->shutdown); v++)
@@ -857,7 +857,8 @@ void tlfs_lines_queue(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 
-	if (!S_ISREG(inode->i_mode) || i_size_read(inode) > TLFS_LINES_FILE_MAX || READ_ONCE(fs->stopping) ||
+	if (!S_ISREG(inode->i_mode) || IS_ENCRYPTED(inode) || i_size_read(inode) > TLFS_LINES_FILE_MAX ||
+	    READ_ONCE(fs->stopping) ||
 	    (TLFS_I(inode)->flags & FS_NOCOW_FL))
 		return;
 	if (!xa_is_err(xa_store(&TLFS_BR(inode)->lines_pending, inode->i_ino, xa_mk_value(1), GFP_NOFS)))

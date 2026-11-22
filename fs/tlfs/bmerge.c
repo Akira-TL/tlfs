@@ -304,6 +304,10 @@ static int plan_content(struct plan *p, u64 from, u64 b, const struct tlfs_inode
 		conflict(p, from, TLFS_MERGE_CONFLICT_DELETE);
 		return 0;
 	}
+	if ((le64_to_cpu(bi->state) & TLFS_INODE_ENCRYPTED) && (changed || t != from)) {
+		conflict(p, from, TLFS_MERGE_CONFLICT_CONTENT);
+		return 0;
+	}
 	err = add_action(p, changed ? ACT_TEXT : ACT_TAKE, 0, t, NULL, 0);
 	if (!err) {
 		p->acts[p->nacts - 1].from = from;
@@ -429,19 +433,28 @@ struct source {
 	u32 xlen;
 	u8 acl[TLFS_ACL_ITEM_MAX];
 	u16 acl_len;
+	u8 ctx[TLFS_CRYPT_CONTEXT_MAX];
+	u16 ctx_len;
 	struct tlfs_runs runs;
 	struct tlfs_runs base;
 	char *link;
 };
 
-static int read_acl(const struct view *v, u64 ino, struct source *s)
+static int read_extra(const struct view *v, u64 ino, u8 type, void *out, u16 room, u16 *len)
 {
-	struct tlfs_key key = { ino, TLFS_ACL_KEY, 0 };
-	int err = view_lookup(v, &key, s->acl, sizeof(s->acl), &s->acl_len);
+	struct tlfs_key key = { ino, type, 0 };
+	int err = view_lookup(v, &key, out, room, len);
 
 	if (err == -ENOENT)
-		s->acl_len = 0;
+		*len = 0;
 	return err == -ENOENT ? 0 : err;
+}
+
+static int read_acl(const struct view *v, u64 ino, struct source *s)
+{
+	int err = read_extra(v, ino, TLFS_ACL_KEY, s->acl, sizeof(s->acl), &s->acl_len);
+
+	return err ? err : read_extra(v, ino, TLFS_CRYPT_KEY, s->ctx, sizeof(s->ctx), &s->ctx_len);
 }
 
 static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *r)
@@ -637,10 +650,14 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 			err = tlfs_op_write_inode(op, inode, true);
 		if (!err)
 			op->br->inode_count++;
-		if (!err && s->link) {
+		if (!err && s->ctx_len)
+			err = tlfs_op_put(op, &(struct tlfs_key){ a->ino, TLFS_CRYPT_KEY, 0 }, s->ctx, s->ctx_len,
+					  true);
+		if (!err && s->link)
+			err = tlfs_op_write_symlink(op, inode, s->link, inode->i_size);
+		if (!err && s->link && !IS_ENCRYPTED(inode)) {
 			inode->i_link = s->link;
 			s->link = NULL;
-			err = tlfs_op_write_symlink(op, inode, inode->i_link, inode->i_size);
 		}
 		if (!err && S_ISREG(inode->i_mode))
 			err = tlfs_op_apply_runs(op, inode, &s->runs);
