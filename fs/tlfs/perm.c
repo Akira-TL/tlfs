@@ -215,8 +215,6 @@ int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
 	bool rcu = mask & MAY_NOT_BLOCK, system = false;
 	int owner, err;
 
-	if ((mask & (MAY_WRITE | MAY_APPEND)) && IS_VERITY(inode))
-		return -EPERM;
 	owner = acts_for_owner(inode, current_cred(), rcu);
 	err = by_list(inode, mask, owner, &system);
 

@@ -724,6 +724,8 @@ static int hold(struct plan *p, struct held *h, u64 ino, struct mnt_idmap *idmap
 	if (IS_ERR(inode))
 		return PTR_ERR(inode) == -ENOENT ? -EAGAIN : PTR_ERR(inode);
 	h->v[h->n++] = inode;
+	if (IS_VERITY(inode))
+		return -EPERM;
 	err = inode_permission(idmap, inode, S_ISDIR(inode->i_mode) ? MAY_WRITE | MAY_EXEC : MAY_WRITE);
 	return err;
 }
