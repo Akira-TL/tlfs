@@ -6,6 +6,11 @@
 TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/acceptance.sh
 ```
 
+（里程碑 4 起这个脚本还会跑系统工作树场景组与工作树模式下的行管理场景组，见 `docs/milestone-4.md`。）
+
+```
+```
+
 结果写在 `logs/acceptance/`（`TLFS_ACCEPT_DIR` 可改）：`summary.txt` 是汇总，`lines.log`、`xfstests.log` 是两组的输出。
 
 ## 测试组成

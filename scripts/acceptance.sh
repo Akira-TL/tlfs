@@ -7,15 +7,23 @@ rm -rf "$out" && mkdir -p "$out"
 passed=1
 note() { echo "acceptance: $*" | tee -a "$out/summary.txt"; }
 
-start=$(date +%s)
-if TLFS_TEST_RUN="$out/lines" bash "$root/scripts/test.sh" -g lines >"$out/lines.log" 2>&1; then
-  note "line scenarios PASS"
-else
-  note "line scenarios FAIL"
-  passed=0
-fi
-grep -h "^tlfstest: FAIL\|^elapsed" "$out/lines.log" | sed 's/^/  /' | tee -a "$out/summary.txt"
-note "line scenarios took $(($(date +%s) - start)) s"
+scenarios() {
+  local name=$1 group=$2 mode=$3 start
+  start=$(date +%s)
+  if TLFS_IN_WORKTREE=$mode TLFS_TEST_RUN="$out/$name" bash "$root/scripts/test.sh" -g "$group" \
+    >"$out/$name.log" 2>&1; then
+    note "$name scenarios PASS"
+  else
+    note "$name scenarios FAIL"
+    passed=0
+  fi
+  grep -h "^tlfstest: FAIL\|^elapsed" "$out/$name.log" | sed 's/^/  /' | tee -a "$out/summary.txt"
+  note "$name scenarios took $(($(date +%s) - start)) s"
+}
+
+scenarios lines lines ""
+scenarios worktree worktree ""
+scenarios lines-in-worktree lines 1
 
 start=$(date +%s)
 export TLFS_SHARDS=${TLFS_SHARDS:-16} TLFS_PARALLEL=${TLFS_PARALLEL:-4} TLFS_SMP=${TLFS_SMP:-4}
@@ -33,5 +41,5 @@ else
   passed=0
 fi
 note "xfstests took $(($(date +%s) - start)) s"
-[ "$passed" = 1 ] && note "milestone 3 acceptance PASS" || note "milestone 3 acceptance FAIL"
+[ "$passed" = 1 ] && note "acceptance PASS" || note "acceptance FAIL"
 [ "$passed" = 1 ]
