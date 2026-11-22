@@ -44,6 +44,15 @@ static int find_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	return 0;
 }
 
+static int taken(struct inode *dir, const struct qstr *name, u8 *buf)
+{
+	struct entry e;
+	u16 size, at;
+	int err = find_entry(NULL, dir, name, buf, &e, &size, &at);
+
+	return err == -ENOENT ? 0 : err ?: -EEXIST;
+}
+
 static void names_changed(struct tlfs_op *op, struct inode *inode)
 {
 	if (inode && xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
@@ -307,6 +316,9 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		kfree(buf);
 		return PTR_ERR(inode);
 	}
+	err = taken(dir, &n->q, buf);
+	if (err)
+		goto fail;
 	if (S_ISREG(mode))
 		src = moved_source(dir, &n->q);
 	if (symname)
@@ -429,7 +441,7 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 		kfree(buf);
 		return err;
 	}
-	err = tlfs_op_begin(TLFS_BR(dir), &op);
+	err = taken(dir, &n->q, buf) ?: tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &n->q, inode, buf));
 	tlfs_fname_free(n);
@@ -731,6 +743,13 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	err = tlfs_fname_setup(new_dir, &new_dentry->d_name, 1, &n[1]);
 	if (err) {
 		tlfs_fname_free(&n[0]);
+		kfree(buf);
+		return err;
+	}
+	err = new ? 0 : taken(new_dir, &n[1].q, buf);
+	if (err) {
+		tlfs_fname_free(&n[0]);
+		tlfs_fname_free(&n[1]);
 		kfree(buf);
 		return err;
 	}
