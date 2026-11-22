@@ -242,7 +242,7 @@ int tlfs_read_link(struct inode *inode, char **out)
 
 static int read_symlink(struct inode *inode)
 {
-	return IS_ENCRYPTED(inode) ? 0 : tlfs_read_link(inode, &inode->i_link);
+	return TLFS_I(inode)->encrypted ? 0 : tlfs_read_link(inode, &inode->i_link);
 }
 
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len)
