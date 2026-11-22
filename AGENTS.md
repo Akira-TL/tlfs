@@ -21,3 +21,4 @@
 | 内核版的目标、总体结构、系统工作树、权限与测试计划（草稿） | [docs/kernel-design.md](docs/kernel-design.md) |
 | 改磁盘格式、树的修改规则、事务提交、`fsck.tlfs` 或测试 | [docs/on-disk.md](docs/on-disk.md) |
 | 用 xfstests 测试 | [docs/xfstests.md](docs/xfstests.md) |
+| 跑里程碑验收、看验收结果 | [docs/milestone-3.md](docs/milestone-3.md)、[docs/milestone-4.md](docs/milestone-4.md) |
