@@ -441,6 +441,8 @@ long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
 
 void tlfs_crypt_setup(struct super_block *sb);
 extern const struct inode_operations tlfs_crypt_symlink_inode_operations;
+int tlfs_sysfs_init(void);
+void tlfs_sysfs_exit(void);
 int tlfs_read_init(void);
 void tlfs_read_exit(void);
 void tlfs_verity_setup(struct super_block *sb);
