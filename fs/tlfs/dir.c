@@ -502,6 +502,8 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 
 	if (TLFS_BR(inode) != TLFS_BR(dir))
 		return -EBUSY;
+	if (tlfs_acl_system(inode))
+		return -EPERM;
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
 		tlfs_version_seal(inode);
 	return drop_entry(dir, dentry);
@@ -511,6 +513,8 @@ static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
 	if (TLFS_BR(d_inode(dentry)) != TLFS_BR(dir))
 		return -EBUSY;
+	if (tlfs_acl_system(d_inode(dentry)))
+		return -EPERM;
 	if (d_inode(dentry)->i_size)
 		return -ENOTEMPTY;
 	return drop_entry(dir, dentry);
@@ -636,6 +640,8 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		return -EXDEV;
 	if (TLFS_BR(old) != TLFS_BR(old_dir) || (new && TLFS_BR(new) != TLFS_BR(new_dir)))
 		return -EBUSY;
+	if (tlfs_acl_system(old) || (new && tlfs_acl_system(new)))
+		return -EPERM;
 	if (!(flags & RENAME_EXCHANGE) && new && S_ISDIR(new->i_mode) && new->i_size)
 		return -ENOTEMPTY;
 	buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
@@ -671,6 +677,7 @@ const struct inode_operations tlfs_dir_inode_operations = {
 	.rmdir = tlfs_rmdir,
 	.rename = tlfs_rename,
 	.tmpfile = tlfs_tmpfile,
+	.permission = tlfs_permission,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
 	.listxattr = tlfs_listxattr,

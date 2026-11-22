@@ -59,6 +59,7 @@
 #define TLFS_CONFLICT_KEY	17
 #define TLFS_SNAP_KEY		18
 #define TLFS_WORKTREE_KEY	19
+#define TLFS_ACL_KEY		20
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -381,6 +382,35 @@ struct tlfs_conflict {
 	char comm[16];
 	__le32 ours_len;
 	__le32 theirs_len;
+};
+
+#define TLFS_ACL_MAX		64
+#define TLFS_ACE_USER		1
+#define TLFS_ACE_GROUP		2
+#define TLFS_ACE_OWNER		3
+#define TLFS_ACE_OWNER_GROUP	4
+#define TLFS_ACE_EVERYONE	5
+#define TLFS_ACE_INHERIT	1
+#define TLFS_RIGHT_READ		1
+#define TLFS_RIGHT_WRITE	2
+#define TLFS_RIGHT_EXEC		4
+#define TLFS_RIGHT_LIST		8
+#define TLFS_RIGHT_DELETE	16
+#define TLFS_RIGHT_ADMIN	32
+#define TLFS_LEVEL_SYSTEM	5
+
+struct tlfs_ace {
+	__u8 kind;
+	__u8 flags;
+	__le16 rights;
+	__le32 id;
+};
+
+struct tlfs_acl {
+	__u8 level;
+	__u8 reserved;
+	__le16 count;
+	__le32 reserved1;
 };
 
 #define TLFS_XATTR_USER		1

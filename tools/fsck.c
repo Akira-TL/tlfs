@@ -508,6 +508,20 @@ static void check_xattr(struct ns *ns, const struct tlfs_key *key, const u8 *dat
 		report_ino(ns->c, key->objectid, "extended attribute item is malformed");
 }
 
+static void check_acl(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
+{
+	const struct tlfs_acl *acl = (const struct tlfs_acl *)data;
+	const struct tlfs_ace *e = (const struct tlfs_ace *)(acl + 1);
+	bool ok = !key->offset && size >= sizeof(*acl) && le16_to_cpu(acl->count) <= TLFS_ACL_MAX &&
+		  size == sizeof(*acl) + le16_to_cpu(acl->count) * sizeof(*e) && acl->level <= TLFS_LEVEL_SYSTEM;
+	u16 i;
+
+	for (i = 0; ok && i < le16_to_cpu(acl->count); i++)
+		ok = e[i].kind && e[i].kind <= TLFS_ACE_EVERYONE && !(e[i].flags & ~TLFS_ACE_INHERIT);
+	if (!ok)
+		report_ino(ns->c, key->objectid, "access control item is malformed");
+}
+
 static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_grave *g = (const struct tlfs_grave *)data;
@@ -672,6 +686,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			add_extent(ns, &key, data, size);
 		else if (key.type == TLFS_XATTR_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			check_xattr(ns, &key, data, size);
+		else if (key.type == TLFS_ACL_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+			check_acl(ns, &key, data, size);
 		else if (key.type == TLFS_GRAVE_KEY)
 			add_grave(ns, &key, data, size);
 		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)

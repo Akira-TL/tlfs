@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <grp.h>
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -750,7 +751,7 @@ static int run_as(char **argv)
 {
 	unsigned int id = (unsigned int)strtoul(argv[2], NULL, 0);
 
-	if (setgid(id) || setuid(id))
+	if (setgroups(0, NULL) || setgid(id) || setuid(id))
 		return fail("setuid %s", argv[2]);
 	execvp(argv[3], argv + 3);
 	return fail("exec %s", argv[3]);

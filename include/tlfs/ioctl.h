@@ -354,6 +354,25 @@ struct tlfs_merge_arg {
 	__u32 reserved;
 };
 
+#define TLFS_ACL_GET	1
+#define TLFS_ACL_SET	2
+#define TLFS_ACL_DROP	3
+
+struct tlfs_ace_info {
+	__u8 kind;
+	__u8 flags;
+	__u16 rights;
+	__u32 id;
+};
+
+struct tlfs_acl_arg {
+	__u32 op;
+	__u32 count;
+	__u32 level;
+	__u32 present;
+	__u64 entries;
+};
+
 struct tlfs_resolve_arg {
 	__u64 id;
 	__u32 choice;
@@ -378,6 +397,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_BRANCH		_IOWR('T', 0xee, struct tlfs_branch_arg)
 #define TLFS_IOC_WORKTREE	_IOWR('T', 0xef, struct tlfs_worktree_arg)
 #define TLFS_IOC_MERGE		_IOWR('T', 0xf0, struct tlfs_merge_arg)
+#define TLFS_IOC_ACL		_IOWR('T', 0xf1, struct tlfs_acl_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

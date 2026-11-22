@@ -31,6 +31,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	memset(ti->i_dquot, 0, sizeof(ti->i_dquot));
 	ti->reserved_quota = 0;
 	ti->changes = 0;
+	RCU_INIT_POINTER(ti->acl, NULL);
 	return &ti->vfs;
 }
 
@@ -44,6 +45,7 @@ void tlfs_free_inode(struct inode *inode)
 {
 	if (S_ISLNK(inode->i_mode))
 		kfree(inode->i_link);
+	tlfs_free_acl(inode);
 	kmem_cache_free(tlfs_inode_cache, TLFS_I(inode));
 }
 
@@ -68,6 +70,7 @@ void tlfs_inode_cache_exit(void)
 }
 
 static const struct inode_operations tlfs_file_inode_operations = {
+	.permission = tlfs_permission,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
 	.listxattr = tlfs_listxattr,
@@ -84,6 +87,7 @@ static const struct inode_operations tlfs_symlink_inode_operations = {
 };
 
 static const struct inode_operations tlfs_special_inode_operations = {
+	.permission = tlfs_permission,
 	.setattr = tlfs_setattr,
 	.getattr = tlfs_getattr,
 	.listxattr = tlfs_listxattr,
@@ -189,8 +193,13 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item item;
 
+	int err;
+
 	tlfs_fill_item(&item, inode);
-	return tlfs_op_put(op, &key, &item, sizeof(item), !create);
+	err = tlfs_op_put(op, &key, &item, sizeof(item), !create);
+	if (!err && create && rcu_access_pointer(TLFS_I(inode)->acl))
+		err = tlfs_op_put_acl(op, inode);
+	return err;
 }
 
 static int read_symlink(struct inode *inode)
@@ -311,6 +320,8 @@ struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
 		fill_inode(inode, &item);
 		if (S_ISLNK(inode->i_mode))
 			err = read_symlink(inode);
+		else
+			err = tlfs_load_acl(inode);
 	}
 	if (err) {
 		if (err == -EUCLEAN || err == -EOVERFLOW)
@@ -390,6 +401,12 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	if (TLFS_I(dir)->flags & FS_PROJINHERIT_FL) {
 		ti->projid = TLFS_I(dir)->projid;
 		ti->flags |= TLFS_I(dir)->flags & FS_PROJINHERIT_FL;
+	}
+	err = tlfs_inherit_acl(dir, inode);
+	if (err) {
+		make_bad_inode(inode);
+		iput(inode);
+		return ERR_PTR(err);
 	}
 	err = insert_inode_locked4(inode, inode_hash(ti->br, inode->i_ino), same_inode,
 				   &(struct inode_id){ ti->br, inode->i_ino });
@@ -506,6 +523,8 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 
 	if (err)
 		return err;
+	if (tlfs_acl_system(inode))
+		return -EPERM;
 	if (attr->ia_valid & ATTR_SIZE) {
 		inode_dio_wait(inode);
 		filemap_invalidate_lock(inode->i_mapping);
@@ -528,7 +547,10 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 	if (err)
 		return err;
 	setattr_copy(idmap, inode, attr);
-	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
+	err = tlfs_op_write_inode(&op, inode, false);
+	if (!err && (attr->ia_valid & ATTR_MODE))
+		err = tlfs_op_acl_chmod(&op, inode);
+	return tlfs_op_end(&op, err);
 }
 
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc)

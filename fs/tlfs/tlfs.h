@@ -152,6 +152,7 @@ struct tlfs_inode {
 	u64 changes;
 	struct dquot __rcu *i_dquot[MAXQUOTAS];
 	qsize_t reserved_quota;
+	struct tlfs_acl_mem __rcu *acl;
 };
 
 struct tlfs_heir {
@@ -408,6 +409,16 @@ void tlfs_log_free(struct tlfs_fs *fs);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
+
+struct tlfs_acl_arg;
+int tlfs_load_acl(struct inode *inode);
+void tlfs_free_acl(struct inode *inode);
+int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask);
+int tlfs_op_put_acl(struct tlfs_op *op, struct inode *inode);
+int tlfs_op_acl_chmod(struct tlfs_op *op, struct inode *inode);
+int tlfs_inherit_acl(struct inode *dir, struct inode *inode);
+bool tlfs_acl_system(struct inode *inode);
+long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
 int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa);
 int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct file_kattr *fa);
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,

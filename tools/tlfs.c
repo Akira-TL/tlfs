@@ -31,6 +31,8 @@ static int usage(void)
 			"       tlfs snapshot create|delete <name> <directory>\n"
 			"       tlfs snapshot list <any path on the volume>\n"
 			"       tlfs df <any path on the volume>\n"
+			"       tlfs acl get|drop <file>\n"
+			"       tlfs acl set [-l level] <kind:id:rights[+i]> ... <file>\n"
 			"       tlfs branch create [-p parent] <name> <any path on the volume>\n"
 			"       tlfs branch delete <name> <any path on the volume>\n"
 			"       tlfs branch list <any path on the volume>\n"
@@ -671,6 +673,113 @@ static int cmd_branch(int argc, char **argv)
 	return 0;
 }
 
+static const char *const ace_kinds[] = { "", "user", "group", "owner", "owner-group", "everyone" };
+static const char ace_rights[] = "rwxlda";
+
+static int parse_ace(const char *spec, struct tlfs_ace_info *e)
+{
+	char kind[16], rights[16] = "";
+	unsigned int id = 0, k;
+	const char *p = strchr(spec, ':'), *q = p ? strchr(p + 1, ':') : NULL;
+
+	if (!p || !q || (size_t)(p - spec) >= sizeof(kind) || strlen(q + 1) >= sizeof(rights))
+		return -1;
+	memcpy(kind, spec, p - spec);
+	kind[p - spec] = 0;
+	if (q > p + 1)
+		id = (unsigned int)strtoul(p + 1, NULL, 0);
+	strcpy(rights, q + 1);
+	memset(e, 0, sizeof(*e));
+	for (k = 1; k <= TLFS_ACE_EVERYONE && strcmp(kind, ace_kinds[k]); k++)
+		;
+	if (k > TLFS_ACE_EVERYONE)
+		return -1;
+	e->kind = (uint8_t)k;
+	e->id = id;
+	for (char *c = rights; *c; c++) {
+		const char *at = strchr(ace_rights, *c);
+
+		if (*c == '+' && c[1] == 'i' && !c[2]) {
+			e->flags |= TLFS_ACE_INHERIT;
+			break;
+		}
+		if (!at)
+			return -1;
+		e->rights |= (uint16_t)(1u << (at - ace_rights));
+	}
+	return 0;
+}
+
+static int acl_call(const char *path, struct tlfs_acl_arg *arg)
+{
+	int fd = open_file(path), rc = 0;
+
+	if (fd < 0)
+		return 1;
+	if (ioctl(fd, TLFS_IOC_ACL, arg)) {
+		fprintf(stderr, "tlfs: acl %s: %s\n", path, strerror(errno));
+		rc = 1;
+	}
+	close(fd);
+	return rc;
+}
+
+static int cmd_acl_get(const char *path)
+{
+	struct tlfs_ace_info e[TLFS_ACL_MAX];
+	struct tlfs_acl_arg arg = { .op = TLFS_ACL_GET, .count = TLFS_ACL_MAX, .entries = (uintptr_t)e };
+
+	if (acl_call(path, &arg))
+		return 1;
+	if (!arg.present) {
+		printf("no access control list\n");
+		return 0;
+	}
+	printf("level %u\n", arg.level);
+	for (unsigned int i = 0; i < arg.count; i++) {
+		char rights[8], *c = rights;
+
+		for (unsigned int b = 0; b < sizeof(ace_rights) - 1; b++)
+			if (e[i].rights & (1u << b))
+				*c++ = ace_rights[b];
+		*c = 0;
+		if (e[i].kind == TLFS_ACE_USER || e[i].kind == TLFS_ACE_GROUP)
+			printf("%s:%u:%s%s\n", ace_kinds[e[i].kind], e[i].id, rights,
+			       e[i].flags & TLFS_ACE_INHERIT ? "+i" : "");
+		else
+			printf("%s::%s%s\n", ace_kinds[e[i].kind], rights, e[i].flags & TLFS_ACE_INHERIT ? "+i" : "");
+	}
+	return 0;
+}
+
+static int cmd_acl(int argc, char **argv)
+{
+	struct tlfs_ace_info e[TLFS_ACL_MAX];
+	struct tlfs_acl_arg arg = { .op = TLFS_ACL_SET, .entries = (uintptr_t)e };
+	int i = 1;
+
+	if (argc == 2 && !strcmp(argv[0], "get"))
+		return cmd_acl_get(argv[1]);
+	if (argc == 2 && !strcmp(argv[0], "drop"))
+		return acl_call(argv[1], &(struct tlfs_acl_arg){ .op = TLFS_ACL_DROP });
+	if (strcmp(argv[0], "set") || argc < 3)
+		return usage();
+	if (argc >= 5 && !strcmp(argv[1], "-l")) {
+		arg.level = (uint32_t)strtoul(argv[2], NULL, 0);
+		i = 3;
+	}
+	if (argc - i - 1 > TLFS_ACL_MAX)
+		return usage();
+	for (; i < argc - 1; i++) {
+		if (parse_ace(argv[i], &e[arg.count])) {
+			fprintf(stderr, "tlfs: bad entry %s\n", argv[i]);
+			return 2;
+		}
+		arg.count++;
+	}
+	return acl_call(argv[argc - 1], &arg);
+}
+
 static int worktree_add(const char *branch, const char *src, const char *path)
 {
 	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_ADD };
@@ -903,6 +1012,8 @@ int main(int argc, char **argv)
 		return cmd_cat_snapshot(argv[3], argv[4]);
 	if (argc >= 4 && !strcmp(argv[1], "worktree"))
 		return cmd_worktree(argc - 2, argv + 2);
+	if (argc >= 4 && !strcmp(argv[1], "acl"))
+		return cmd_acl(argc - 2, argv + 2);
 	if (argc >= 4 && !strcmp(argv[1], "branch"))
 		return cmd_branch(argc - 2, argv + 2);
 	if (argc == 3 && !strcmp(argv[1], "df"))
