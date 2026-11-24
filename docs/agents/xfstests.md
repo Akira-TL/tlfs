@@ -34,7 +34,7 @@ scripts/xfstests.sh generic/001 generic/002
 TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003 tlfs/004
 ```
 
-脚本先把 `-g` 组展开成用例清单（xfstests 的 `generic/group.list` 加本仓的 `tlfs/group.list`），按历史用时（`logs/xfstests/times`，每轮结束后更新）从长到短装进 `TLFS_SHARDS` 份，使各份用时接近；每份起一台测试机（工作目录 `logs/xfstests/shard<N>`，内存默认 2G），同时最多运行 `TLFS_PARALLEL` 台（默认 4），本机负载高于核数一半时等负载降下来再开下一台，避免挤占本机其他工作；全部结束后汇总失败用例、未运行数和没有正常结束的分片；各分片的完整输出在 `logs/xfstests/shard<N>.log`。
+脚本先把 `-g` 组展开成用例清单（xfstests 的 `generic/group.list` 加本仓的 `tlfs/group.list`，去掉 `tests/xfstests/slow.list` 里的慢用例，见 [acceptance.md](acceptance.md)「慢用例」），按历史用时（`logs/xfstests/times`，每轮结束后更新）从长到短装进 `TLFS_SHARDS` 份，使各份用时接近；每份起一台测试机（工作目录 `logs/xfstests/shard<N>`，内存默认 2G），同时最多运行 `TLFS_PARALLEL` 台（默认 4），本机负载高于核数一半时等负载降下来再开下一台，避免挤占本机其他工作；全部结束后汇总失败用例、未运行数和没有正常结束的分片；各分片的完整输出在 `logs/xfstests/shard<N>.log`。
 
 结果：控制台中以 `tlfsxfs:` 开头的行就是 `check` 的输出；详细结果（每个用例的 `.full`、`.out.bad`、`.dmesg`）在 `logs/xfstests/run/results/`。xfstests 在每个用例后对测试与临时设备跑 `fsck.tlfs`，并检查内核日志里的警告。
 

@@ -80,7 +80,7 @@ expand_tests() {
       "$work/root/opt/xfstests/tests/generic/group.list"
     awk -v g="$g" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == g) { print "tlfs/" $1; break } }' \
       "$root/tests/xfstests/tlfs/group.list"
-  done
+  done | if [ -n "${TLFS_XFS_SLOW:-}" ]; then cat; else grep -vxF -f "$root/tests/xfstests/slow.list"; fi
 }
 
 plan_shards() {
