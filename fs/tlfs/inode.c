@@ -59,6 +59,7 @@ static void tlfs_inode_once(void *p)
 	struct tlfs_inode *ti = p;
 
 	inode_init_once(&ti->vfs);
+	init_rwsem(&ti->xattr_sem);
 }
 
 int tlfs_inode_cache_init(void)

@@ -160,6 +160,7 @@ struct tlfs_inode {
 	bool encrypted;
 	bool verity;
 	bool verity_building;
+	struct rw_semaphore xattr_sem;
 };
 
 struct tlfs_fname {

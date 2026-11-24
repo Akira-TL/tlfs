@@ -30,8 +30,8 @@ static bool same_name(const u8 *head, u16 size, u8 index, const char *name, u8 l
 	       !memcmp(x + 1, name, len);
 }
 
-static int xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode,
-		     const char *name, void *buffer, size_t size)
+static int read_value(const struct xattr_handler *handler, struct inode *inode, const char *name, void *buffer,
+		      size_t size)
 {
 	struct tlfs_branch *br = TLFS_BR(inode);
 	u8 index = handler->flags, len = strlen(name);
@@ -59,6 +59,17 @@ static int xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
 		done += got;
 	}
 	return value_len;
+}
+
+static int xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode,
+		     const char *name, void *buffer, size_t size)
+{
+	int ret;
+
+	down_read(&TLFS_I(inode)->xattr_sem);
+	ret = read_value(handler, inode, name, buffer, size);
+	up_read(&TLFS_I(inode)->xattr_sem);
+	return ret;
 }
 
 static int drop_parts(struct tlfs_op *op, u64 ino, u64 hash, u32 value_len)
@@ -117,9 +128,12 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	}
 	if (len == 0 || size > XATTR_SIZE_MAX)
 		return len ? -E2BIG : -EINVAL;
+	down_write(&TLFS_I(inode)->xattr_sem);
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
-	if (err)
+	if (err) {
+		up_write(&TLFS_I(inode)->xattr_sem);
 		return err;
+	}
 	err = tlfs_op_lookup(&op, &key, head, sizeof(head), &got);
 	exists = !err;
 	if (err == -ENOENT)
@@ -140,14 +154,15 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 		inode_set_ctime_current(inode);
 		err = tlfs_op_write_inode(&op, inode, false);
 	}
-	return tlfs_op_end(&op, err);
+	err = tlfs_op_end(&op, err);
+	up_write(&TLFS_I(inode)->xattr_sem);
+	return err;
 }
 
 static const char *const prefixes[] = { NULL, XATTR_USER_PREFIX, XATTR_TRUSTED_PREFIX, XATTR_SECURITY_PREFIX };
 
-ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
+static ssize_t list_names(struct inode *inode, char *buffer, size_t size)
 {
-	struct inode *inode = d_inode(dentry);
 	struct tlfs_key after = { inode->i_ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
 	u8 head[HEAD_ROOM];
 	size_t total = 0;
@@ -183,6 +198,17 @@ ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 		total += need;
 	}
 	return total;
+}
+
+ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
+{
+	struct inode *inode = d_inode(dentry);
+	ssize_t ret;
+
+	down_read(&TLFS_I(inode)->xattr_sem);
+	ret = list_names(inode, buffer, size);
+	up_read(&TLFS_I(inode)->xattr_sem);
+	return ret;
 }
 
 static bool trusted_list(struct dentry *dentry)
