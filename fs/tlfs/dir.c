@@ -303,7 +303,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	if (!buf)
 		return -ENOMEM;
 	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
-	err = tlfs_fname_setup(dir, &dentry->d_name, 0, n);
+	err = tlfs_meta_space(TLFS_FS(dir->i_sb)) ?: tlfs_fname_setup(dir, &dentry->d_name, 0, n);
 	if (!err && symname)
 		err = fscrypt_prepare_symlink(dir, symname, len, PATH_MAX, &link);
 	if (err) {
@@ -388,9 +388,13 @@ static int tlfs_symlink(struct mnt_idmap *idmap, struct inode *dir, struct dentr
 
 static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file *file, umode_t mode)
 {
-	struct inode *inode = tlfs_new_inode(idmap, dir, mode, 0);
+	struct inode *inode;
 	struct tlfs_op op;
-	int err;
+	int err = tlfs_meta_space(TLFS_FS(dir->i_sb));
+
+	if (err)
+		return err;
+	inode = tlfs_new_inode(idmap, dir, mode, 0);
 
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
@@ -429,7 +433,7 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 
 	if (TLFS_BR(inode) != TLFS_BR(dir))
 		return -EXDEV;
-	err = fscrypt_prepare_link(old, dir, dentry);
+	err = tlfs_meta_space(TLFS_FS(dir->i_sb)) ?: fscrypt_prepare_link(old, dir, dentry);
 	if (err)
 		return err;
 	buf = kmalloc(TLFS_MAX_ITEM + sizeof(*n), GFP_NOFS);

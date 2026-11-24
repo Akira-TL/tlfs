@@ -110,6 +110,11 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	u16 got;
 	int err;
 
+	if (value) {
+		err = tlfs_meta_space(TLFS_FS(inode->i_sb));
+		if (err)
+			return err;
+	}
 	if (len == 0 || size > XATTR_SIZE_MAX)
 		return len ? -E2BIG : -EINVAL;
 	err = tlfs_op_begin(TLFS_BR(inode), &op);

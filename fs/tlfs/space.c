@@ -393,6 +393,13 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
 }
 
+int tlfs_meta_space(struct tlfs_fs *fs)
+{
+	s64 half = (s64)fs->reserve_blocks / 2;
+
+	return tlfs_avail_after_commit(fs, -half + 1) > -half ? 0 : -ENOSPC;
+}
+
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)
 {
 	s64 avail = tlfs_avail_blocks(fs);

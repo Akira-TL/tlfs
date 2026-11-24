@@ -25,3 +25,14 @@ free1=$(df -k "$MNT" | awk 'NR==2 { print $4 }')
 [ "$free1" -ge $((free0 - 512)) ] ||
 	fail "expected about $free0 KiB available, got $free1: free space after removing everything"
 umount "$MNT" || fail "second umount failed"
+fresh
+mount -t tlfs "$DISK" "$MNT" || fail "mount for the small-file fill failed"
+before=$(dmesg | wc -l)
+dd if=/dev/zero of="$MNT/fill" bs=1M count=100 2>/dev/null
+mkdir "$MNT/m" && tlfs-test many "$MNT/m" 20000 >/tmp/many.out 2>&1
+if dmesg | tail -n +$((before + 1)) | grep -E "transaction aborted|writeback error"; then
+  fail "filling with small files aborted a transaction"
+fi
+touch "$MNT/probe" 2>/dev/null
+rm -rf "$MNT/m" "$MNT/fill" "$MNT/probe" && sync || fail "freeing space after the small-file fill failed"
+umount "$MNT" && fsck.tlfs "$DISK" || fail "fsck after the small-file fill"
