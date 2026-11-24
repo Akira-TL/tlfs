@@ -397,6 +397,16 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	return true;
 }
 
+static bool gone(struct inode *inode)
+{
+	return READ_ONCE(TLFS_FS(inode->i_sb)->shutdown);
+}
+
+static bool broken(struct inode *inode)
+{
+	return gone(inode) || READ_ONCE(TLFS_FS(inode->i_sb)->error);
+}
+
 static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct folio *folio, u64 pos,
 				    unsigned int len, u64 end_pos)
 {
@@ -405,7 +415,7 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 	u64 start, got;
 	int err;
 
-	if (READ_ONCE(TLFS_FS(inode->i_sb)->shutdown))
+	if (broken(inode))
 		return -EIO;
 	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
 	    !map_in_place(inode, pos, map)) {
@@ -658,11 +668,6 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	return tlfs_op_end(&op, err);
 }
 
-static bool gone(struct inode *inode)
-{
-	return READ_ONCE(TLFS_FS(inode->i_sb)->shutdown);
-}
-
 static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -691,7 +696,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	loff_t pos;
 	ssize_t ret;
 
-	if (gone(inode))
+	if (broken(inode))
 		return -EIO;
 	inode_lock(inode);
 	pos = iocb->ki_pos;
@@ -733,6 +738,8 @@ static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 	struct inode *inode = file_inode(vmf->vma->vm_file);
 	vm_fault_t ret;
 
+	if (broken(inode))
+		return VM_FAULT_SIGBUS;
 	sb_start_pagefault(inode->i_sb);
 	tlfs_mark_unsealed(inode);
 	file_update_time(vmf->vma->vm_file);
