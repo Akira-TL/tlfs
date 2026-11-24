@@ -36,6 +36,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->encrypted = false;
 	ti->verity = false;
 	ti->verity_building = false;
+	atomic64_set(&ti->map_seq, 0);
 	return &ti->vfs;
 }
 

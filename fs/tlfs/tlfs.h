@@ -161,6 +161,7 @@ struct tlfs_inode {
 	bool verity;
 	bool verity_building;
 	struct rw_semaphore xattr_sem;
+	atomic64_t map_seq;
 };
 
 struct tlfs_fname {

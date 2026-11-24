@@ -84,6 +84,7 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 	struct tlfs_ext x;
 	int err;
 
+	atomic64_inc(&TLFS_I(inode)->map_seq);
 	for (;;) {
 		u64 lo, hi;
 
@@ -179,6 +180,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	u64 block = pos >> TLFS_BLOCK_SHIFT, end = (pos + length + TLFS_BLOCK_SIZE - 1) >> TLFS_BLOCK_SHIFT;
 	bool write = flags & (IOMAP_WRITE | IOMAP_ZERO);
 	struct iomap *map = write ? srcmap : iomap;
+	u64 seq = atomic64_read(&TLFS_I(inode)->map_seq);
 	struct tlfs_ext x;
 	int err = tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x);
 
@@ -194,6 +196,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	map->bdev = inode->i_sb->s_bdev;
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
+	map->validity_cookie = seq;
 	if (!err && x.first <= block) {
 		extend(TLFS_BR(inode), inode->i_ino, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
@@ -241,6 +244,7 @@ static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 
 static int mark_written(struct tlfs_op *op, struct inode *inode, u64 first, u64 end)
 {
+	atomic64_inc(&TLFS_I(inode)->map_seq);
 	while (first < end) {
 		struct tlfs_ext x;
 		u64 hi, tail;
@@ -295,6 +299,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	} else if (count) {
 		err = mark_written(op, inode, first, first + count);
 	}
+	atomic64_inc(&TLFS_I(inode)->map_seq);
 	if (count)
 		TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
 						  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
@@ -590,7 +595,13 @@ static int write_read_range(const struct iomap_iter *iter, struct folio *folio, 
 			      pos);
 }
 
+static bool map_valid(struct inode *inode, const struct iomap *iomap)
+{
+	return iomap->validity_cookie == (u64)atomic64_read(&TLFS_I(inode)->map_seq);
+}
+
 const struct iomap_write_ops tlfs_write_ops = {
+	.iomap_valid = map_valid,
 	.read_folio_range = write_read_range,
 };
 
