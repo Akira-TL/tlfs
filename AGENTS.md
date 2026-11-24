@@ -8,7 +8,7 @@
 - 行管理的设计以 [docs/agents/design.md](docs/agents/design.md) 为准，内核版的总体设计见 [docs/agents/kernel-design.md](docs/agents/kernel-design.md)；改设计先和用户确认，再同步改文档。
 - 代码不写注释，说明写进 `docs/agents/`。
 - 内核代码遵守内核编码风格（`scripts/checkpatch.pl`）。
-- 仓库在内网 Gitea（`origin` = `ssh://git@gitea.dopamine:2333/AC/tlfs.git`），远端只有 `main`，不推别的分支，不强制推送。
+- 仓库在 GitHub 私有仓库（`origin` = `git@github.com:Akira-TL/tlfs.git`），远端只有 `main`，不推别的分支，不强制推送。
 - 提交信息 `<TYPE>: (<SCOPE>) <英文说明>`（`TYPE` 为 `FIX`、`FEAT`、`REFACTOR`、`TEST`、`DOCS`、`CHORE`），只暂存自己改的路径。
 - 早期的 Rust FUSE 演示已删，在 Git 历史 `d28366f` 及之前可查。
 
