@@ -22,6 +22,8 @@ static struct attribute *feature_attrs[] = {
 
 static umode_t feature_visible(struct kobject *kobj, struct attribute *attr, int n)
 {
+	if (!TLFS_NEW_IO)
+		return 0;
 	if (attr == &encryption_attr.attr)
 		return IS_ENABLED(CONFIG_FS_ENCRYPTION) ? attr->mode : 0;
 	return IS_ENABLED(CONFIG_FS_VERITY) ? attr->mode : 0;

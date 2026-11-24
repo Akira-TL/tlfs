@@ -162,7 +162,7 @@ static __maybe_unused struct page *read_page(struct inode *inode, pgoff_t index)
 	return page;
 }
 
-#ifdef CONFIG_FS_VERITY
+#if defined(CONFIG_FS_VERITY) && TLFS_NEW_IO
 static const struct fsverity_operations verityops = {
 	.begin_enable_verity = begin_enable,
 	.end_enable_verity = end_enable,

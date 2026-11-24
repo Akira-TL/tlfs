@@ -61,6 +61,13 @@
 - 身份、上下级、Agent 组、保护级别、授权记录与特权都向 tlkernel 的安全模块查询；tlfs 保持树外模块，不依赖内核核心补丁。
 - 访问控制列表、级别与配额已实现，见 [on-disk.md](on-disk.md)「访问控制」「配额」。
 
+## 支持的内核版本
+
+- 同一份源码支持 7.3（主要测试目标，开启加密、完整性与内存错误检测）和 6.18（tlkernel，Linux 长期支持版本）。版本差异集中在 `fs/tlfs/compat.h`：`TLFS_NEW_IO` 为 6.19 起的新 iomap 读接口；`linux/fs_dirent.h` 有才包含；6.18 公共头里没有的强制下线 ioctl 常量自行定义（与 xfstests 的 `godown` 同号）。其余差异就地按 `TLFS_NEW_IO` 区分（6.18 的 `create` 回调多一个 `excl` 参数；`i_ino` 打印时转成 `u64`）。
+- 6.18 上不启用加密与完整性：那一版的 iomap 没有可定制的读回调，挂不上加密上下文、也不能在读完成时校验；`/sys/fs/tlfs/features` 不报告这两项，相关 ioctl 返回不支持，`crypt`、`verity` 用例按特性文件跳过。
+- 内核开了模块签名（`CONFIG_MODULE_SIG`）且构建目录里有 `certs/signing_key.pem` 时，`scripts/build.sh` 用它给模块签名（tlkernel 强制签名）。内核自带 tlkernel 安全模块（`CONFIG_SECURITY_TL=y`）时不编测试用的替身模块，`agent` 用例跳过。
+- 在 tlkernel 上跑用例：`TLFS_KBUILD=<tlkernel 的构建目录> scripts/build.sh`，再 `scripts/test.sh`（内核映像默认取构建目录里的 `bzImage`）。
+
 ## 测试与成熟度
 
 - xfstests 通用组全量回归（ext4、XFS、Btrfs 用同一套）；fsstress、fsx 压力测试；`dm-log-writes` 记录写入并在每个刷写点重放检查崩溃一致性；syzkaller 模糊测试磁盘镜像与系统调用；测试内核常开 KASAN、lockdep、KCSAN。

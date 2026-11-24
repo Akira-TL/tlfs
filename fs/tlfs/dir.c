@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <linux/fs_dirent.h>
 #include <linux/slab.h>
 
 #include "tlfs.h"
@@ -366,7 +365,11 @@ fail:
 	return err;
 }
 
+#if TLFS_NEW_IO
 static int tlfs_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
+#else
+static int tlfs_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode, bool excl)
+#endif
 {
 	return make(idmap, dir, dentry, mode | S_IFREG, 0, NULL);
 }

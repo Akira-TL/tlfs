@@ -435,7 +435,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	err = insert_inode_locked4(inode, inode_hash(ti->br, inode->i_ino), same_inode,
 				   &(struct inode_id){ ti->br, inode->i_ino });
 	if (err) {
-		tlfs_err(dir->i_sb, "inode %llu already in use", inode->i_ino);
+		tlfs_err(dir->i_sb, "inode %llu already in use", (u64)inode->i_ino);
 		make_bad_inode(inode);
 		iput(inode);
 		return ERR_PTR(-EUCLEAN);
@@ -533,7 +533,7 @@ void tlfs_evict_inode(struct inode *inode)
 		inode_add_bytes(inode, bytes);
 
 		if (err && err != -EROFS)
-			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", inode->i_ino, err);
+			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", (u64)inode->i_ino, err);
 	}
 	clear_inode(inode);
 	dquot_drop(inode);

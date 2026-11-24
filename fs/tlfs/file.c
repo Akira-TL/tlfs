@@ -470,6 +470,7 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 	return iomap_writepages(&wpc);
 }
 
+#if TLFS_NEW_IO
 struct read_bio {
 	struct work_struct work;
 	struct bio bio;
@@ -556,6 +557,16 @@ void tlfs_read_exit(void)
 {
 	bioset_exit(&read_bioset);
 }
+#else
+int tlfs_read_init(void)
+{
+	return 0;
+}
+
+void tlfs_read_exit(void)
+{
+}
+#endif
 
 static void sync_done(struct bio *bio)
 {
@@ -605,6 +616,7 @@ const struct iomap_write_ops tlfs_write_ops = {
 	.read_folio_range = write_read_range,
 };
 
+#if TLFS_NEW_IO
 static int tlfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(folio->mapping->host), .cur_folio = folio };
@@ -619,6 +631,17 @@ static void tlfs_readahead(struct readahead_control *rac)
 
 	iomap_readahead(&tlfs_iomap_ops, &ctx, NULL);
 }
+#else
+static int tlfs_read_folio(struct file *file, struct folio *folio)
+{
+	return iomap_read_folio(folio, &tlfs_iomap_ops);
+}
+
+static void tlfs_readahead(struct readahead_control *rac)
+{
+	iomap_readahead(rac, &tlfs_iomap_ops);
+}
+#endif
 
 static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
 {

@@ -59,7 +59,7 @@ static bool __maybe_unused has_stable_inodes(struct super_block *sb)
 	return true;
 }
 
-#ifdef CONFIG_FS_ENCRYPTION
+#if defined(CONFIG_FS_ENCRYPTION) && TLFS_NEW_IO
 static const struct fscrypt_operations cryptops = {
 	.inode_info_offs = (int)offsetof(struct tlfs_inode, crypt_info) - (int)offsetof(struct tlfs_inode, vfs),
 	.is_block_based = 1,
