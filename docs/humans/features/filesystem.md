@@ -85,7 +85,7 @@ fsck.tlfs [-n] [-f] 设备
 
 ## 测试与成熟度
 
-成熟度靠标准测试积累：xfstests 的 quick、log 与 auto 组（含加密、完整性）和 tlfs 自己的用例、行管理与工作树的场景组（每个用例后 `fsck.tlfs` 干净），以及崩溃模拟和压力测试。已知失败只有 generic/417（扩展属性）。怎么构建和跑测试见 [上手教程](../tutorials/getting-started.md)，验收的组成与判定见 [acceptance.md](../../agents/acceptance.md)。
+成熟度靠标准测试积累：xfstests 的 quick、log 与 auto 组（含加密、完整性）和 tlfs 自己的用例、行管理与工作树的场景组（每个用例后 `fsck.tlfs` 干净），以及崩溃模拟和压力测试。带内存错误检测的测试内核上没有已知失败（少数用时超过 10 分钟的慢用例单独跑）。怎么构建和跑测试见 [上手教程](../tutorials/getting-started.md)，验收的组成与判定见 [acceptance.md](../../agents/acceptance.md)。
 
 ## 对开发者的接口
 

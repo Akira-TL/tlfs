@@ -16,9 +16,9 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 | 工作树场景组 | 4 | `tests/groups/worktree` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge` | `scripts/test.sh -g worktree`，2 台测试机 |
 | 工作树里的行管理 | 4 | 行管理场景组整组放在系统工作树里再跑一遍（`TLFS_IN_WORKTREE=1`：先建工作树，用例的根目录换成工作树，计数类检查放宽到允许工作树自身的开销） | `scripts/test.sh -g lines`，2 台测试机 |
 | 通用能力场景组 | 5 | `tests/groups/general` 的 5 个用例：`acl`、`agent`、`crypt`、`verity`、`xattrs`（加密与完整性要求内核开启 `CONFIG_FS_ENCRYPTION`、`CONFIG_FS_VERITY`） | `scripts/test.sh -g general`，2 台测试机 |
-| xfstests | 3（5 起改为 auto 组） | auto 与 log 组（含加密、完整性、配额、权限）和 tlfs/001 至 tlfs/004（见 [xfstests.md](xfstests.md)「tlfs 自己的用例」），去掉 `tests/xfstests/slow.list` 里的慢用例；已知失败只有 generic/417（扩展属性） | `scripts/xfstests.sh`，按记录的用时分片并行 |
+| xfstests | 3（5 起改为 auto 组） | auto 与 log 组（含加密、完整性、配额、权限）和 tlfs/001 至 tlfs/004（见 [xfstests.md](xfstests.md)「tlfs 自己的用例」），去掉 `tests/xfstests/slow.list` 里的慢用例；没有已知失败 | `scripts/xfstests.sh`，按记录的用时分片并行 |
 
-判定：场景组没有失败、没有内核告警；xfstests 除已知失败（`TLFS_KNOWN_FAILURES`，默认 `generic/417`）外没有新失败，并且每个分片都给出了汇总（分片超时不算通过）。
+判定：场景组没有失败、没有内核告警；xfstests 除已知失败（`TLFS_KNOWN_FAILURES`，默认为空）外没有新失败，并且每个分片都给出了汇总（分片超时不算通过）。
 
 分片数与并行台数：默认 64 片、同时 6 台、每台 3 核（`TLFS_SHARDS`、`TLFS_PARALLEL`、`TLFS_SMP`），在 pc4080 上跑（28 核）。同时开 8 台时用例变慢，会有分片超过 10 分钟。
 

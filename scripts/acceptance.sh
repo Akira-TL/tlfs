@@ -2,7 +2,7 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${TLFS_ACCEPT_DIR:-$root/logs/acceptance}
-known=${TLFS_KNOWN_FAILURES:-generic/417}
+known=${TLFS_KNOWN_FAILURES-}
 rm -rf "$out" && mkdir -p "$out"
 passed=1
 note() { echo "acceptance: $*" | tee -a "$out/summary.txt"; }
