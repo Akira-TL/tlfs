@@ -13,7 +13,7 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 | 组 | 内容 | 运行方式 |
 | --- | --- | --- |
 | 行管理场景组 | `tests/groups/lines` 的 12 个用例，同里程碑 3 | `scripts/test.sh -g lines`，2 台测试机 |
-| 工作树场景组 | `tests/groups/worktree` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge`，各自覆盖的内容见 `docs/on-disk.md` 的“测试”一节 | `scripts/test.sh -g worktree`，2 台测试机 |
+| 工作树场景组 | `tests/groups/worktree` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge`，各自覆盖的内容见 `docs/agents/on-disk.md` 的“测试”一节 | `scripts/test.sh -g worktree`，2 台测试机 |
 | 工作树里的行管理 | 行管理场景组整组放在系统工作树里再跑一遍（`TLFS_IN_WORKTREE=1`：先建工作树，用例的根目录换成工作树，计数类检查放宽到允许工作树自身的开销） | `scripts/test.sh -g lines`，2 台测试机 |
 | xfstests | quick 与 log 组、generic/620、tlfs/001 至 tlfs/004（tlfs/004 在 `dm-log-writes` 上逐点重放工作树新建、修改、合并）；已知失败只有 generic/417（扩展属性，属里程碑 5） | `scripts/xfstests.sh` |
 

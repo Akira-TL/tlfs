@@ -7,7 +7,10 @@ work=${TLFS_XFSTESTS:-$root/../logs/xfstests}
 image="$work/root.img"
 
 setup() {
-  [ -d "$work/root/usr" ] || { echo "missing $work/root; create it with debootstrap first (docs/xfstests.md)"; exit 1; }
+  if [ ! -d "$work/root/usr" ]; then
+    echo "missing $work/root; create it with debootstrap first (docs/agents/xfstests.md)"
+    exit 1
+  fi
   [ -d "$work/src" ] || git clone --depth 1 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git "$work/src"
   git -C "$work/src" diff --quiet || git -C "$work/src" checkout -- .
   git -C "$work/src" apply "$root/tests/xfstests/tlfs.patch"

@@ -6,7 +6,7 @@
 TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/acceptance.sh
 ```
 
-（里程碑 4 起这个脚本还会跑系统工作树场景组与工作树模式下的行管理场景组，见 `docs/milestone-4.md`。）
+（里程碑 4 起这个脚本还会跑系统工作树场景组与工作树模式下的行管理场景组，见 `docs/agents/milestone-4.md`。）
 
 ```
 ```
@@ -17,8 +17,8 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 
 | 组 | 内容 | 运行方式 |
 | --- | --- | --- |
-| 行管理场景组 | `tests/groups/lines` 列出的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 `docs/on-disk.md` 的“测试”一节。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g lines`，分给 2 台测试机 |
-| xfstests | quick 与 log 组、generic/620 和 tlfs 自带的三个用例，按记录的用时分成 16 片，同时开 4 台、每台 4 核（试过 8 台各 2 核，用例变慢，一半分片超过 10 分钟）；已知失败只有 generic/417（扩展属性，属里程碑 5） | `scripts/xfstests.sh`，见 `docs/xfstests.md` |
+| 行管理场景组 | `tests/groups/lines` 列出的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 `docs/agents/on-disk.md` 的“测试”一节。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g lines`，分给 2 台测试机 |
+| xfstests | quick 与 log 组、generic/620 和 tlfs 自带的三个用例，按记录的用时分成 16 片，同时开 4 台、每台 4 核（试过 8 台各 2 核，用例变慢，一半分片超过 10 分钟）；已知失败只有 generic/417（扩展属性，属里程碑 5） | `scripts/xfstests.sh`，见 `docs/agents/xfstests.md` |
 | 逐点重放 | xfstests 里的 tlfs/001（fsstress 负载，默认全部文件带版本）、tlfs/002（四个文件并发 fsx、每次 `fsync` 后重放核对内容）、tlfs/003（改动组、回退、快照、未解决冲突、全部清理），在 `dm-log-writes` 上逐个强制落盘点重放、挂载、跑 `fsck.tlfs` | 随 xfstests 一起跑 |
 
 判定：场景组没有失败、没有内核告警；xfstests 除已知失败外没有新失败，并且每个分片都给出了汇总（分片超时不算通过）。
