@@ -1,6 +1,6 @@
 # 用 xfstests 测试 tlfs
 
-xfstests 需要完整的用户态工具（bash、xfs_io、attr、acl 等），busybox 测试机不够用。这里用一个最小 Ubuntu 24.04 根文件系统做成 ext4 镜像，测试机从它启动，在里面跑 xfstests。所有产物放在总仓 `logs/xfstests/`（可用 `TLFS_XFSTESTS` 改），不进 Git。
+xfstests 需要完整的用户态工具（bash、xfs_io、attr、acl 等），busybox 测试机不够用。这里用一个最小 Ubuntu 24.04 根文件系统做成 ext4 镜像，测试机从它启动，在里面跑 xfstests。所有产物放在仓库上一级的 `logs/xfstests/`（`scripts/xfstests.sh` 的默认值，可用 `TLFS_XFSTESTS` 改），不进 Git。
 
 ## 一次性准备
 
@@ -46,30 +46,13 @@ TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002
 
 测试机环境的两点约定：启动脚本补上 `/dev/fd` 等链接（xfstests 用 bash 的进程替换）；运行 udevd 供 `udevadm wait` 判断设备就绪，同时在 `PATH` 最前放一个给 `dmsetup` 加 `--noudevsync` 的包装，因为这个环境里 udev 规则调用 `dmsetup udevcomplete` 会失败，不加的话 `dmsetup create` 会一直等。
 
-## quick 组现状（2026-11-19）
-
-650 个用例：适用的 138 个全部通过，512 个跳过，用时约 27 分钟。每个用例后 `fsck.tlfs` 干净，内核日志无警告。
-
-跳过的原因与归属：
-
-| 原因 | 用例数 | 归属 |
-| --- | --- | --- |
-| 不支持共享区段复制（reflink）、去重 | 158 | 写时复制共享，随系统工作树一类能力实现 |
-| 需要 dm-flakey 模拟掉电 | 57 | 测试内核未开该目标；这些用例主要验证 `fsync` 的崩溃一致性，归里程碑 2 |
-| 预分配、打洞、置零、折叠、插入（`fallocate` 一族） | 72 | 未实现 |
-| 加密、配额、扩展属性、ACL、fsverity | 90 | 里程碑 5 |
-| 强制下线（shutdown）、冻结 | 20 | 未实现 |
-| 交换文件、区段报告（fiemap）、`O_TMPFILE`、NFS 导出、文件属性标志（chattr）、改标签、碎片整理 | 约 40 | 未实现 |
-| DAX、透明大页、overlay、`scsi_debug`、`dm-snapshot`、原子写、`fio` 的 libaio 引擎等 | 少量 | 测试环境或内核配置 |
-| 临时设备小于 16M 的按大小格式化 | 2 | `mkfs.tlfs` 的最小卷大小 |
-
 ## 测试内核配置
 
-测试内核（`logs/kbuild-tlfs`，ackernel 7.3.5，x86_64_defconfig 加 kvm_guest、KASAN、lockdep）在此基础上打开 xfstests 用来模拟掉电、记录写入和制造错误的设施，2026-11-19 起：
+测试内核（默认在仓库上一级的 `logs/kbuild-tlfs`，`TLFS_KBUILD` 可改；ackernel 7.3.5，x86_64_defconfig 加 kvm_guest、KASAN、lockdep）在此基础上打开 xfstests 用来模拟掉电、记录写入和制造错误的设施：
 
 ```bash
 cd ../logs/kbuild-tlfs
-../../.worktrees/ackernel-tlfs/scripts/config --file .config -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
+<ackernel 源码树>/scripts/config --file .config -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
   -e DM_DELAY -e DM_THIN_PROVISIONING -e DM_DUST -m SCSI_DEBUG -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS \
   -e FAIL_MAKE_REQUEST
 make olddefconfig && make -j8 bzImage modules
