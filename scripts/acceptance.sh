@@ -24,11 +24,11 @@ scenarios() {
 scenarios lines lines ""
 scenarios worktree worktree ""
 scenarios lines-in-worktree lines 1
+scenarios general general ""
 
 start=$(date +%s)
-export TLFS_SHARDS=${TLFS_SHARDS:-16} TLFS_PARALLEL=${TLFS_PARALLEL:-4} TLFS_SMP=${TLFS_SMP:-4}
-bash "$root/scripts/xfstests.sh" \
-  -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003 tlfs/004 >"$out/xfstests.log" 2>&1
+export TLFS_SHARDS=${TLFS_SHARDS:-64} TLFS_PARALLEL=${TLFS_PARALLEL:-6} TLFS_SMP=${TLFS_SMP:-3}
+bash "$root/scripts/xfstests.sh" -g auto -g log tlfs/001 tlfs/002 tlfs/003 tlfs/004 >"$out/xfstests.log" 2>&1
 grep -h "^tlfsxfs: [0-9]* test\|^tlfsxfs: Failures\|^tlfsxfs: not run" "$out/xfstests.log" |
   sed 's/^/  /' | tee -a "$out/summary.txt"
 failed=$(sed -n 's/^tlfsxfs: Failures: //p' "$out/xfstests.log" | tr ' ' '\n' | grep . |
