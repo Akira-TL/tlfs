@@ -162,11 +162,11 @@ ssize_t tlfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != inode->i_ino || key.type != TLFS_XATTR_KEY)))
 			break;
+		if (err && err != -EOVERFLOW)
+			return err;
 		after = key;
 		if ((key.offset & 0xff) || err == -EOVERFLOW)
 			continue;
-		if (err)
-			return err;
 		if (got < sizeof(*x) || got != sizeof(*x) + x->name_len || !x->index || x->index > 3)
 			return -EUCLEAN;
 		if (x->index == TLFS_XATTR_TRUSTED && !capable(CAP_SYS_ADMIN))
