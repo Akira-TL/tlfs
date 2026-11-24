@@ -31,7 +31,7 @@ cp "$busybox" bin/busybox
 tools="$root/logs/build/tools"
 cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" "$tools/tlfs-debug" "$tools/tlfs" bin/
 cp "$root/fs/tlfs/tlfs.ko" tlfs.ko
-cp "$root/tests/tl-stub/tl_stub.ko" tl_stub.ko
+[ ! -f "$root/tests/tl-stub/tl_stub.ko" ] || cp "$root/tests/tl-stub/tl_stub.ko" tl_stub.ko
 cp "$root/tests/lib.sh" lib.sh
 [ -n "${TLFS_EXTRA:-}" ] && cp -r "$TLFS_EXTRA"/. extra/
 if [ $# -gt 0 ]; then

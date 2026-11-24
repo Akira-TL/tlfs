@@ -1,6 +1,7 @@
 . /lib.sh
 DISK=/dev/vdb
 P=/sys/module/tl_stub/parameters
+[ -f /tl_stub.ko ] || { echo "skipped: the kernel has the real tl functions, no stand-in"; exit 0; }
 rmmod tlfs && insmod /tl_stub.ko boss=2 worker=3 && insmod /tlfs.ko || fail "loading the stand-in failed"
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"

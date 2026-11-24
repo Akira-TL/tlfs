@@ -1,4 +1,5 @@
 . /lib.sh
+[ -e /sys/fs/tlfs/features/verity ] || { echo "skipped: no verity support in this kernel"; exit 0; }
 DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
