@@ -1,4 +1,4 @@
-# 作为通用文件系统：一致性、挂载、权限与配额
+# 作为通用文件系统：一致性、挂载、权限、配额、加密与完整性
 
 与 docs/agents 同步于 2026-11-24
 
@@ -53,6 +53,17 @@ tlfs 的权限设计服务于 tlkernel（Dopame 的实验性内核）的 Agent �
 - **只计各文件的当前内容，历史不计**；每个分支各算一份。超额时写入返回 `EDQUOT`、新建失败。
 - 项目号可经 `FS_IOC_FSSETXATTR` 设置；带 `FS_PROJINHERIT_FL` 的目录里新建的对象继承项目号。
 
+## 加密
+
+- 用内核标准的文件加密（`fscrypt`）：给空目录设加密策略后，里面的文件内容、文件名、符号链接目标都加密，用 `fscryptctl` 一类标准工具设策略、加删钥匙。需要内核开启 `CONFIG_FS_ENCRYPTION`。
+- 没有钥匙时能列目录（名字显示为编码名）、能删除，不能读内容、不能新建或改名。
+- **加密文件不做按行记录**，按块的版本历史照常保留（磁盘上都是密文），旧版本只有加了钥匙才能读。分支合并时两边都改过的加密文件整文件记冲突。
+
+## 完整性
+
+- 用内核标准的文件完整性校验（`fsverity`）：对文件开启后它变成只读，之后每次读都按默克尔树校验，磁盘上被改过的块读出报错。用 `fsverity` 工具开启和查看摘要。需要内核开启 `CONFIG_FS_VERITY`。
+- 开启完整性的文件不能追加、截断、回退版本或被分支合并改写；可以改名、删除。
+
 ## 其他标准接口
 
 - `O_TMPFILE` 临时文件（崩溃后回收，`linkat` 起名后保留）。
@@ -74,8 +85,8 @@ fsck.tlfs [-n] [-f] 设备
 
 ## 测试与成熟度
 
-成熟度靠标准测试积累：xfstests 的 quick 与 log 组和 tlfs 自己的用例、行管理与工作树的场景组（每个用例后 `fsck.tlfs` 干净），以及崩溃模拟和压力测试。已知失败只有 generic/417（扩展属性）。怎么构建和跑测试见 [上手教程](../tutorials/getting-started.md)，验收的组成与判定见 [acceptance.md](../../agents/acceptance.md)。
+成熟度靠标准测试积累：xfstests 的 quick、log 与 auto 组（含加密、完整性）和 tlfs 自己的用例、行管理与工作树的场景组（每个用例后 `fsck.tlfs` 干净），以及崩溃模拟和压力测试。已知失败只有 generic/417（扩展属性）。怎么构建和跑测试见 [上手教程](../tutorials/getting-started.md)，验收的组成与判定见 [acceptance.md](../../agents/acceptance.md)。
 
 ## 对开发者的接口
 
-总体结构与权限模型见 [kernel-design.md](../../agents/kernel-design.md)，各项实现见 [on-disk.md](../../agents/on-disk.md)「事务提交（内核）」「日志（单文件 fsync）」「扩展属性」「配额」「访问控制」「其他文件接口」「空间」「挂载选项」「强制下线与冻结」「`fsck.tlfs`」，xfstests 见 [xfstests.md](../../agents/xfstests.md)。
+总体结构与权限模型见 [kernel-design.md](../../agents/kernel-design.md)，各项实现见 [on-disk.md](../../agents/on-disk.md)「事务提交（内核）」「日志（单文件 fsync）」「扩展属性」「配额」「访问控制」「加密」「完整性」「其他文件接口」「空间」「挂载选项」「强制下线与冻结」「`fsck.tlfs`」，xfstests 见 [xfstests.md](../../agents/xfstests.md)。
