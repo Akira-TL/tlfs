@@ -166,10 +166,11 @@ static void extend(struct tlfs_branch *br, u64 ino, struct tlfs_ext *x, u64 end)
 		x->count += y.count;
 }
 
-static bool prealloc_in_place(struct inode *inode, const struct tlfs_ext *x, u64 block)
+static bool prealloc_in_place(struct inode *inode, const struct tlfs_ext *x, u64 block, u64 *end)
 {
+	*end = min3(*end, block + TLFS_WRITE_CHUNK, x->first + x->count);
 	return (x->flags & TLFS_EXTENT_UNWRITTEN) &&
-	       tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr + block - x->first, x->first + x->count - block);
+	       tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr + block - x->first, *end - block);
 }
 
 static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
@@ -183,7 +184,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 
 	if (err && err != -ENOENT)
 		return err;
-	if ((flags & IOMAP_WRITE) && !(!err && x.first <= block && prealloc_in_place(inode, &x, block))) {
+	if ((flags & IOMAP_WRITE) && !(!err && x.first <= block && prealloc_in_place(inode, &x, block, &end))) {
 		s64 avail = tlfs_avail_after_commit(TLFS_FS(inode->i_sb), 1);
 
 		if (avail <= 0)
@@ -381,7 +382,7 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 
 	if (tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x) || x.first > block)
 		return false;
-	n = x.first + x.count - block;
+	n = min_t(u64, x.first + x.count - block, TLFS_WRITE_CHUNK);
 	if (!(x.flags & TLFS_EXTENT_UNWRITTEN) &&
 	    (!(TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_kept(inode, x.flags)))
 		return false;
