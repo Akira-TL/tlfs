@@ -72,3 +72,5 @@ make olddefconfig && make -j8 bzImage modules
 | `tlfs/002` | 在 `generic/455` 的基础上换成多个非零种子、更多步数：四个文件并发 fsx，每次 `fsync` 打标记，重放到每个标记核对内容 | `TLFS_FSX_SEEDS`（默认 `11 22 33 44`，四个）、`TLFS_FSX_OPS`（默认 600：有了文件版本后每次 `fsync` 多一个版本事务，1000 步会超过 10 分钟） |
 
 运行脚本把以 `TLFS_REPLAY_`、`TLFS_FSX_` 开头的环境变量带进测试机。
+
+作业模式：设 `TLFS_JOB=<脚本>` 时，测试机启动后用 bash 跑这个脚本而不是 `check`，输出同样以 `tlfsxfs:` 开头写到控制台，测试盘、临时盘与 xfstests 的设备布局不变；`scripts/bench.sh` 用它跑性能对标（见 [performance.md](performance.md)）。
