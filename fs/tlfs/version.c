@@ -111,12 +111,20 @@ static int put_index(struct tlfs_op *op, u64 lineage, u64 version, u64 seq)
 	return err;
 }
 
-int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
+static void author_now(struct tlfs_author *by)
+{
+	by->uid = current_fsuid();
+	by->gid = current_fsgid();
+	by->pid = task_tgid_nr(current);
+	ktime_get_real_ts64(&by->time);
+	strscpy_pad(by->comm, current->comm);
+}
+
+static int put_version(struct tlfs_op *op, struct inode *inode, u64 group, const struct tlfs_author *by)
 {
 	struct tlfs_fs *fs = op->fs;
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_version_item item;
-	struct timespec64 now;
 	struct tlfs_key key;
 	u64 history;
 	int err = ensure_lineage(op, inode);
@@ -124,16 +132,15 @@ int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
 	if (err)
 		return err;
 	history = tlfs_new_oid(fs);
-	ktime_get_real_ts64(&now);
 	memset(&item, 0, sizeof(item));
 	item.size = cpu_to_le64(i_size_read(inode));
 	item.history = cpu_to_le64(history);
-	item.time.sec = cpu_to_le64(now.tv_sec);
-	item.time.nsec = cpu_to_le32(now.tv_nsec);
-	item.uid = cpu_to_le32(from_kuid(&init_user_ns, current_fsuid()));
-	item.gid = cpu_to_le32(from_kgid(&init_user_ns, current_fsgid()));
-	item.pid = cpu_to_le32(task_tgid_nr(current));
-	strscpy_pad(item.comm, current->comm);
+	item.time.sec = cpu_to_le64(by->time.tv_sec);
+	item.time.nsec = cpu_to_le32(by->time.tv_nsec);
+	item.uid = cpu_to_le32(from_kuid(&init_user_ns, by->uid));
+	item.gid = cpu_to_le32(from_kgid(&init_user_ns, by->gid));
+	item.pid = cpu_to_le32(by->pid);
+	strscpy_pad(item.comm, by->comm);
 	item.seq = cpu_to_le64(fs->next_seq);
 	item.group = cpu_to_le64(group);
 	key = (struct tlfs_key){ ti->lineage, TLFS_VERSION_KEY, ti->versions + 1 };
@@ -148,7 +155,15 @@ int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
 	return tlfs_op_write_inode(op, inode, false);
 }
 
-static int seal(struct inode *inode)
+int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
+{
+	struct tlfs_author by;
+
+	author_now(&by);
+	return put_version(op, inode, group, &by);
+}
+
+static int seal(struct inode *inode, const struct tlfs_author *by)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -165,7 +180,7 @@ static int seal(struct inode *inode)
 		tlfs_mark_unsealed(inode);
 		return err;
 	}
-	err = tlfs_op_end(&op, tlfs_op_seal(&op, inode, 0));
+	err = tlfs_op_end(&op, put_version(&op, inode, 0, by));
 	if (err)
 		tlfs_mark_unsealed(inode);
 	if (!err) {
@@ -178,10 +193,12 @@ static int seal(struct inode *inode)
 int tlfs_version_seal(struct inode *inode)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_author by;
 	int err;
 
+	author_now(&by);
 	mutex_lock(&ti->seal_mutex);
-	err = seal(inode);
+	err = seal(inode, &by);
 	mutex_unlock(&ti->seal_mutex);
 	return err;
 }
@@ -190,9 +207,15 @@ void tlfs_seal_later(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
+	bool queued;
 
-	if (!S_ISREG(inode->i_mode) || !test_bit(TLFS_UNSEALED, &ti->state) || (ti->flags & FS_NOCOW_FL) ||
-	    test_and_set_bit(TLFS_SEAL_QUEUED, &ti->state))
+	if (!S_ISREG(inode->i_mode) || !test_bit(TLFS_UNSEALED, &ti->state) || (ti->flags & FS_NOCOW_FL))
+		return;
+	mutex_lock(&ti->seal_mutex);
+	author_now(&ti->closer);
+	queued = test_and_set_bit(TLFS_SEAL_QUEUED, &ti->state);
+	mutex_unlock(&ti->seal_mutex);
+	if (queued)
 		return;
 	filemap_fdatawrite(inode->i_mapping);
 	spin_lock(&fs->seal_lock);
@@ -212,7 +235,7 @@ void tlfs_seal_settle(struct inode *inode)
 		return;
 	mutex_lock(&ti->seal_mutex);
 	if (test_bit(TLFS_SEAL_QUEUED, &ti->state)) {
-		seal(inode);
+		seal(inode, &ti->closer);
 		clear_bit(TLFS_SEAL_QUEUED, &ti->state);
 	}
 	mutex_unlock(&ti->seal_mutex);

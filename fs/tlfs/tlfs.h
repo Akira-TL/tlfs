@@ -139,6 +139,14 @@ struct tlfs_fs {
 	struct work_struct endio_work;
 };
 
+struct tlfs_author {
+	kuid_t uid;
+	kgid_t gid;
+	pid_t pid;
+	struct timespec64 time;
+	char comm[TASK_COMM_LEN];
+};
+
 struct tlfs_inode {
 	struct inode vfs;
 	struct tlfs_branch *br;
@@ -168,6 +176,7 @@ struct tlfs_inode {
 	struct rw_semaphore xattr_sem;
 	struct mutex seal_mutex;
 	struct list_head seal_link;
+	struct tlfs_author closer;
 	atomic64_t map_seq;
 };
 
