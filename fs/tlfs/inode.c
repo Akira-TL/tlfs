@@ -61,6 +61,8 @@ static void tlfs_inode_once(void *p)
 
 	inode_init_once(&ti->vfs);
 	init_rwsem(&ti->xattr_sem);
+	mutex_init(&ti->seal_mutex);
+	INIT_LIST_HEAD(&ti->seal_link);
 }
 
 int tlfs_inode_cache_init(void)
@@ -555,6 +557,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 	if (tlfs_acl_system(inode))
 		return -EPERM;
 	if (attr->ia_valid & ATTR_SIZE) {
+		tlfs_seal_settle(inode);
 		inode_dio_wait(inode);
 		filemap_invalidate_lock(inode->i_mapping);
 		err = tlfs_truncate(inode, attr->ia_size);

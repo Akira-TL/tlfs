@@ -148,7 +148,7 @@ int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group)
 	return tlfs_op_write_inode(op, inode, false);
 }
 
-int tlfs_version_seal(struct inode *inode)
+static int seal(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -173,6 +173,70 @@ int tlfs_version_seal(struct inode *inode)
 		tlfs_lines_queue(inode);
 	}
 	return err;
+}
+
+int tlfs_version_seal(struct inode *inode)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	int err;
+
+	mutex_lock(&ti->seal_mutex);
+	err = seal(inode);
+	mutex_unlock(&ti->seal_mutex);
+	return err;
+}
+
+void tlfs_seal_later(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	if (!S_ISREG(inode->i_mode) || !test_bit(TLFS_UNSEALED, &ti->state) || (ti->flags & FS_NOCOW_FL) ||
+	    test_and_set_bit(TLFS_SEAL_QUEUED, &ti->state))
+		return;
+	filemap_fdatawrite(inode->i_mapping);
+	ihold(inode);
+	spin_lock(&fs->seal_lock);
+	list_add_tail(&ti->seal_link, &fs->seal_list);
+	spin_unlock(&fs->seal_lock);
+	queue_work(system_unbound_wq, &fs->seal_work);
+}
+
+void tlfs_seal_settle(struct inode *inode)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	if (!test_bit(TLFS_SEAL_QUEUED, &ti->state))
+		return;
+	mutex_lock(&ti->seal_mutex);
+	if (test_bit(TLFS_SEAL_QUEUED, &ti->state)) {
+		seal(inode);
+		clear_bit(TLFS_SEAL_QUEUED, &ti->state);
+	}
+	mutex_unlock(&ti->seal_mutex);
+}
+
+void tlfs_seal_work(struct work_struct *work)
+{
+	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, seal_work);
+	struct tlfs_inode *ti;
+
+	for (;;) {
+		spin_lock(&fs->seal_lock);
+		ti = list_first_entry_or_null(&fs->seal_list, struct tlfs_inode, seal_link);
+		if (ti)
+			list_del_init(&ti->seal_link);
+		spin_unlock(&fs->seal_lock);
+		if (!ti)
+			return;
+		tlfs_seal_settle(&ti->vfs);
+		iput(&ti->vfs);
+	}
+}
+
+void tlfs_seal_flush(struct tlfs_fs *fs)
+{
+	flush_work(&fs->seal_work);
 }
 
 int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks)

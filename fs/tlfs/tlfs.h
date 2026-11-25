@@ -23,6 +23,7 @@ struct file_kattr;
 #define TLFS_COMMIT_SECS 5
 #define TLFS_WRITE_CHUNK 256
 #define TLFS_UNSEALED 0
+#define TLFS_SEAL_QUEUED 1
 #define TLFS_SAVE_WINDOW (10 * HZ)
 #define TLFS_MOVED_MAX 64
 #define TLFS_FL_MASK \
@@ -103,6 +104,9 @@ struct tlfs_fs {
 	struct list_head watchers;
 	struct mutex edit_lock;
 	struct work_struct lines_work;
+	struct work_struct seal_work;
+	spinlock_t seal_lock;
+	struct list_head seal_list;
 	u64 next_seq;
 	u64 history_limit;
 	u64 keep_versions;
@@ -162,6 +166,8 @@ struct tlfs_inode {
 	bool verity;
 	bool verity_building;
 	struct rw_semaphore xattr_sem;
+	struct mutex seal_mutex;
+	struct list_head seal_link;
 	atomic64_t map_seq;
 };
 
@@ -292,6 +298,10 @@ u64 tlfs_stamp(struct inode *inode, u64 flags);
 void tlfs_mark_unsealed(struct inode *inode);
 bool tlfs_kept(struct inode *inode, u64 flags);
 int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags);
+void tlfs_seal_later(struct inode *inode);
+void tlfs_seal_settle(struct inode *inode);
+void tlfs_seal_work(struct work_struct *work);
+void tlfs_seal_flush(struct tlfs_fs *fs);
 int tlfs_version_seal(struct inode *inode);
 int tlfs_op_seal(struct tlfs_op *op, struct inode *inode, u64 group);
 int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks);

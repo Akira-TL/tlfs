@@ -329,6 +329,7 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	if (!S_ISREG(inode->i_mode))
 		return -ENODEV;
 	inode_lock(inode);
+	tlfs_seal_settle(inode);
 	inode_dio_wait(inode);
 	err = file_modified(file);
 	if (!err && !keep && offset + len > i_size_read(inode))

@@ -98,6 +98,7 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 
 static int tlfs_sync_fs(struct super_block *sb, int wait)
 {
+	tlfs_seal_flush(TLFS_FS(sb));
 	if (sb_any_quota_loaded(sb))
 		dquot_writeback_dquots(sb, -1);
 	return tlfs_commit(TLFS_FS(sb));
@@ -117,6 +118,7 @@ static void tlfs_kill_sb(struct super_block *sb)
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
 	if (fs) {
+		tlfs_seal_flush(fs);
 		WRITE_ONCE(fs->stopping, true);
 		cancel_work_sync(&fs->lines_work);
 		tlfs_watch_detach(fs);
@@ -176,6 +178,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct super_block *sb = file_inode(file)->i_sb;
 	u32 flags;
 
+	if (cmd != FS_IOC_SHUTDOWN)
+		tlfs_seal_flush(TLFS_FS(sb));
 	switch (cmd) {
 	case FS_IOC_SHUTDOWN:
 		if (!capable(CAP_SYS_ADMIN))
@@ -338,6 +342,9 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
 	INIT_WORK(&fs->lines_work, tlfs_lines_work);
+	INIT_WORK(&fs->seal_work, tlfs_seal_work);
+	spin_lock_init(&fs->seal_lock);
+	INIT_LIST_HEAD(&fs->seal_list);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);

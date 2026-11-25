@@ -733,6 +733,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (broken(inode))
 		return -EIO;
 	inode_lock(inode);
+	tlfs_seal_settle(inode);
 	pos = iocb->ki_pos;
 	ret = generic_write_checks(iocb, from);
 	if (ret > 0) {
@@ -774,6 +775,7 @@ static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 
 	if (broken(inode))
 		return VM_FAULT_SIGBUS;
+	tlfs_seal_settle(inode);
 	sb_start_pagefault(inode->i_sb);
 	tlfs_mark_unsealed(inode);
 	file_update_time(vmf->vma->vm_file);
@@ -810,7 +812,7 @@ static int tlfs_file_open(struct inode *inode, struct file *file)
 static int tlfs_file_release(struct inode *inode, struct file *file)
 {
 	if (file->f_mode & FMODE_WRITE)
-		tlfs_version_seal(inode);
+		tlfs_seal_later(inode);
 	return 0;
 }
 
