@@ -355,6 +355,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_op = &tlfs_super_ops;
 	sb->s_export_op = &tlfs_export_ops;
 	sb->s_xattr = tlfs_xattr_handlers;
+	sb->s_flags |= SB_NOSEC;
 	tlfs_quota_setup(sb);
 	tlfs_crypt_setup(sb);
 	tlfs_verity_setup(sb);

@@ -619,6 +619,7 @@ static int keep_mtime(struct tlfs_op *op, struct inode *inode, const struct tlfs
 static int take_attrs(struct inode *inode, const struct tlfs_inode_item *it)
 {
 	inode->i_mode = le32_to_cpu(it->mode);
+	inode->i_flags &= ~S_NOSEC;
 	i_uid_write(inode, le32_to_cpu(it->uid));
 	i_gid_write(inode, le32_to_cpu(it->gid));
 	TLFS_I(inode)->flags = (u32)le64_to_cpu(it->flags) & TLFS_FL_MASK;
