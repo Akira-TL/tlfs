@@ -61,12 +61,28 @@ static struct rc_page *read_page(struct tlfs_fs *fs, u64 p, bool suspect, int *e
 	return rp;
 }
 
+#define READ_AHEAD 16
+
+static void read_ahead(struct tlfs_fs *fs, u64 p)
+{
+	u64 q;
+
+	for (q = p + 1; q <= p + READ_AHEAD && q < fs->rc_pages; q++)
+		if (!xa_load(&fs->rc_cache, q)) {
+			sb_breadahead(fs->sb, TLFS_RC_START + 2 * q);
+			sb_breadahead(fs->sb, TLFS_RC_START + 2 * q + 1);
+		}
+}
+
 static struct rc_page *page_of(struct tlfs_fs *fs, u64 b, u32 *i, int *err)
 {
 	struct rc_page *rp = xa_load(&fs->rc_cache, b / PER);
 
 	*i = b % PER;
-	return rp ? rp : read_page(fs, b / PER, false, err);
+	if (rp)
+		return rp;
+	read_ahead(fs, b / PER);
+	return read_page(fs, b / PER, false, err);
 }
 
 static void touch(struct tlfs_fs *fs, u64 b)
@@ -495,8 +511,21 @@ int tlfs_space_write_intent(struct tlfs_fs *fs)
 	return err;
 }
 
+#define WRITE_BATCH 64
+
+static int write_batch(struct buffer_head **bhs, unsigned int n)
+{
+	int err = tlfs_write_bhs(bhs, n);
+
+	while (n)
+		brelse(bhs[--n]);
+	return err;
+}
+
 int tlfs_space_write_pages(struct tlfs_fs *fs)
 {
+	struct buffer_head *bhs[WRITE_BATCH];
+	unsigned int n = 0;
 	struct rc_page *rp;
 	unsigned long p;
 	int err = 0;
@@ -506,8 +535,10 @@ int tlfs_space_write_pages(struct tlfs_fs *fs)
 		struct tlfs_rc_page *page;
 		u32 i;
 
-		if (!bh)
-			return -ENOMEM;
+		if (!bh) {
+			err = -ENOMEM;
+			break;
+		}
 		lock_buffer(bh);
 		page = (struct tlfs_rc_page *)bh->b_data;
 		memset(page, 0, TLFS_BLOCK_SIZE);
@@ -520,10 +551,13 @@ int tlfs_space_write_pages(struct tlfs_fs *fs)
 		tlfs_block_seal(page);
 		set_buffer_uptodate(bh);
 		unlock_buffer(bh);
-		err = err ?: tlfs_write_bhs(&bh, 1);
-		brelse(bh);
+		bhs[n++] = bh;
+		if (n == WRITE_BATCH) {
+			err = write_batch(bhs, n) ?: err;
+			n = 0;
+		}
 	}
-	return err;
+	return write_batch(bhs, n) ?: err;
 }
 
 void tlfs_space_discard(struct tlfs_fs *fs)
