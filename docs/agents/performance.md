@@ -5,7 +5,7 @@
 ## 怎么跑
 
 1. 编性能内核：`scripts/perf-kernel.sh <内核源码> <测试内核构建目录> <新构建目录>`，以测试内核的配置为底，关掉内存错误检测、锁与链表调试、故障注入等调试选项，打开 XFS 与 btrfs。性能数字只在这个内核上量，测试内核（带调试选项）上的用时不代表性能。
-2. 测试机根文件系统要有 `btrfs-progs`（[xfstests.md](xfstests.md) 的包列表已含；之前建的根文件系统补装 `sudo chroot <根目录> apt-get install -y btrfs-progs`，再跑一次 `scripts/xfstests.sh setup`）。
+2. 测试机根文件系统要有 `btrfs-progs`（[xfstests.md](xfstests.md) 的包列表已含；之前建的补装：有根目录时 `sudo chroot <根目录> apt-get install -y btrfs-progs` 后再跑一次 `scripts/xfstests.sh setup`；只有 `root.img` 时把它环回挂载，挂上 `proc`、换入宿主机的 `resolv.conf`，在里面同样 `apt-get install`，装完还原 `resolv.conf` 再卸载）。
 3. 用它编模块：`TLFS_KBUILD=<新构建目录> scripts/build.sh`。
 4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh`。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对 tlfs、ext4、XFS、btrfs 跑 `tests/bench/compare.sh`，汇总成对比表写到 `logs/bench/table.md`，四种文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大），一次约 7 分钟。
 
