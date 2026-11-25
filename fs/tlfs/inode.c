@@ -205,12 +205,13 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 {
 	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item item;
-
 	int err;
 
+	if (!create)
+		return tlfs_op_delay_inode(op, inode);
 	tlfs_fill_item(&item, inode);
-	err = tlfs_op_put(op, &key, &item, sizeof(item), !create);
-	if (!err && create && rcu_access_pointer(TLFS_I(inode)->acl))
+	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
+	if (!err && rcu_access_pointer(TLFS_I(inode)->acl))
 		err = tlfs_op_put_acl(op, inode);
 	return err;
 }
@@ -493,6 +494,7 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 	u16 size;
 	int err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
 
+	tlfs_delayed_forget(op->br, ino);
 	while (!err) {
 		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && key.objectid != ino)) {

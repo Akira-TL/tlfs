@@ -323,7 +323,9 @@ int tlfs_commit(struct tlfs_fs *fs)
 		up_write(&fs->commit_lock);
 		return 0;
 	}
-	err = tlfs_branches_save(fs);
+	err = tlfs_flush_all_inodes(fs);
+	if (!err)
+		err = tlfs_branches_save(fs);
 	if (!err)
 		err = sync_blockdev(fs->sb->s_bdev);
 	if (!err)

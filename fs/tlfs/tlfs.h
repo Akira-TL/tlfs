@@ -64,6 +64,8 @@ struct tlfs_branch {
 	struct xarray name_changed;
 	struct xarray vers_changed;
 	struct xarray lines_pending;
+	struct xarray delayed;
+	unsigned int ndelayed;
 };
 
 struct tlfs_fs {
@@ -292,6 +294,12 @@ struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlf
 struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev);
 void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
+int tlfs_op_delay_inode(struct tlfs_op *op, struct inode *inode);
+void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 size);
+void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino);
+int tlfs_op_flush_inodes(struct tlfs_op *op);
+int tlfs_flush_all_inodes(struct tlfs_fs *fs);
+void tlfs_delayed_free(struct tlfs_branch *br);
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
 int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);

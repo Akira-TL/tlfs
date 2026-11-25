@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/slab.h>
+
 #include "tlfs.h"
 
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
@@ -41,16 +43,22 @@ int tlfs_op_end(struct tlfs_op *op, int err)
 int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	struct tlfs_root *root = &op->br->tree.root;
+	int err = tlfs_tree_lookup(&tlfs_bh_ops, op->fs, root->bnr, root->level, key, out, room, size);
 
-	return tlfs_tree_lookup(&tlfs_bh_ops, op->fs, root->bnr, root->level, key, out, room, size);
+	if (!err)
+		tlfs_delayed_fresh(op->br, key, out, *size);
+	return err;
 }
 
 int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		 u16 *size)
 {
 	struct tlfs_root *root = &op->br->tree.root;
+	int err = tlfs_tree_next(&tlfs_bh_ops, op->fs, root->bnr, root->level, after, key, out, room, size);
 
-	return tlfs_tree_next(&tlfs_bh_ops, op->fs, root->bnr, root->level, after, key, out, room, size);
+	if (!err)
+		tlfs_delayed_fresh(op->br, key, out, *size);
+	return err;
 }
 
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace)
@@ -86,6 +94,8 @@ int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out
 		return -EIO;
 	down_read(&br->tree.lock);
 	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, key, out, room, size);
+	if (!err)
+		tlfs_delayed_fresh(br, key, out, *size);
 	up_read(&br->tree.lock);
 	return err;
 }
@@ -101,6 +111,8 @@ int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tl
 	down_read(&br->tree.lock);
 	err = tlfs_tree_next(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, key, out, room,
 			     size);
+	if (!err)
+		tlfs_delayed_fresh(br, key, out, *size);
 	up_read(&br->tree.lock);
 	return err;
 }
@@ -116,6 +128,108 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 	down_read_nested(&br->tree.lock, SINGLE_DEPTH_NESTING);
 	err = tlfs_tree_next(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, key, out, room,
 			     size);
+	if (!err)
+		tlfs_delayed_fresh(br, key, out, *size);
 	up_read(&br->tree.lock);
 	return err;
+}
+
+#define DELAYED_MAX 8192
+
+static struct tlfs_inode_item *slot_for(struct tlfs_branch *br, u64 ino)
+{
+	struct tlfs_inode_item *it = xa_load(&br->delayed, ino);
+
+	if (it || br->ndelayed >= DELAYED_MAX)
+		return it;
+	it = kmalloc(sizeof(*it), GFP_NOFS);
+	if (it && xa_is_err(xa_store(&br->delayed, ino, it, GFP_NOFS))) {
+		kfree(it);
+		return NULL;
+	}
+	if (it)
+		br->ndelayed++;
+	return it;
+}
+
+int tlfs_op_delay_inode(struct tlfs_op *op, struct inode *inode)
+{
+	struct tlfs_inode_item *it = slot_for(op->br, inode->i_ino);
+	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+
+	if (it) {
+		tlfs_fill_item(it, inode);
+		op->fs->changed = true;
+		return 0;
+	}
+	tlfs_fill_item(&item, inode);
+	return tlfs_op_put(op, &key, &item, sizeof(item), true);
+}
+
+void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 size)
+{
+	const struct tlfs_inode_item *it;
+
+	if (key->type != TLFS_INODE_KEY || size != sizeof(*it))
+		return;
+	it = xa_load(&br->delayed, key->objectid);
+	if (it)
+		memcpy(out, it, sizeof(*it));
+}
+
+void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
+{
+	struct tlfs_inode_item *it = xa_erase(&br->delayed, ino);
+
+	if (it) {
+		kfree(it);
+		br->ndelayed--;
+	}
+}
+
+int tlfs_op_flush_inodes(struct tlfs_op *op)
+{
+	struct tlfs_branch *br = op->br;
+	struct tlfs_inode_item *it;
+	unsigned long ino;
+
+	xa_for_each(&br->delayed, ino, it) {
+		struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
+		int err = tlfs_op_put(op, &key, it, sizeof(*it), true);
+
+		if (err)
+			return err;
+		tlfs_delayed_forget(br, ino);
+	}
+	return 0;
+}
+
+int tlfs_flush_all_inodes(struct tlfs_fs *fs)
+{
+	struct tlfs_branch *br;
+	struct tlfs_op op;
+	unsigned long id;
+	int err = 0;
+
+	xa_for_each(&fs->branches, id, br) {
+		if (xa_empty(&br->delayed))
+			continue;
+		tlfs_op_enter(br, &op);
+		err = tlfs_op_leave(&op, tlfs_op_flush_inodes(&op));
+		if (err)
+			break;
+	}
+	return err;
+}
+
+void tlfs_delayed_free(struct tlfs_branch *br)
+{
+	struct tlfs_inode_item *it;
+	unsigned long ino;
+
+	xa_for_each(&br->delayed, ino, it)
+		kfree(it);
+	xa_destroy(&br->delayed);
+	br->ndelayed = 0;
 }
