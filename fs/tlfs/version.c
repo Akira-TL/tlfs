@@ -195,9 +195,11 @@ void tlfs_seal_later(struct inode *inode)
 	    test_and_set_bit(TLFS_SEAL_QUEUED, &ti->state))
 		return;
 	filemap_fdatawrite(inode->i_mapping);
-	ihold(inode);
 	spin_lock(&fs->seal_lock);
-	list_add_tail(&ti->seal_link, &fs->seal_list);
+	if (list_empty(&ti->seal_link)) {
+		ihold(inode);
+		list_add_tail(&ti->seal_link, &fs->seal_list);
+	}
 	spin_unlock(&fs->seal_lock);
 	queue_work(system_unbound_wq, &fs->seal_work);
 }
