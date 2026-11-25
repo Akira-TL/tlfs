@@ -293,12 +293,13 @@ int tlfs_log_inode(struct inode *inode)
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)
-		err = blkdev_issue_flush(fs->sb->s_bdev);
-	if (!err)
 		err = write_anchor(fs, fs->log_seq + 1, head);
 	if (!err) {
 		fs->log_seq++;
 		fs->log_head = head;
+		if (changed)
+			xa_cmpxchg(&w.br->vers_changed, inode->i_ino, changed, xa_mk_value(TLFS_I(inode)->versions),
+				   GFP_NOFS);
 	}
 	mutex_unlock(&fs->log_lock);
 	tlfs_tx_end(fs);
