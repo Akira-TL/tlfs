@@ -18,8 +18,10 @@ static struct buffer_head *read_checked(struct tlfs_fs *fs, u64 bnr, int *err)
 		return NULL;
 	}
 	if (!buffer_tlfs_checked(bh)) {
-		if (!tlfs_block_csum_ok(bh->b_data)) {
-			tlfs_err(fs->sb, "block %llu: bad checksum", bnr);
+		const char *problem = tlfs_node_read_problem(bh->b_data, bnr);
+
+		if (problem) {
+			tlfs_err(fs->sb, "block %llu: %s", bnr, problem);
 			brelse(bh);
 			*err = -EUCLEAN;
 			return NULL;

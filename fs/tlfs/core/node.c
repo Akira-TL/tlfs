@@ -118,6 +118,16 @@ const char *tlfs_node_problem(const void *block, u64 bnr, int level)
 	return NULL;
 }
 
+const char *tlfs_node_read_problem(const void *block, u64 bnr)
+{
+	return tlfs_block_csum_ok(block) ? tlfs_node_problem(block, bnr, -1) : "bad checksum";
+}
+
+bool tlfs_node_level_ok(const void *block, int level)
+{
+	return level < 0 || header(block)->level == level;
+}
+
 unsigned int tlfs_node_nritems(const void *block)
 {
 	return le16_to_cpu(header(block)->nritems);
@@ -183,14 +193,12 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 		const void *block;
 		void *handle;
 		unsigned int slot;
-		const char *problem;
 		int miss, err;
 
 		err = ops->get(ctx, bnr, &block, &handle);
 		if (err)
 			return err;
-		problem = tlfs_node_problem(block, bnr, expected);
-		if (problem) {
+		if (!tlfs_node_level_ok(block, expected)) {
 			ops->put(ctx, handle);
 			return -EUCLEAN;
 		}

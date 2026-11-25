@@ -62,7 +62,7 @@ static int st_get(void *ctx, u64 bnr, void **data, void **handle)
 	(void)ctx;
 	if (bnr >= BLOCKS)
 		return -EIO;
-	if (!s.fresh[bnr] && !tlfs_block_csum_ok(s.mem[bnr]))
+	if (!s.fresh[bnr] && tlfs_node_read_problem(s.mem[bnr], bnr))
 		return -EUCLEAN;
 	*data = s.mem[bnr];
 	*handle = NULL;
@@ -160,7 +160,7 @@ static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
 	(void)ctx;
 	if (bnr >= BLOCKS)
 		return -EIO;
-	if (!s.fresh[bnr] && !tlfs_block_csum_ok(s.mem[bnr]))
+	if (!s.fresh[bnr] && tlfs_node_read_problem(s.mem[bnr], bnr))
 		return -EUCLEAN;
 	*data = s.mem[bnr];
 	*handle = NULL;

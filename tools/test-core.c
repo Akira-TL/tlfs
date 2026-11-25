@@ -18,7 +18,7 @@ static int mem_get(void *ctx, u64 bnr, const void **data, void **handle)
 
 	if (bnr > LEAVES)
 		return -EIO;
-	if (!tlfs_block_csum_ok(d->blocks[bnr]))
+	if (tlfs_node_read_problem(d->blocks[bnr], bnr))
 		return -EUCLEAN;
 	*data = d->blocks[bnr];
 	*handle = NULL;

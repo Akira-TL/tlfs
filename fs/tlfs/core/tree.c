@@ -157,13 +157,11 @@ static int child_refs(const struct tx *tx, const void *block, int delta)
 
 static int read_node(const struct tx *tx, u64 bnr, int level, void **data, void **handle)
 {
-	const char *problem;
 	int err = tx->ops->get(tx->ctx, bnr, data, handle);
 
 	if (err)
 		return err;
-	problem = tlfs_node_problem(*data, bnr, level);
-	if (problem) {
+	if (!tlfs_node_level_ok(*data, level)) {
 		tx->ops->put(tx->ctx, *handle);
 		return -EUCLEAN;
 	}
@@ -692,7 +690,7 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 
 		if (err)
 			return err;
-		if (tlfs_node_problem(block, bnr, expected)) {
+		if (!tlfs_node_level_ok(block, expected)) {
 			ops->put(ctx, handle);
 			return -EUCLEAN;
 		}
@@ -833,7 +831,7 @@ static int get_node(struct diff *d, u64 bnr, int level, const void **block, void
 {
 	int err = d->ops->get(d->ctx, bnr, block, handle);
 
-	if (!err && tlfs_node_problem(*block, bnr, level)) {
+	if (!err && !tlfs_node_level_ok(*block, level)) {
 		d->ops->put(d->ctx, *handle);
 		err = -EUCLEAN;
 	}

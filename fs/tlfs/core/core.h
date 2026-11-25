@@ -33,6 +33,8 @@ int tlfs_rc_choose(const void *slot0, const void *slot1, u64 page, u64 fsid, u64
 bool tlfs_intent_valid(const void *block, u64 fsid, u64 generation);
 bool tlfs_ranges_have(const struct tlfs_intent_range *r, u32 n, u64 page);
 const char *tlfs_node_problem(const void *block, u64 bnr, int level);
+const char *tlfs_node_read_problem(const void *block, u64 bnr);
+bool tlfs_node_level_ok(const void *block, int level);
 
 unsigned int tlfs_node_nritems(const void *block);
 unsigned int tlfs_node_level(const void *block);

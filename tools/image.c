@@ -22,7 +22,7 @@ static int img_get(void *ctx, u64 bnr, void **data, void **handle)
 	if (!buf)
 		return -ENOMEM;
 	err = read_block(img->fd, bnr, buf);
-	if (!err && !tlfs_block_csum_ok(buf))
+	if (!err && tlfs_node_read_problem(buf, bnr))
 		err = -EUCLEAN;
 	if (err) {
 		free(buf);
