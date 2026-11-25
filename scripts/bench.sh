@@ -15,12 +15,13 @@ grep -a "^tlfsxfs: bench " "$out/run.log" | awk '
     return all[k, int((c + 1) / 2)]
   }
   { k = $3 SUBSEP $4; all[k, ++cnt[k]] = $5 + 0; if (!($4 in seen)) { seen[$4] = 1; order[++n] = $4 } }
+  function ratio(m, t, o) { return (o > 0 && t > 0) ? (m ~ /_seconds$/ ? o / t : t / o) * 100 : 0 }
   END {
-    print "| 项目（3 轮中位数） | tlfs | ext4 | XFS | tlfs 相对 ext4 |"
-    print "| --- | --- | --- | --- | --- |"
+    print "| 项目（3 轮中位数） | tlfs | ext4 | XFS | btrfs | tlfs 相对 ext4 | tlfs 相对 btrfs |"
+    print "| --- | --- | --- | --- | --- | --- | --- |"
     for (i = 1; i <= n; i++) {
-      m = order[i]; t = median("tlfs" SUBSEP m); e = median("ext4" SUBSEP m); x = median("xfs" SUBSEP m)
-      ratio = (e > 0 && t > 0) ? (m ~ /_seconds$/ ? e / t : t / e) : 0
-      printf "| %s | %s | %s | %s | %.0f%% |\n", m, t, e, x, ratio * 100
+      m = order[i]; t = median("tlfs" SUBSEP m); e = median("ext4" SUBSEP m); b = median("btrfs" SUBSEP m)
+      printf "| %s | %s | %s | %s | %s | %.0f%% | %.0f%% |\n", m, t, e, median("xfs" SUBSEP m), b,
+        ratio(m, t, e), ratio(m, t, b)
     }
   }' | tee "$out/table.md"

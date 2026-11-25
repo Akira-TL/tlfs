@@ -49,6 +49,7 @@ measure() {
   tlfs) mkfs.tlfs -f "$dev" >/dev/null ;;
   ext4) mkfs.ext4 -qF "$dev" ;;
   xfs) mkfs.xfs -qf "$dev" ;;
+  btrfs) mkfs.btrfs -qf "$dev" >/dev/null ;;
   esac
   mount -t "$fs" "$dev" "$mnt" || { echo "bench $fs mount failed"; return; }
   report seq_write_mib_per_s "$(mib_per_s 48 --rw=write --bs=1M --size=512M --end_fsync=1)"
@@ -67,7 +68,7 @@ measure() {
 }
 
 for round in 1 2 3; do
-  for fs in tlfs ext4 xfs; do
+  for fs in tlfs ext4 xfs btrfs; do
     measure
   done
 done

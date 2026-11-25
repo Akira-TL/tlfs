@@ -8,7 +8,7 @@ xfstests 需要完整的用户态工具（bash、xfs_io、attr、acl 等），bu
 
 ```bash
 cd ../logs/xfstests
-pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-dev,uuid-runtime,libaio-dev,liburing-dev,libgdbm-dev,libtool-bin,automake,autoconf,make,gcc,libc6-dev,pkg-config,e2fsprogs,util-linux,kmod,procps,psmisc,file,python3,perl,sqlite3,libcap2-bin,libcap-dev,quota,fio,dmsetup,xz-utils,hostname,iproute2,udev,libssl-dev,libinih-dev,liburcu-dev
+pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-dev,uuid-runtime,libaio-dev,liburing-dev,libgdbm-dev,libtool-bin,automake,autoconf,make,gcc,libc6-dev,pkg-config,e2fsprogs,util-linux,kmod,procps,psmisc,file,python3,perl,sqlite3,libcap2-bin,libcap-dev,quota,fio,dmsetup,btrfs-progs,xz-utils,hostname,iproute2,udev,libssl-dev,libinih-dev,liburcu-dev
 sudo debootstrap --variant=minbase --components=main,universe --include=$pkgs noble root https://mirrors.tuna.tsinghua.edu.cn/ubuntu
 ```
 
