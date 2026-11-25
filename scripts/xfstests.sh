@@ -41,6 +41,7 @@ run() {
     "$root/logs/build/tools/tlfs" \
     "$run/payload/sbin/"
   cp "$root/tests/xfstests/init.sh" "$run/payload/opt/tlfs/init.sh"
+  [ -z "${TLFS_JOB:-}" ] || cp "$TLFS_JOB" "$run/payload/opt/tlfs/job"
   echo "$args" >"$run/payload/opt/tlfs/args"
   echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
   mkdir -p "$run/payload/opt/xfstests/tests/tlfs"

@@ -45,7 +45,11 @@ done) &
 cd /opt/xfstests || exit 1
 read -r args </opt/tlfs/args
 . /opt/tlfs/env
-keyctl session - ./check $args 2>&1 | tee /tmp/check.log | sed -u 's/^/tlfsxfs: /'
+if [ -f /opt/tlfs/job ]; then
+  bash /opt/tlfs/job 2>&1 | tee /tmp/check.log | sed -u 's/^/tlfsxfs: /'
+else
+  keyctl session - ./check $args 2>&1 | tee /tmp/check.log | sed -u 's/^/tlfsxfs: /'
+fi
 mkdir -p results && cp /tmp/check.log results/
 dmesg >results/dmesg.log
 tar -cf /dev/vde results
