@@ -44,24 +44,30 @@ tree() {
   rm -f /tmp/tree.tar
 }
 
-for fs in tlfs ext4 xfs; do
+measure() {
   case $fs in
   tlfs) mkfs.tlfs -f "$dev" >/dev/null ;;
   ext4) mkfs.ext4 -qF "$dev" ;;
   xfs) mkfs.xfs -qf "$dev" ;;
   esac
-  mount -t "$fs" "$dev" "$mnt" || { echo "bench $fs mount failed"; continue; }
-  report seq_write_mib_per_s "$(mib_per_s 48 --rw=write --bs=1M --size=1G --end_fsync=1)"
+  mount -t "$fs" "$dev" "$mnt" || { echo "bench $fs mount failed"; return; }
+  report seq_write_mib_per_s "$(mib_per_s 48 --rw=write --bs=1M --size=512M --end_fsync=1)"
   drop
-  report seq_read_mib_per_s "$(mib_per_s 7 --rw=read --bs=1M --size=1G)"
+  report seq_read_mib_per_s "$(mib_per_s 7 --rw=read --bs=1M --size=512M)"
   rm -f "$mnt"/b.*
-  report rand_write_iops "$(fio_field 49 --rw=randwrite --bs=4k --size=256M --runtime=20 --time_based --end_fsync=1)"
+  report rand_write_iops "$(fio_field 49 --rw=randwrite --bs=4k --size=256M --runtime=8 --time_based --end_fsync=1)"
   drop
-  report rand_read_iops "$(fio_field 8 --rw=randread --bs=4k --size=256M --runtime=20 --time_based)"
+  report rand_read_iops "$(fio_field 8 --rw=randread --bs=4k --size=256M --runtime=8 --time_based)"
   rm -f "$mnt"/b.*
-  report fsync_write_iops "$(fio_field 49 --rw=write --bs=4k --size=64M --fsync=1 --runtime=15 --time_based)"
+  report fsync_write_iops "$(fio_field 49 --rw=write --bs=4k --size=64M --fsync=1 --runtime=8 --time_based)"
   rm -f "$mnt"/b.*
   files
   tree
   umount "$mnt"
+}
+
+for round in 1 2 3; do
+  for fs in tlfs ext4 xfs; do
+    measure
+  done
 done
