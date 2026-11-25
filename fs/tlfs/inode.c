@@ -408,6 +408,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	inode->i_ino = fs->next_ino++;
 	mutex_unlock(&fs->alloc_lock);
 	inode_init_owner(idmap, inode, dir, mode);
+	inode_has_no_xattr(inode);
 	inode->i_rdev = rdev;
 	inode->i_generation = get_random_u32();
 	ti->btime = simple_inode_init_ts(inode);
