@@ -31,8 +31,10 @@ scripts/xfstests.sh generic/001 generic/002
 一次运行不超过 10 分钟：测试机默认 600 秒超时（`TLFS_TIMEOUT` 可改）。完整的 quick 加 log 组串行要五十多分钟，用分片并行跑：
 
 ```bash
-TLFS_SHARDS=16 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003 tlfs/004
+TLFS_SHARDS=16 TLFS_PARALLEL=8 TLFS_SMP=3 scripts/xfstests.sh -g quick -g log generic/620 tlfs/001 tlfs/002 tlfs/003 tlfs/004
 ```
+
+同时运行的测试机数（`TLFS_PARALLEL`，默认 4）乘每台的处理器数（`TLFS_SMP`，默认 4）不要超过构建机给 WSL 的处理器数（pc4080 为 28）：超订后单个用例会慢到数倍，16 片也跑不进 10 分钟。完整的 auto 组属于验收长跑（见 [acceptance.md](acceptance.md)），不要放进 10 分钟的单次运行。
 
 脚本先把 `-g` 组展开成用例清单（xfstests 的 `generic/group.list` 加本仓的 `tlfs/group.list`，去掉 `tests/xfstests/slow.list` 里的慢用例，见 [acceptance.md](acceptance.md)「慢用例」），按历史用时（`logs/xfstests/times`，每轮结束后更新）从长到短装进 `TLFS_SHARDS` 份，使各份用时接近；每份起一台测试机（工作目录 `logs/xfstests/shard<N>`，内存默认 2G），同时最多运行 `TLFS_PARALLEL` 台（默认 4），本机负载高于核数一半时等负载降下来再开下一台，避免挤占本机其他工作；全部结束后汇总失败用例、未运行数和没有正常结束的分片；各分片的完整输出在 `logs/xfstests/shard<N>.log`。
 
