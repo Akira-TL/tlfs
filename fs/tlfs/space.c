@@ -376,16 +376,18 @@ int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count)
 
 int tlfs_mark_logged(struct tlfs_fs *fs, u64 start, u64 count)
 {
-	struct rc_page *rp;
+	u64 b = start, end = start + count;
 	int err = 0;
-	u64 b;
-	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	for (b = start; b < start + count && !err; b++) {
-		rp = page_of(fs, b, &i, &err);
+	while (b < end && !err) {
+		u32 i;
+		struct rc_page *rp = page_of(fs, b, &i, &err);
+		u32 n = min_t(u64, end - b, PER - i);
+
 		if (rp)
-			set_bit(i, rp->logged);
+			bitmap_set(rp->logged, i, n);
+		b += n;
 	}
 	mutex_unlock(&fs->alloc_lock);
 	return err;
