@@ -137,15 +137,65 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 	return d_splice_alias(inode, dentry);
 }
 
+struct dir_batch {
+	u64 dir;
+	u64 last;
+	u8 *buf;
+	unsigned int used;
+};
+
+static int batch_entry(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct dir_batch *b = arg;
+
+	if (key->objectid != b->dir || key->type != TLFS_DIRINDEX_KEY || key->offset >= b->last)
+		return 1;
+	if (b->used + sizeof(size) + size > PAGE_SIZE)
+		return b->used ? 1 : -EUCLEAN;
+	memcpy(b->buf + b->used, &size, sizeof(size));
+	memcpy(b->buf + b->used + sizeof(size), data, size);
+	b->used += sizeof(size) + size;
+	return 0;
+}
+
+static int emit_batch(struct inode *dir, struct dir_context *ctx, const struct dir_batch *b,
+		      struct fscrypt_str *shown, u32 room, bool *full)
+{
+	unsigned int at = 0;
+
+	while (at < b->used) {
+		const struct tlfs_dirent *de;
+		const char *name;
+		u16 size, pos = 0;
+		int err;
+
+		memcpy(&size, b->buf + at, sizeof(size));
+		if (tlfs_dirent_next(b->buf + at + sizeof(size), size, &pos, &de, &name) != 1)
+			return -EUCLEAN;
+		at += sizeof(size) + size;
+		shown->len = room;
+		if (shown->name) {
+			err = tlfs_fname_show(dir, name, le16_to_cpu(de->name_len), shown);
+			if (err)
+				return err;
+		}
+		if (!dir_emit(ctx, shown->name ? (const char *)shown->name : name,
+			      shown->name ? shown->len : le16_to_cpu(de->name_len), le64_to_cpu(de->ino), de->type)) {
+			*full = true;
+			return 0;
+		}
+		ctx->pos = le64_to_cpu(de->index) + 1;
+	}
+	return 0;
+}
+
 static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 {
 	struct inode *dir = file_inode(file);
-	u64 last = *(u64 *)file->private_data;
+	struct dir_batch b = { dir->i_ino, *(u64 *)file->private_data };
 	struct fscrypt_str shown = FSTR_INIT(NULL, 0);
+	bool full = false;
 	u32 room = 0;
-	struct tlfs_key key;
-	u8 *buf;
-	u16 size;
 	int err = fscrypt_prepare_readdir(dir);
 
 	if (err)
@@ -158,39 +208,22 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 			return err;
 		room = shown.len;
 	}
-	buf = kmalloc(tlfs_dirent_size(TLFS_NAME_LEN), GFP_KERNEL);
-	if (!buf) {
+	b.buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!b.buf) {
 		fscrypt_fname_free_buffer(&shown);
 		return -ENOMEM;
 	}
-	for (;;) {
+	do {
 		struct tlfs_key after = { dir->i_ino, TLFS_DIRINDEX_KEY, ctx->pos - 1 };
-		const struct tlfs_dirent *de;
-		const char *name;
-		u16 pos = 0;
 
-		err = tlfs_br_next(TLFS_BR(dir), &after, &key, buf, tlfs_dirent_size(TLFS_NAME_LEN), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != dir->i_ino ||
-								      key.type != TLFS_DIRINDEX_KEY || key.offset >= last))) {
-			err = 0;
-			break;
-		}
-		if (!err && tlfs_dirent_next(buf, size, &pos, &de, &name) != 1)
-			err = -EUCLEAN;
-		shown.len = room;
-		if (!err && shown.name)
-			err = tlfs_fname_show(dir, name, le16_to_cpu(de->name_len), &shown);
-		if (err)
-			break;
-		if (!dir_emit(ctx, shown.name ? (const char *)shown.name : name,
-			      shown.name ? shown.len : le16_to_cpu(de->name_len),
-			      le64_to_cpu(de->ino), de->type))
-			break;
-		ctx->pos = key.offset + 1;
-	}
+		b.used = 0;
+		err = tlfs_br_scan(TLFS_BR(dir), &after, batch_entry, &b);
+		if (!err || err == -ENOENT)
+			err = emit_batch(dir, ctx, &b, &shown, room, &full);
+	} while (!err && !full && b.used);
 	fscrypt_fname_free_buffer(&shown);
-	kfree(buf);
-	return err == -EOVERFLOW ? -EUCLEAN : err;
+	kfree(b.buf);
+	return err;
 }
 
 static int tlfs_dir_fsync(struct file *file, loff_t start, loff_t end, int datasync)

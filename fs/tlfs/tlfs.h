@@ -291,6 +291,7 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 			u16 room, u16 *size);
 int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		   u16 *size);
+int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visit_fn visit, void *arg);
 
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);

@@ -146,6 +146,19 @@ int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tl
 	return err;
 }
 
+int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
+{
+	struct tlfs_fs *fs = br->fs;
+	int err;
+
+	if (READ_ONCE(fs->shutdown))
+		return -EIO;
+	down_read(&br->tree.lock);
+	err = tlfs_tree_scan(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, visit, arg);
+	up_read(&br->tree.lock);
+	return err;
+}
+
 int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 			u16 *size)
 {

@@ -706,20 +706,8 @@ static void successor(struct tlfs_key *k)
 	}
 }
 
-static int copy_item(const void *block, unsigned int slot, struct tlfs_key *key, void *out, u16 room,
-		     u16 *size)
-{
-	const void *data = tlfs_item_data(block, slot, size);
-
-	tlfs_node_key(block, slot, key);
-	if (*size > room)
-		return -EOVERFLOW;
-	memcpy(out, data, *size);
-	return 0;
-}
-
-int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
-		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size)
+int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
 {
 	u64 path_bnr[TLFS_MAX_LEVEL];
 	unsigned int path_slot[TLFS_MAX_LEVEL], depth = 0;
@@ -746,10 +734,18 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 		if (leftmost)
 			slot = 0;
 		if (tlfs_node_level(block) == 0) {
-			if (slot < n) {
-				err = copy_item(block, slot, key, out, room, size);
-				ops->put(ctx, handle);
-				return err;
+			for (; slot < n; slot++) {
+				struct tlfs_key key;
+				const void *data;
+				u16 size;
+
+				data = tlfs_item_data(block, slot, &size);
+				tlfs_node_key(block, slot, &key);
+				err = visit(arg, &key, data, size);
+				if (err) {
+					ops->put(ctx, handle);
+					return err < 0 ? err : 0;
+				}
 			}
 			ops->put(ctx, handle);
 			while (depth > 0) {
@@ -759,9 +755,11 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 					return err;
 				n = tlfs_node_nritems(block);
 				if (path_slot[depth] + 1 < n) {
-					bnr = tlfs_node_child(block, path_slot[depth] + 1);
+					path_slot[depth]++;
+					bnr = tlfs_node_child(block, path_slot[depth]);
 					expected = tlfs_node_level(block) - 1;
 					ops->put(ctx, handle);
+					depth++;
 					leftmost = true;
 					break;
 				}
@@ -780,6 +778,33 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 		expected = tlfs_node_level(block) - 1;
 		ops->put(ctx, handle);
 	}
+}
+
+struct first {
+	struct tlfs_key *key;
+	void *out;
+	u16 room;
+	u16 *size;
+};
+
+static int take_first(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct first *f = arg;
+
+	*f->key = *key;
+	*f->size = size;
+	if (size > f->room)
+		return -EOVERFLOW;
+	memcpy(f->out, data, size);
+	return 1;
+}
+
+int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	struct first f = { key, out, room, size };
+
+	return tlfs_tree_scan(ops, ctx, root, level, after, take_first, &f);
 }
 
 struct diff {

@@ -45,8 +45,12 @@ int tlfs_node_search(const void *block, const struct tlfs_key *key, unsigned int
 
 int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		     const struct tlfs_key *key, void *out, u16 room, u16 *size);
+typedef int (*tlfs_visit_fn)(void *arg, const struct tlfs_key *key, const void *data, u16 size);
+
 int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg);
 
 struct tlfs_root {
 	u64 bnr;
