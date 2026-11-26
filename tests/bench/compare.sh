@@ -53,6 +53,8 @@ measure() {
   btrfs) mkfs.btrfs -qf "$dev" >/dev/null ;;
   esac
   mount -t "$fs" "$dev" "$mnt" || { echo "bench $fs mount failed"; return; }
+  report fsync_write_iops "$(fio_field 49 --rw=write --bs=4k --size=64M --fsync=1 --runtime=8 --time_based)"
+  rm -f "$mnt"/b.*
   report seq_write_mib_per_s "$(mib_per_s 48 --rw=write --bs=1M --size=512M --end_fsync=1)"
   drop
   report seq_read_mib_per_s "$(mib_per_s 7 --rw=read --bs=1M --size=512M)"
@@ -60,8 +62,6 @@ measure() {
   report rand_write_iops "$(fio_field 49 --rw=randwrite --bs=4k --size=256M --runtime=16 --time_based --end_fsync=1)"
   drop
   report rand_read_iops "$(fio_field 8 --rw=randread --bs=4k --size=256M --runtime=8 --time_based)"
-  rm -f "$mnt"/b.*
-  report fsync_write_iops "$(fio_field 49 --rw=write --bs=4k --size=64M --fsync=1 --runtime=8 --time_based)"
   rm -f "$mnt"/b.*
   files
   tree
