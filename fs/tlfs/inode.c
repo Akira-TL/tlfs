@@ -211,8 +211,8 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 		return tlfs_op_delay_inode(op, inode);
 	tlfs_fill_item(&item, inode);
 	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
-	if (!err && S_ISREG(inode->i_mode))
-		xa_store(&op->br->bare, inode->i_ino, xa_mk_value(1), GFP_NOFS);
+	if (!err)
+		tlfs_bare_mark(op, inode);
 	if (!err && rcu_access_pointer(TLFS_I(inode)->acl))
 		err = tlfs_op_put_acl(op, inode);
 	return err;

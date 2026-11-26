@@ -25,6 +25,8 @@ struct file_kattr;
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
 #define TLFS_SAVE_WINDOW (10 * HZ)
+#define TLFS_LACKS_EXTENTS 1
+#define TLFS_LACKS_XATTRS 2
 #define TLFS_MOVED_MAX 64
 #define TLFS_FL_MASK \
 	(FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL | FS_NOCOW_FL | \
@@ -279,6 +281,8 @@ int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u1
 int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		 u16 *size);
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace);
+void tlfs_bare_mark(struct tlfs_op *op, struct inode *inode);
+bool tlfs_bare(struct tlfs_branch *br, u64 ino, unsigned long lacks);
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size);

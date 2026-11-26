@@ -40,7 +40,8 @@ static int read_value(const struct xattr_handler *handler, struct inode *inode, 
 	u8 head[HEAD_ROOM];
 	u32 value_len, done = 0, part;
 	u16 got;
-	int err = tlfs_br_lookup(br, &key, head, sizeof(head), &got);
+	int err = tlfs_bare(br, inode->i_ino, TLFS_LACKS_XATTRS) ? -ENOENT :
+		  tlfs_br_lookup(br, &key, head, sizeof(head), &got);
 
 	if (err == -ENOENT || (!err && !same_name(head, got, index, name, len)))
 		return -ENODATA;

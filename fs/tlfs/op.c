@@ -61,13 +61,40 @@ int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_k
 	return err;
 }
 
+void tlfs_bare_mark(struct tlfs_op *op, struct inode *inode)
+{
+	unsigned long lacks = TLFS_LACKS_XATTRS | (S_ISREG(inode->i_mode) ? TLFS_LACKS_EXTENTS : 0);
+
+	xa_store(&op->br->bare, inode->i_ino, xa_mk_value(lacks), GFP_NOFS);
+}
+
+bool tlfs_bare(struct tlfs_branch *br, u64 ino, unsigned long lacks)
+{
+	void *v = xa_load(&br->bare, ino);
+
+	return v && (xa_to_value(v) & lacks);
+}
+
+static void bare_gains(struct tlfs_branch *br, const struct tlfs_key *key)
+{
+	unsigned long gained = key->type == TLFS_EXTENT_KEY ? TLFS_LACKS_EXTENTS :
+			       key->type == TLFS_XATTR_KEY ? TLFS_LACKS_XATTRS : 0;
+	void *v = gained ? xa_load(&br->bare, key->objectid) : NULL;
+	unsigned long lacks;
+
+	if (!v || !(xa_to_value(v) & gained))
+		return;
+	lacks = xa_to_value(v) & ~gained;
+	if (!lacks || xa_is_err(xa_store(&br->bare, key->objectid, xa_mk_value(lacks), GFP_NOFS)))
+		xa_erase(&br->bare, key->objectid);
+}
+
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace)
 {
 	struct tlfs_fs *fs = op->fs;
 
 	op->changed = true;
-	if (key->type == TLFS_EXTENT_KEY)
-		xa_erase(&op->br->bare, key->objectid);
+	bare_gains(op->br, key);
 	return tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key, data, size, replace);
 }
 
@@ -235,3 +262,4 @@ void tlfs_delayed_free(struct tlfs_branch *br)
 	xa_destroy(&br->delayed);
 	br->ndelayed = 0;
 }
+

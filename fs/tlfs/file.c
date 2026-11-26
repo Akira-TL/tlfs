@@ -19,7 +19,7 @@ int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 bl
 	u16 size;
 	int err;
 
-	if (xa_load(&br->bare, ino))
+	if (tlfs_bare(br, ino, TLFS_LACKS_EXTENTS))
 		return -ENOENT;
 	if (!block)
 		after = (struct tlfs_key){ ino, TLFS_EXTENT_KEY - 1, ~0ULL };
