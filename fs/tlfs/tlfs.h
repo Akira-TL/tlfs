@@ -311,6 +311,7 @@ int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
 int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
+int tlfs_update_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);

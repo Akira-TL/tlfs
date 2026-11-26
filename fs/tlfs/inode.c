@@ -582,13 +582,8 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 			return err;
 	}
 	if (!(attr->ia_valid & ATTR_MODE) || !rcu_access_pointer(TLFS_I(inode)->acl)) {
-		err = tlfs_tx_begin(TLFS_FS(inode->i_sb));
-		if (err)
-			return err;
 		setattr_copy(idmap, inode, attr);
-		err = tlfs_delay_inode(TLFS_BR(inode), inode);
-		tlfs_tx_end(TLFS_FS(inode->i_sb));
-		return err;
+		return tlfs_update_inode(inode);
 	}
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
@@ -600,14 +595,21 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 	return tlfs_op_end(&op, err);
 }
 
-int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc)
+int tlfs_update_inode(struct inode *inode)
 {
-	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	int err = tlfs_tx_begin(fs);
 
 	if (err)
 		return err;
-	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));
+	err = tlfs_delay_inode(TLFS_BR(inode), inode);
+	tlfs_tx_end(fs);
+	return err;
+}
+
+int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc)
+{
+	return tlfs_update_inode(inode);
 }
 
 int tlfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
