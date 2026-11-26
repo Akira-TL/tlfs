@@ -12,9 +12,26 @@
 
 #include "tlfs.h"
 
+int tlfs_ext_decode(const struct tlfs_key *key, const void *data, u16 size, struct tlfs_ext *x)
+{
+	const struct tlfs_extent *ext = data;
+
+	if (size != sizeof(*ext))
+		return -EUCLEAN;
+	x->key = *key;
+	x->count = le64_to_cpu(ext->blocks);
+	x->bytenr = le64_to_cpu(ext->bytenr);
+	x->flags = le64_to_cpu(ext->flags);
+	if (!x->count || !x->bytenr || x->count > key->offset + 1 ||
+	    (x->flags & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN))
+		return -EUCLEAN;
+	x->first = key->offset + 1 - x->count;
+	return 0;
+}
+
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
 {
-	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 };
+	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 }, key;
 	struct tlfs_extent ext;
 	u16 size;
 	int err;
@@ -24,23 +41,14 @@ int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 bl
 	if (!block)
 		after = (struct tlfs_key){ ino, TLFS_EXTENT_KEY - 1, ~0ULL };
 	if (op)
-		err = tlfs_op_next(op, &after, &x->key, &ext, sizeof(ext), &size);
+		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 	else
-		err = tlfs_br_next(br, &after, &x->key, &ext, sizeof(ext), &size);
+		err = tlfs_br_next(br, &after, &key, &ext, sizeof(ext), &size);
 	if (err && err != -EOVERFLOW)
 		return err;
-	if (x->key.objectid != ino || x->key.type != TLFS_EXTENT_KEY)
+	if (key.objectid != ino || key.type != TLFS_EXTENT_KEY)
 		return -ENOENT;
-	if (err)
-		return -EUCLEAN;
-	x->count = le64_to_cpu(ext.blocks);
-	x->bytenr = le64_to_cpu(ext.bytenr);
-	x->flags = le64_to_cpu(ext.flags);
-	if (size != sizeof(ext) || !x->count || !x->bytenr || x->count > x->key.offset + 1 ||
-	    (x->flags & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN))
-		return -EUCLEAN;
-	x->first = x->key.offset + 1 - x->count;
-	return 0;
+	return err ? -EUCLEAN : tlfs_ext_decode(&key, &ext, size, x);
 }
 
 static int absorb(struct tlfs_op *op, struct tlfs_ext *x)
@@ -159,11 +167,11 @@ void tlfs_unpend(struct inode *inode, u64 first, u64 end)
 		}
 }
 
-static void extend(struct tlfs_branch *br, u64 ino, struct tlfs_ext *x, u64 end)
+static void extend(struct inode *inode, struct tlfs_ext *x, u64 end)
 {
 	struct tlfs_ext y;
 
-	while (x->first + x->count < end && !tlfs_find_extent(br, NULL, ino, x->first + x->count, &y) &&
+	while (x->first + x->count < end && !tlfs_file_extent(inode, x->first + x->count, &y) &&
 	       y.first == x->first + x->count && y.bytenr == x->bytenr + x->count &&
 	       !((y.flags ^ x->flags) & TLFS_EXTENT_UNWRITTEN))
 		x->count += y.count;
@@ -184,7 +192,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	struct iomap *map = write ? srcmap : iomap;
 	u64 seq = atomic64_read(&TLFS_I(inode)->map_seq);
 	struct tlfs_ext x;
-	int err = tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x);
+	int err = tlfs_file_extent(inode, block, &x);
 
 	if (err && err != -ENOENT)
 		return err;
@@ -200,7 +208,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	map->flags = 0;
 	map->validity_cookie = seq;
 	if (!err && x.first <= block) {
-		extend(TLFS_BR(inode), inode->i_ino, &x, end);
+		extend(inode, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
 		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
 		end = min(end, x.first + x.count);
@@ -387,7 +395,7 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	u64 block = pos >> TLFS_BLOCK_SHIFT, n;
 	struct tlfs_ext x;
 
-	if (tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x) || x.first > block)
+	if (tlfs_file_extent(inode, block, &x) || x.first > block)
 		return false;
 	n = min_t(u64, x.first + x.count - block, TLFS_WRITE_CHUNK);
 	if (!(x.flags & TLFS_EXTENT_UNWRITTEN) &&

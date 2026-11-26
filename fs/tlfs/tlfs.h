@@ -6,6 +6,7 @@
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
 #include <linux/fsverity.h>
+#include <linux/maple_tree.h>
 #include <linux/quota.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
@@ -70,6 +71,7 @@ struct tlfs_branch {
 	struct mutex delayed_lock;
 	unsigned int ndelayed;
 	struct xarray bare;
+	struct xarray maps;
 };
 
 struct tlfs_fs {
@@ -153,6 +155,13 @@ struct tlfs_author {
 	char comm[TASK_COMM_LEN];
 };
 
+struct tlfs_extmap {
+	struct rw_semaphore lock;
+	struct maple_tree tree;
+	struct list_head op_link;
+	bool loaded;
+};
+
 struct tlfs_inode {
 	struct inode vfs;
 	struct tlfs_branch *br;
@@ -184,6 +193,7 @@ struct tlfs_inode {
 	struct list_head seal_link;
 	struct tlfs_author closer;
 	atomic64_t map_seq;
+	struct tlfs_extmap map;
 };
 
 struct tlfs_fname {
@@ -212,6 +222,7 @@ struct tlfs_op {
 	struct tlfs_branch *br;
 	u64 before;
 	bool changed;
+	struct list_head maps;
 };
 
 static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
@@ -314,7 +325,10 @@ void tlfs_evict_inode(struct inode *inode);
 int tlfs_update_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
+int tlfs_ext_decode(const struct tlfs_key *key, const void *data, u16 size, struct tlfs_ext *x);
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
+int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x);
+void tlfs_extmap_forget(struct inode *inode);
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
 int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
 void tlfs_unpend(struct inode *inode, u64 first, u64 end);

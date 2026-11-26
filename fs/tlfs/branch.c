@@ -21,6 +21,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	xa_init(&br->delayed);
 	mutex_init(&br->delayed_lock);
 	xa_init(&br->bare);
+	xa_init(&br->maps);
 	atomic_set(&br->inodes, 0);
 }
 
@@ -31,6 +32,7 @@ static void branch_free(struct tlfs_branch *br)
 	xa_destroy(&br->lines_pending);
 	tlfs_delayed_free(br);
 	xa_destroy(&br->bare);
+	xa_destroy(&br->maps);
 	if (br->dev)
 		free_anon_bdev(br->dev);
 	if (br != &br->fs->main)

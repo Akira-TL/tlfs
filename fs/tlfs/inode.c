@@ -37,6 +37,9 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->verity = false;
 	ti->verity_building = false;
 	atomic64_set(&ti->map_seq, 0);
+	mt_init(&ti->map.tree);
+	INIT_LIST_HEAD(&ti->map.op_link);
+	ti->map.loaded = false;
 	return &ti->vfs;
 }
 
@@ -61,6 +64,7 @@ static void tlfs_inode_once(void *p)
 
 	inode_init_once(&ti->vfs);
 	init_rwsem(&ti->xattr_sem);
+	init_rwsem(&ti->map.lock);
 	mutex_init(&ti->seal_mutex);
 	INIT_LIST_HEAD(&ti->seal_link);
 }
@@ -543,6 +547,7 @@ void tlfs_evict_inode(struct inode *inode)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", (u64)inode->i_ino, err);
 	}
 	xa_erase(&TLFS_BR(inode)->bare, inode->i_ino);
+	tlfs_extmap_forget(inode);
 	clear_inode(inode);
 	dquot_drop(inode);
 	fscrypt_put_encryption_info(inode);

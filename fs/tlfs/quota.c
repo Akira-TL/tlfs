@@ -54,7 +54,7 @@ ssize_t tlfs_quota_read(struct super_block *sb, int type, char *data, size_t len
 		u32 at = (off + done) & (TLFS_BLOCK_SIZE - 1), n = min_t(size_t, len - done, TLFS_BLOCK_SIZE - at);
 		struct buffer_head *bh;
 		struct tlfs_ext x;
-		int err = tlfs_find_extent(TLFS_BR(inode), NULL, inode->i_ino, block, &x);
+		int err = tlfs_file_extent(inode, block, &x);
 
 		if (err && err != -ENOENT)
 			return err;

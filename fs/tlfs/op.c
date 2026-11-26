@@ -3,6 +3,160 @@
 
 #include "tlfs.h"
 
+struct ext_val {
+	u64 bytenr;
+	u64 flags;
+};
+
+static int map_put(struct tlfs_extmap *m, const struct tlfs_ext *x)
+{
+	struct ext_val *v = kmalloc(sizeof(*v), GFP_NOFS);
+	int err;
+
+	if (!v)
+		return -ENOMEM;
+	v->bytenr = x->bytenr;
+	v->flags = x->flags;
+	err = mtree_insert_range(&m->tree, x->first, x->first + x->count - 1, v, GFP_NOFS);
+	if (err)
+		kfree(v);
+	return err;
+}
+
+static void map_clear(struct tlfs_extmap *m)
+{
+	unsigned long index = 0;
+	struct ext_val *v;
+
+	mt_for_each(&m->tree, v, index, ULONG_MAX)
+		kfree(v);
+	mtree_destroy(&m->tree);
+	m->loaded = false;
+}
+
+static void map_drop(struct tlfs_branch *br, u64 ino, struct tlfs_extmap *m)
+{
+	xa_erase(&br->maps, ino);
+	map_clear(m);
+}
+
+static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct tlfs_extmap *m = key->type == TLFS_EXTENT_KEY ? xa_load(&op->br->maps, key->objectid) : NULL;
+	struct tlfs_ext x;
+
+	if (!m)
+		return;
+	if (list_empty(&m->op_link)) {
+		down_write(&m->lock);
+		list_add(&m->op_link, &op->maps);
+	}
+	kfree(mtree_erase(&m->tree, key->offset));
+	if (data && (tlfs_ext_decode(key, data, size, &x) || map_put(m, &x)))
+		map_drop(op->br, key->objectid, m);
+}
+
+static void maps_release(struct tlfs_op *op)
+{
+	struct tlfs_extmap *m, *next;
+
+	list_for_each_entry_safe(m, next, &op->maps, op_link) {
+		list_del_init(&m->op_link);
+		up_write(&m->lock);
+	}
+}
+
+struct map_load {
+	struct tlfs_extmap *m;
+	u64 ino;
+};
+
+static int load_extent(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct map_load *l = arg;
+	struct tlfs_ext x;
+
+	if (key->objectid != l->ino || key->type != TLFS_EXTENT_KEY)
+		return 1;
+	return tlfs_ext_decode(key, data, size, &x) ?: map_put(l->m, &x);
+}
+
+static int map_load(struct tlfs_branch *br, struct inode *inode)
+{
+	struct tlfs_extmap *m = &TLFS_I(inode)->map;
+	struct tlfs_key after = { inode->i_ino, TLFS_EXTENT_KEY - 1, ~0ULL };
+	struct map_load l = { m, inode->i_ino };
+	int err = 0;
+
+	if (READ_ONCE(br->fs->shutdown))
+		return -EIO;
+	down_read(&br->tree.lock);
+	down_write(&m->lock);
+	if (!m->loaded) {
+		err = tlfs_tree_scan(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, load_extent,
+				     &l);
+		if (err == -ENOENT)
+			err = 0;
+		if (!err)
+			err = xa_err(xa_store(&br->maps, inode->i_ino, m, GFP_NOFS));
+		if (err)
+			map_clear(m);
+		else
+			m->loaded = true;
+	}
+	up_write(&m->lock);
+	up_read(&br->tree.lock);
+	return err;
+}
+
+static int map_find(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *x)
+{
+	MA_STATE(mas, &m->tree, block, block);
+	struct ext_val *v;
+	int err = -EAGAIN;
+
+	down_read(&m->lock);
+	if (m->loaded) {
+		rcu_read_lock();
+		v = mas_find(&mas, ULONG_MAX);
+		if (v) {
+			x->first = mas.index;
+			x->count = mas.last - mas.index + 1;
+			x->bytenr = v->bytenr;
+			x->flags = v->flags;
+			x->key = (struct tlfs_key){ ino, TLFS_EXTENT_KEY, mas.last };
+		}
+		rcu_read_unlock();
+		err = v ? 0 : -ENOENT;
+	}
+	up_read(&m->lock);
+	return err;
+}
+
+int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x)
+{
+	struct tlfs_branch *br = TLFS_BR(inode);
+	struct tlfs_extmap *m = &TLFS_I(inode)->map;
+	int err;
+
+	if (tlfs_bare(br, inode->i_ino, TLFS_LACKS_EXTENTS))
+		return -ENOENT;
+	err = map_find(m, inode->i_ino, block, x);
+	if (err == -EAGAIN && !map_load(br, inode))
+		err = map_find(m, inode->i_ino, block, x);
+	return err == -EAGAIN ? tlfs_find_extent(br, NULL, inode->i_ino, block, x) : err;
+}
+
+void tlfs_extmap_forget(struct inode *inode)
+{
+	struct tlfs_branch *br = TLFS_BR(inode);
+	struct tlfs_extmap *m = &TLFS_I(inode)->map;
+
+	if (br)
+		xa_cmpxchg(&br->maps, inode->i_ino, m, NULL, 0);
+	map_clear(m);
+}
+
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 {
 	down_write(&br->tree.lock);
@@ -10,12 +164,14 @@ void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 	op->br = br;
 	op->before = br->tree.root.bnr;
 	op->changed = false;
+	INIT_LIST_HEAD(&op->maps);
 }
 
 int tlfs_op_leave(struct tlfs_op *op, int err)
 {
 	if (op->br->tree.root.bnr != op->before)
 		op->br->tree.moved = true;
+	maps_release(op);
 	if (err && op->changed)
 		tlfs_abort(op->fs, err);
 	up_write(&op->br->tree.lock);
@@ -92,26 +248,38 @@ static void bare_gains(struct tlfs_branch *br, const struct tlfs_key *key)
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace)
 {
 	struct tlfs_fs *fs = op->fs;
+	int err;
 
 	op->changed = true;
 	bare_gains(op->br, key);
-	return tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key, data, size, replace);
+	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key, data, size, replace);
+	if (!err)
+		map_mirror(op, key, data, size);
+	return err;
 }
 
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key)
 {
 	struct tlfs_fs *fs = op->fs;
+	int err;
 
 	op->changed = true;
-	return tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	err = tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	if (!err)
+		map_mirror(op, key, NULL, 0);
+	return err;
 }
 
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key)
 {
 	struct tlfs_fs *fs = op->fs;
+	int err;
 
 	op->changed = true;
-	return tlfs_tree_take(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	err = tlfs_tree_take(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	if (!err)
+		map_mirror(op, key, NULL, 0);
+	return err;
 }
 
 int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size)
