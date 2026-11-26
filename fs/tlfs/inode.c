@@ -208,7 +208,7 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 	int err;
 
 	if (!create)
-		return tlfs_op_delay_inode(op, inode);
+		return tlfs_delay_inode(op->br, inode);
 	tlfs_fill_item(&item, inode);
 	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
 	if (!err)
@@ -581,12 +581,21 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		if (err)
 			return err;
 	}
+	if (!(attr->ia_valid & ATTR_MODE) || !rcu_access_pointer(TLFS_I(inode)->acl)) {
+		err = tlfs_tx_begin(TLFS_FS(inode->i_sb));
+		if (err)
+			return err;
+		setattr_copy(idmap, inode, attr);
+		err = tlfs_br_update_inode(inode);
+		tlfs_tx_end(TLFS_FS(inode->i_sb));
+		return err;
+	}
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	setattr_copy(idmap, inode, attr);
 	err = tlfs_op_write_inode(&op, inode, false);
-	if (!err && (attr->ia_valid & ATTR_MODE))
+	if (!err)
 		err = tlfs_op_acl_chmod(&op, inode);
 	return tlfs_op_end(&op, err);
 }

@@ -165,35 +165,39 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 
 #define DELAYED_MAX 8192
 
-static struct tlfs_inode_item *slot_for(struct tlfs_branch *br, u64 ino)
+int tlfs_delay_inode(struct tlfs_branch *br, struct inode *inode)
 {
-	struct tlfs_inode_item *it = xa_load(&br->delayed, ino);
+	struct tlfs_inode_item *it;
+	int err = 0;
 
-	if (it || br->ndelayed >= DELAYED_MAX)
-		return it;
-	it = kmalloc(sizeof(*it), GFP_NOFS);
-	if (it && xa_is_err(xa_store(&br->delayed, ino, it, GFP_NOFS))) {
-		kfree(it);
-		return NULL;
+	mutex_lock(&br->delayed_lock);
+	it = xa_load(&br->delayed, inode->i_ino);
+	if (!it) {
+		it = kmalloc(sizeof(*it), GFP_NOFS);
+		err = it ? xa_err(xa_store(&br->delayed, inode->i_ino, it, GFP_NOFS)) : -ENOMEM;
+		if (err) {
+			kfree(it);
+			goto out;
+		}
+		if (++br->ndelayed >= DELAYED_MAX)
+			mod_delayed_work(system_wq, &br->fs->commit_work, 0);
 	}
-	if (it)
-		br->ndelayed++;
-	return it;
+	tlfs_fill_item(it, inode);
+	br->fs->changed = true;
+out:
+	mutex_unlock(&br->delayed_lock);
+	return err;
 }
 
-int tlfs_op_delay_inode(struct tlfs_op *op, struct inode *inode)
+int tlfs_br_update_inode(struct inode *inode)
 {
-	struct tlfs_inode_item *it = slot_for(op->br, inode->i_ino);
-	struct tlfs_key key = { inode->i_ino, TLFS_INODE_KEY, 0 };
-	struct tlfs_inode_item item;
+	struct tlfs_branch *br = TLFS_BR(inode);
+	int err;
 
-	if (it) {
-		tlfs_fill_item(it, inode);
-		op->fs->changed = true;
-		return 0;
-	}
-	tlfs_fill_item(&item, inode);
-	return tlfs_op_put(op, &key, &item, sizeof(item), true);
+	down_read(&br->tree.lock);
+	err = tlfs_delay_inode(br, inode);
+	up_read(&br->tree.lock);
+	return err;
 }
 
 void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 size)
@@ -202,9 +206,13 @@ void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void
 
 	if (key->type != TLFS_INODE_KEY || size != sizeof(*it))
 		return;
+	if (!xa_load(&br->delayed, key->objectid))
+		return;
+	mutex_lock(&br->delayed_lock);
 	it = xa_load(&br->delayed, key->objectid);
 	if (it)
 		memcpy(out, it, sizeof(*it));
+	mutex_unlock(&br->delayed_lock);
 }
 
 void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
