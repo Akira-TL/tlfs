@@ -56,7 +56,7 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 		map_drop(op->br, key->objectid, m);
 }
 
-static void maps_release(struct tlfs_op *op)
+void tlfs_op_publish(struct tlfs_op *op)
 {
 	struct tlfs_extmap *m, *next;
 
@@ -171,7 +171,7 @@ int tlfs_op_leave(struct tlfs_op *op, int err)
 {
 	if (op->br->tree.root.bnr != op->before)
 		op->br->tree.moved = true;
-	maps_release(op);
+	tlfs_op_publish(op);
 	if (err && op->changed)
 		tlfs_abort(op->fs, err);
 	up_write(&op->br->tree.lock);

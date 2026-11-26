@@ -326,6 +326,7 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
 			err = apply_ioend(&op, ioend);
+			tlfs_op_publish(&op);
 			ioend->io_error = err;
 		} else {
 			release_ioend(fs, ioend);
