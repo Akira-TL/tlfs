@@ -33,10 +33,15 @@ static void note_change(struct tlfs_branch *br, u64 ino, u64 version)
 {
 	void *old = xa_load(&br->vers_changed, ino);
 
-	if (old && xa_to_value(old) <= version)
-		return;
-	if (xa_is_err(xa_store(&br->vers_changed, ino, xa_mk_value(version), GFP_NOFS)))
-		br->fs->names_lost = true;
+	while (!old || xa_to_value(old) > version) {
+		void *cur = xa_cmpxchg(&br->vers_changed, ino, old, xa_mk_value(version), GFP_NOFS);
+
+		if (xa_is_err(cur))
+			br->fs->names_lost = true;
+		if (cur == old || xa_is_err(cur))
+			return;
+		old = cur;
+	}
 }
 
 bool tlfs_kept(struct inode *inode, u64 flags)
