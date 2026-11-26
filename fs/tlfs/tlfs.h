@@ -158,7 +158,7 @@ struct tlfs_author {
 
 struct tlfs_extmap {
 	struct mutex lock;
-	seqcount_mutex_t seq;
+	seqcount_t seq;
 	struct maple_tree tree;
 	struct list_head op_link;
 	bool loaded;

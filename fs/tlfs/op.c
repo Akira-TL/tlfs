@@ -57,7 +57,7 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 		return;
 	if (list_empty(&m->op_link)) {
 		mutex_lock_nest_lock(&m->lock, &op->br->tree.lock);
-		write_seqcount_begin(&m->seq);
+		raw_write_seqcount_begin(&m->seq);
 		list_add(&m->op_link, &op->maps);
 	}
 	map_free(mtree_erase(&m->tree, key->offset));
@@ -71,7 +71,7 @@ void tlfs_op_publish(struct tlfs_op *op)
 
 	list_for_each_entry_safe(m, next, &op->maps, op_link) {
 		list_del_init(&m->op_link);
-		write_seqcount_end(&m->seq);
+		raw_write_seqcount_end(&m->seq);
 		mutex_unlock(&m->lock);
 	}
 }
@@ -102,7 +102,7 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 		return -EIO;
 	down_read(&br->tree.lock);
 	mutex_lock(&m->lock);
-	write_seqcount_begin(&m->seq);
+	raw_write_seqcount_begin(&m->seq);
 	if (!m->loaded) {
 		err = tlfs_tree_scan(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, load_extent,
 				     &l);
@@ -115,7 +115,7 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 		else
 			WRITE_ONCE(m->loaded, true);
 	}
-	write_seqcount_end(&m->seq);
+	raw_write_seqcount_end(&m->seq);
 	mutex_unlock(&m->lock);
 	up_read(&br->tree.lock);
 	return err;
