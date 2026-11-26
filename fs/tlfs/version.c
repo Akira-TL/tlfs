@@ -74,6 +74,16 @@ u64 tlfs_new_oid(struct tlfs_fs *fs)
 	return oid;
 }
 
+u64 tlfs_new_seq(struct tlfs_fs *fs)
+{
+	u64 seq;
+
+	mutex_lock(&fs->alloc_lock);
+	seq = fs->next_seq++;
+	mutex_unlock(&fs->alloc_lock);
+	return seq;
+}
+
 int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born)
 {
 	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
@@ -90,25 +100,22 @@ int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born)
 	return tlfs_op_put(op, &key, &li, sizeof(li), true);
 }
 
-static int ensure_lineage(struct tlfs_op *op, struct inode *inode)
+static int ensure_lineage(struct tlfs_op *op, struct inode *inode, u64 seq)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
 
 	if (ti->lineage)
 		return 0;
 	ti->lineage = tlfs_new_oid(op->fs);
-	return tlfs_op_put_lineage(op, ti->lineage, inode->i_ino, op->fs->next_seq);
+	return tlfs_op_put_lineage(op, ti->lineage, inode->i_ino, seq);
 }
 
 static int put_index(struct tlfs_op *op, u64 lineage, u64 version, u64 seq)
 {
 	struct tlfs_key key = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq };
 	struct tlfs_history_item hi = { cpu_to_le64(lineage), cpu_to_le64(version) };
-	int err = tlfs_op_put(op, &key, &hi, sizeof(hi), false);
 
-	if (!err && seq >= op->fs->next_seq)
-		op->fs->next_seq = seq + 1;
-	return err;
+	return tlfs_op_put(op, &key, &hi, sizeof(hi), false);
 }
 
 static void author_now(struct tlfs_author *by)
@@ -126,8 +133,8 @@ static int put_version(struct tlfs_op *op, struct inode *inode, u64 group, const
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_version_item item;
 	struct tlfs_key key;
-	u64 history;
-	int err = ensure_lineage(op, inode);
+	u64 history, seq = tlfs_new_seq(fs);
+	int err = ensure_lineage(op, inode, seq);
 
 	if (err)
 		return err;
@@ -141,12 +148,12 @@ static int put_version(struct tlfs_op *op, struct inode *inode, u64 group, const
 	item.gid = cpu_to_le32(from_kgid(&init_user_ns, by->gid));
 	item.pid = cpu_to_le32(by->pid);
 	strscpy_pad(item.comm, by->comm);
-	item.seq = cpu_to_le64(fs->next_seq);
+	item.seq = cpu_to_le64(seq);
 	item.group = cpu_to_le64(group);
 	key = (struct tlfs_key){ ti->lineage, TLFS_VERSION_KEY, ti->versions + 1 };
 	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
 	if (!err)
-		err = put_index(op, ti->lineage, ti->versions + 1, fs->next_seq);
+		err = put_index(op, ti->lineage, ti->versions + 1, seq);
 	if (err)
 		return err;
 	ti->versions++;

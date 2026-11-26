@@ -459,6 +459,7 @@ void tlfs_lines_work(struct work_struct *work);
 int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
 void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);
 u64 tlfs_new_oid(struct tlfs_fs *fs);
+u64 tlfs_new_seq(struct tlfs_fs *fs);
 void tlfs_heir_of(struct tlfs_heir *h, struct inode *inode);
 int tlfs_op_take_lineage(struct tlfs_op *op, const struct tlfs_heir *from, struct inode *to);
 int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode);
