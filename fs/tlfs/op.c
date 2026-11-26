@@ -30,22 +30,20 @@ static void map_free(struct ext_val *v)
 		kfree_rcu(v, rcu);
 }
 
-static void map_clear(struct tlfs_extmap *m)
+static void map_empty(struct tlfs_extmap *m)
 {
 	unsigned long index = 0;
 	struct ext_val *v;
 
 	WRITE_ONCE(m->loaded, false);
-	mt_for_each(&m->tree, v, index, ULONG_MAX)
-		map_free(v);
-	mtree_destroy(&m->tree);
-	mt_init_flags(&m->tree, MT_FLAGS_USE_RCU);
+	while ((v = mt_find(&m->tree, &index, ULONG_MAX)))
+		map_free(mtree_erase(&m->tree, index - 1));
 }
 
 static void map_drop(struct tlfs_branch *br, u64 ino, struct tlfs_extmap *m)
 {
 	xa_erase(&br->maps, ino);
-	map_clear(m);
+	map_empty(m);
 }
 
 static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size)
@@ -111,7 +109,7 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 		if (!err)
 			err = xa_err(xa_store(&br->maps, inode->i_ino, m, GFP_NOFS));
 		if (err)
-			map_clear(m);
+			map_empty(m);
 		else
 			WRITE_ONCE(m->loaded, true);
 	}
@@ -178,8 +176,9 @@ void tlfs_extmap_forget(struct inode *inode)
 
 	if (br)
 		xa_cmpxchg(&br->maps, inode->i_ino, m, NULL, 0);
+	map_empty(m);
 	mt_clear_in_rcu(&m->tree);
-	map_clear(m);
+	mtree_destroy(&m->tree);
 }
 
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
