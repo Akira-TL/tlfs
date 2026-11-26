@@ -198,11 +198,14 @@ void tlfs_tx_end(struct tlfs_fs *fs)
 void tlfs_submit_bhs(struct buffer_head **bhs, unsigned int n)
 {
 	unsigned int i;
+	struct blk_plug plug;
 
+	blk_start_plug(&plug);
 	for (i = 0; i < n; i++) {
 		mark_buffer_dirty(bhs[i]);
 		write_dirty_buffer(bhs[i], 0);
 	}
+	blk_finish_plug(&plug);
 }
 
 int tlfs_wait_bhs(struct buffer_head **bhs, unsigned int n)
@@ -226,22 +229,22 @@ int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
 
 static int write_nodes(struct tlfs_fs *fs)
 {
-	struct buffer_head *bh, *batch[64];
+	struct buffer_head *bh;
+	struct blk_plug plug;
 	unsigned long index;
-	unsigned int n = 0;
 	int err = 0;
 
+	blk_start_plug(&plug);
 	xa_for_each(&fs->dirty, index, bh) {
 		lock_buffer(bh);
 		tlfs_block_seal(bh->b_data);
 		unlock_buffer(bh);
-		batch[n++] = bh;
-		if (n == ARRAY_SIZE(batch)) {
-			err = err ?: tlfs_write_bhs(batch, n);
-			n = 0;
-		}
+		tlfs_submit_bhs(&bh, 1);
 	}
-	return err ?: tlfs_write_bhs(batch, n);
+	blk_finish_plug(&plug);
+	xa_for_each(&fs->dirty, index, bh)
+		err = tlfs_wait_bhs(&bh, 1) ?: err;
+	return err;
 }
 
 static int write_super(struct tlfs_fs *fs)
