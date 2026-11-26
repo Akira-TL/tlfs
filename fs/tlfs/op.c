@@ -269,14 +269,19 @@ static void bare_gains(struct tlfs_branch *br, const struct tlfs_key *key)
 {
 	unsigned long gained = key->type == TLFS_EXTENT_KEY ? TLFS_LACKS_EXTENTS :
 			       key->type == TLFS_XATTR_KEY ? TLFS_LACKS_XATTRS : 0;
-	void *v = gained ? xa_load(&br->bare, key->objectid) : NULL;
 	unsigned long lacks;
+	void *v;
 
-	if (!v || !(xa_to_value(v) & gained))
+	if (!gained || !xa_load(&br->bare, key->objectid))
 		return;
-	lacks = xa_to_value(v) & ~gained;
-	if (!lacks || xa_is_err(xa_store(&br->bare, key->objectid, xa_mk_value(lacks), GFP_NOFS)))
-		xa_erase(&br->bare, key->objectid);
+	xa_lock(&br->bare);
+	v = xa_load(&br->bare, key->objectid);
+	lacks = v ? xa_to_value(v) & ~gained : 0;
+	if (v && !lacks)
+		__xa_erase(&br->bare, key->objectid);
+	else if (v && lacks != xa_to_value(v))
+		__xa_store(&br->bare, key->objectid, xa_mk_value(lacks), GFP_ATOMIC);
+	xa_unlock(&br->bare);
 }
 
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace)
