@@ -450,6 +450,8 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);
 int tlfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo, u64 start, u64 len);
 long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+void tlfs_submit_bhs(struct buffer_head **bhs, unsigned int n);
+int tlfs_wait_bhs(struct buffer_head **bhs, unsigned int n);
 int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n);
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode);
 int tlfs_log_inode(struct inode *inode);

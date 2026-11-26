@@ -14,6 +14,8 @@ struct log_writer {
 	u8 **blocks;
 	unsigned int n;
 	unsigned int cap;
+	struct buffer_head **bhs;
+	unsigned int sent;
 	int err;
 };
 
@@ -65,6 +67,9 @@ static void *add_record(struct log_writer *w, u16 type, u64 ino, u16 payload)
 
 static void free_writer(struct log_writer *w)
 {
+	while (w->sent)
+		brelse(w->bhs[--w->sent]);
+	kfree(w->bhs);
 	while (w->n)
 		kfree(w->blocks[--w->n]);
 	kfree(w->blocks);
@@ -144,14 +149,15 @@ static int remember_blocks(struct tlfs_fs *fs, u64 start, u64 count)
 static int write_log_blocks(struct tlfs_fs *fs, struct log_writer *w, u64 *head)
 {
 	u64 prev = fs->log_head, seq = fs->log_seq + 1;
-	unsigned int i = 0;
 	int err = 0;
 
-	while (i < w->n && !err) {
-		struct buffer_head *bhs[16];
+	w->bhs = kcalloc(w->n + 1, sizeof(*w->bhs), GFP_NOFS);
+	if (!w->bhs)
+		return -ENOMEM;
+	while (w->sent < w->n && !err) {
 		u64 start, got, j;
 
-		err = tlfs_reserve(fs, min_t(u64, w->n - i, ARRAY_SIZE(bhs)), &start, &got);
+		err = tlfs_reserve(fs, w->n - w->sent, &start, &got);
 		if (err)
 			break;
 		err = remember_blocks(fs, start, got);
@@ -159,41 +165,37 @@ static int write_log_blocks(struct tlfs_fs *fs, struct log_writer *w, u64 *head)
 			tlfs_unreserve(fs, start, got);
 			break;
 		}
-		for (j = 0; j < got; j++, i++) {
-			struct tlfs_log_block *lb = (struct tlfs_log_block *)w->blocks[i];
+		for (j = 0; j < got && !err; j++) {
+			struct tlfs_log_block *lb = (struct tlfs_log_block *)w->blocks[w->sent];
+			struct buffer_head *bh = sb_getblk(fs->sb, start + j);
 
+			if (!bh) {
+				err = -ENOMEM;
+				break;
+			}
 			lb->magic = cpu_to_le32(TLFS_LOG_MAGIC);
 			lb->bytenr = cpu_to_le64(start + j);
 			lb->committed = cpu_to_le64(fs->committed);
 			lb->seq = cpu_to_le64(seq);
 			lb->prev = cpu_to_le64(prev);
 			tlfs_block_seal(lb);
+			lock_buffer(bh);
+			memcpy(bh->b_data, lb, TLFS_BLOCK_SIZE);
+			set_buffer_uptodate(bh);
+			unlock_buffer(bh);
+			w->bhs[w->sent++] = bh;
 			prev = start + j;
-			bhs[j] = sb_getblk(fs->sb, start + j);
-			if (!bhs[j]) {
-				err = -ENOMEM;
-				got = j;
-				break;
-			}
-			lock_buffer(bhs[j]);
-			memcpy(bhs[j]->b_data, lb, TLFS_BLOCK_SIZE);
-			set_buffer_uptodate(bhs[j]);
-			unlock_buffer(bhs[j]);
 		}
-		if (!err)
-			err = tlfs_write_bhs(bhs, got);
-		for (j = 0; j < got; j++)
-			brelse(bhs[j]);
 	}
+	tlfs_submit_bhs(w->bhs, w->sent);
 	*head = prev;
 	return err;
 }
 
-static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
+static int write_anchor(struct tlfs_fs *fs, struct log_writer *w, u64 seq, u64 head)
 {
 	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_LOG_ANCHOR(fs->rc_pages) + seq % TLFS_LOG_ANCHORS);
 	struct tlfs_log_anchor *a;
-	int err;
 
 	if (!bh)
 		return -ENOMEM;
@@ -207,10 +209,9 @@ static int write_anchor(struct tlfs_fs *fs, u64 seq, u64 head)
 	tlfs_block_seal(a);
 	set_buffer_uptodate(bh);
 	unlock_buffer(bh);
-	mark_buffer_dirty(bh);
-	err = __sync_dirty_buffer(bh, REQ_SYNC | REQ_PREFLUSH | REQ_FUA);
-	brelse(bh);
-	return err;
+	w->bhs[w->sent++] = bh;
+	tlfs_submit_bhs(&bh, 1);
+	return 0;
 }
 
 static void drop_last_record(struct log_writer *w, u16 payload)
@@ -293,7 +294,10 @@ int tlfs_log_inode(struct inode *inode)
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)
-		err = write_anchor(fs, fs->log_seq + 1, head);
+		err = write_anchor(fs, &w, fs->log_seq + 1, head);
+	err = tlfs_wait_bhs(w.bhs, w.sent) ?: err;
+	if (!err)
+		err = blkdev_issue_flush(fs->sb->s_bdev);
 	if (!err) {
 		fs->log_seq++;
 		fs->log_head = head;
@@ -341,9 +345,14 @@ void tlfs_log_free(struct tlfs_fs *fs)
 	fs->log_nblocks = 0;
 }
 
-static int find_anchor(struct tlfs_fs *fs, u64 *seq, u64 *head)
+struct anchor {
+	u64 seq;
+	u64 head;
+};
+
+static unsigned int find_anchors(struct tlfs_fs *fs, struct anchor *found)
 {
-	int slot, found = 0;
+	unsigned int slot, n = 0;
 
 	for (slot = 0; slot < TLFS_LOG_ANCHORS; slot++) {
 		struct buffer_head *bh = sb_bread(fs->sb, TLFS_LOG_ANCHOR(fs->rc_pages) + slot);
@@ -353,14 +362,15 @@ static int find_anchor(struct tlfs_fs *fs, u64 *seq, u64 *head)
 			continue;
 		a = (const struct tlfs_log_anchor *)bh->b_data;
 		if (le32_to_cpu(a->magic) == TLFS_ANCHOR_MAGIC && tlfs_block_csum_ok(a) &&
-		    le64_to_cpu(a->committed) == fs->committed && (!found || le64_to_cpu(a->seq) > *seq)) {
-			*seq = le64_to_cpu(a->seq);
-			*head = le64_to_cpu(a->head);
-			found = 1;
+		    le64_to_cpu(a->committed) == fs->committed) {
+			found[n].seq = le64_to_cpu(a->seq);
+			found[n++].head = le64_to_cpu(a->head);
 		}
 		brelse(bh);
 	}
-	return found;
+	if (n > 1 && found[1].seq > found[0].seq)
+		swap(found[0], found[1]);
+	return n;
 }
 
 static int read_chain(struct tlfs_fs *fs, u64 seq, u64 head, u8 ***out, unsigned int *count)
@@ -407,7 +417,6 @@ static int read_chain(struct tlfs_fs *fs, u64 seq, u64 head, u8 ***out, unsigned
 	*count = n;
 	return 0;
 bad:
-	tlfs_err(fs->sb, "log block %llu is damaged", bnr);
 	while (n)
 		kfree(blocks[--n]);
 	kfree(blocks);
@@ -609,13 +618,21 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 	unsigned int n = 0, records = 0, i;
 	u8 **blocks = NULL;
 	struct tlfs_op op;
-	u64 seq, head;
-	int err;
+	struct anchor anchors[TLFS_LOG_ANCHORS];
+	unsigned int found = find_anchors(fs, anchors), a;
+	int err = 0;
 
-	if (!find_anchor(fs, &seq, &head))
-		return 0;
-	err = read_chain(fs, seq, head, &blocks, &n);
-	if (err)
+	for (a = 0; a < found; a++) {
+		err = read_chain(fs, anchors[a].seq, anchors[a].head, &blocks, &n);
+		if (err != -EUCLEAN)
+			break;
+	}
+	if (err == -EUCLEAN)
+		tlfs_err(fs->sb, "log is damaged");
+	else if (!err && a)
+		pr_info("tlfs (%s): log of anchor %llu is incomplete, replaying anchor %llu\n", fs->sb->s_id,
+			anchors[0].seq, anchors[a].seq);
+	if (err || !found)
 		return err;
 	err = visit_extents(fs, blocks, n, true);
 	if (!err)

@@ -195,21 +195,33 @@ void tlfs_tx_end(struct tlfs_fs *fs)
 	up_read(&fs->commit_lock);
 }
 
-int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
+void tlfs_submit_bhs(struct buffer_head **bhs, unsigned int n)
 {
 	unsigned int i;
-	int err = 0;
 
 	for (i = 0; i < n; i++) {
 		mark_buffer_dirty(bhs[i]);
 		write_dirty_buffer(bhs[i], 0);
 	}
+}
+
+int tlfs_wait_bhs(struct buffer_head **bhs, unsigned int n)
+{
+	unsigned int i;
+	int err = 0;
+
 	for (i = 0; i < n; i++) {
 		wait_on_buffer(bhs[i]);
 		if (!buffer_uptodate(bhs[i]))
 			err = -EIO;
 	}
 	return err;
+}
+
+int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
+{
+	tlfs_submit_bhs(bhs, n);
+	return tlfs_wait_bhs(bhs, n);
 }
 
 static int write_nodes(struct tlfs_fs *fs)
