@@ -64,8 +64,8 @@ static void tlfs_inode_once(void *p)
 
 	inode_init_once(&ti->vfs);
 	init_rwsem(&ti->xattr_sem);
-	init_rwsem(&ti->map.lock);
-	seqcount_rwsem_init(&ti->map.seq, &ti->map.lock);
+	mutex_init(&ti->map.lock);
+	seqcount_mutex_init(&ti->map.seq, &ti->map.lock);
 	mutex_init(&ti->seal_mutex);
 	INIT_LIST_HEAD(&ti->seal_link);
 }

@@ -157,8 +157,8 @@ struct tlfs_author {
 };
 
 struct tlfs_extmap {
-	struct rw_semaphore lock;
-	seqcount_rwsem_t seq;
+	struct mutex lock;
+	seqcount_mutex_t seq;
 	struct maple_tree tree;
 	struct list_head op_link;
 	bool loaded;
