@@ -377,54 +377,101 @@ struct request {
 	bool keep_refs;
 };
 
-static int leaf_apply(const struct tx *tx, void *block, const struct request *rq, struct change *out)
+static struct tlfs_item *leaf_items(void *block)
+{
+	return (struct tlfs_item *)((u8 *)block + TLFS_NODE_HEADER);
+}
+
+static unsigned int leaf_data_end(void *block)
+{
+	unsigned int n = tlfs_node_nritems(block);
+
+	return n ? le16_to_cpu(leaf_items(block)[n - 1].offset) : TLFS_BLOCK_SIZE;
+}
+
+static void leaf_remove(void *block, unsigned int slot)
+{
+	struct tlfs_item *it = leaf_items(block);
+	unsigned int n = tlfs_node_nritems(block), end = leaf_data_end(block), i;
+	unsigned int off = le16_to_cpu(it[slot].offset), size = le16_to_cpu(it[slot].size);
+
+	memmove((u8 *)block + end + size, (u8 *)block + end, off - end);
+	for (i = slot + 1; i < n; i++)
+		it[i].offset = cpu_to_le16(le16_to_cpu(it[i].offset) + size);
+	memmove(it + slot, it + slot + 1, (n - slot - 1) * sizeof(*it));
+	hdr(block)->nritems = cpu_to_le16(n - 1);
+}
+
+static void leaf_insert(void *block, unsigned int slot, const struct request *rq)
+{
+	struct tlfs_item *it = leaf_items(block);
+	unsigned int n = tlfs_node_nritems(block), end = leaf_data_end(block), i;
+	unsigned int top = slot < n ? le16_to_cpu(it[slot].offset) + le16_to_cpu(it[slot].size) : end;
+
+	memmove((u8 *)block + end - rq->size, (u8 *)block + end, top - end);
+	for (i = slot; i < n; i++)
+		it[i].offset = cpu_to_le16(le16_to_cpu(it[i].offset) - rq->size);
+	memmove(it + slot + 1, it + slot, (n - slot) * sizeof(*it));
+	tlfs_key_to_disk(&it[slot].key, rq->key);
+	it[slot].offset = cpu_to_le16(top - rq->size);
+	it[slot].size = cpu_to_le16(rq->size);
+	memcpy((u8 *)block + top - rq->size, rq->data, rq->size);
+	hdr(block)->nritems = cpu_to_le16(n + 1);
+}
+
+static int leaf_split_insert(const struct tx *tx, void *block, unsigned int slot, const struct request *rq,
+			     struct change *out)
 {
 	struct leaf *l = tlfs_malloc(sizeof(*l));
-	unsigned int slot, i;
-	int miss, err = 0;
+	int err;
 
 	if (!l)
 		return -ENOMEM;
 	l->n = 0;
 	l->used = 0;
 	leaf_append(l, block);
-	miss = tlfs_node_search(block, rq->key, &slot);
-	if (rq->op == OP_DELETE) {
-		if (miss) {
-			err = -ENOENT;
-			goto out;
-		}
-		if (tx->ops->item_refs && !rq->keep_refs)
-			err = tx->ops->item_refs(tx->ctx, &l->e[slot].key, l->e[slot].data, l->e[slot].size, -1);
-		if (err)
-			goto out;
-		memmove(l->e + slot, l->e + slot + 1, (l->n - slot - 1) * sizeof(l->e[0]));
-		l->n--;
-	} else if (!miss) {
-		if (rq->op == OP_INSERT) {
-			err = -EEXIST;
-			goto out;
-		}
-		if (tx->ops->item_refs)
-			err = tx->ops->item_refs(tx->ctx, &l->e[slot].key, l->e[slot].data, l->e[slot].size, -1);
-		if (err)
-			goto out;
-		l->e[slot].data = rq->data;
-		l->e[slot].size = rq->size;
-	} else {
-		if (rq->op == OP_REPLACE) {
-			err = -ENOENT;
-			goto out;
-		}
-		for (i = l->n; i > slot; i--)
-			l->e[i] = l->e[i - 1];
-		l->e[slot] = (struct entry){ *rq->key, rq->size, rq->data };
-		l->n++;
-	}
+	memmove(l->e + slot + 1, l->e + slot, (l->n - slot) * sizeof(l->e[0]));
+	l->e[slot] = (struct entry){ *rq->key, rq->size, rq->data };
+	l->n++;
 	err = store_leaf(tx, block, l, out);
-out:
 	tlfs_free(l);
 	return err;
+}
+
+static int leaf_apply(const struct tx *tx, void *block, const struct request *rq, struct change *out)
+{
+	bool insert = rq->op != OP_DELETE;
+	unsigned int slot;
+	int miss = tlfs_node_search(block, rq->key, &slot), err = 0;
+
+	if (miss && (rq->op == OP_DELETE || rq->op == OP_REPLACE))
+		return -ENOENT;
+	if (!miss && rq->op == OP_INSERT)
+		return -EEXIST;
+	if (!miss) {
+		struct tlfs_item *it = &leaf_items(block)[slot];
+		u8 *data = (u8 *)block + le16_to_cpu(it->offset);
+		u16 old = le16_to_cpu(it->size);
+
+		if (tx->ops->item_refs && !rq->keep_refs)
+			err = tx->ops->item_refs(tx->ctx, rq->key, data, old, -1);
+		if (err)
+			return err;
+		if (insert && rq->size == old) {
+			memcpy(data, rq->data, old);
+			insert = false;
+		} else {
+			leaf_remove(block, slot);
+		}
+	}
+	if (insert && node_fill(block) + sizeof(struct tlfs_item) + rq->size > TLFS_LEAF_SPACE)
+		return leaf_split_insert(tx, block, slot, rq, out);
+	if (insert)
+		leaf_insert(block, slot, rq);
+	out->empty = tlfs_node_nritems(block) == 0;
+	out->split = false;
+	first_key(block, &out->first);
+	return 0;
 }
 
 static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct request *rq, struct change *out)
