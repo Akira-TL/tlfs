@@ -608,7 +608,9 @@ int tlfs_update_inode(struct inode *inode)
 
 	if (err)
 		return err;
+	down_read(&TLFS_BR(inode)->tree.lock);
 	err = tlfs_delay_inode(TLFS_BR(inode), inode);
+	up_read(&TLFS_BR(inode)->tree.lock);
 	tlfs_tx_end(fs);
 	return err;
 }
