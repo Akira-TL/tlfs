@@ -178,6 +178,7 @@ void tlfs_extmap_forget(struct inode *inode)
 
 	if (br)
 		xa_cmpxchg(&br->maps, inode->i_ino, m, NULL, 0);
+	mt_clear_in_rcu(&m->tree);
 	map_clear(m);
 }
 
