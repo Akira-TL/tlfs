@@ -13,6 +13,7 @@ struct tlfs_key {
 struct tlfs_block_ops {
 	int (*get)(void *ctx, u64 bnr, const void **data, void **handle);
 	void (*put)(void *ctx, void *handle);
+	void (*readahead)(void *ctx, u64 bnr);
 };
 
 int tlfs_key_cmp(const struct tlfs_key *a, const struct tlfs_key *b);

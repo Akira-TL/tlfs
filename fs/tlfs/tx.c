@@ -54,7 +54,15 @@ static void bh_put(void *ctx, void *handle)
 	brelse(handle);
 }
 
-const struct tlfs_block_ops tlfs_bh_ops = { .get = bh_get, .put = bh_put };
+static void bh_readahead(void *ctx, u64 bnr)
+{
+	struct tlfs_fs *fs = ctx;
+
+	if (bnr >= fs->data_start && bnr < fs->total_blocks)
+		sb_breadahead(fs->sb, bnr);
+}
+
+const struct tlfs_block_ops tlfs_bh_ops = { .get = bh_get, .put = bh_put, .readahead = bh_readahead };
 
 static int tx_get(void *ctx, u64 bnr, void **data, void **handle)
 {
