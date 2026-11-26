@@ -37,7 +37,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->verity = false;
 	ti->verity_building = false;
 	atomic64_set(&ti->map_seq, 0);
-	mt_init(&ti->map.tree);
+	mt_init_flags(&ti->map.tree, MT_FLAGS_USE_RCU);
 	INIT_LIST_HEAD(&ti->map.op_link);
 	ti->map.loaded = false;
 	return &ti->vfs;
@@ -65,6 +65,7 @@ static void tlfs_inode_once(void *p)
 	inode_init_once(&ti->vfs);
 	init_rwsem(&ti->xattr_sem);
 	init_rwsem(&ti->map.lock);
+	seqcount_rwsem_init(&ti->map.seq, &ti->map.lock);
 	mutex_init(&ti->seal_mutex);
 	INIT_LIST_HEAD(&ti->seal_link);
 }

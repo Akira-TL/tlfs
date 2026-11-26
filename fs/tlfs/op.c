@@ -6,6 +6,7 @@
 struct ext_val {
 	u64 bytenr;
 	u64 flags;
+	struct rcu_head rcu;
 };
 
 static int map_put(struct tlfs_extmap *m, const struct tlfs_ext *x)
@@ -23,15 +24,22 @@ static int map_put(struct tlfs_extmap *m, const struct tlfs_ext *x)
 	return err;
 }
 
+static void map_free(struct ext_val *v)
+{
+	if (v)
+		kfree_rcu(v, rcu);
+}
+
 static void map_clear(struct tlfs_extmap *m)
 {
 	unsigned long index = 0;
 	struct ext_val *v;
 
+	WRITE_ONCE(m->loaded, false);
 	mt_for_each(&m->tree, v, index, ULONG_MAX)
-		kfree(v);
+		map_free(v);
 	mtree_destroy(&m->tree);
-	m->loaded = false;
+	mt_init_flags(&m->tree, MT_FLAGS_USE_RCU);
 }
 
 static void map_drop(struct tlfs_branch *br, u64 ino, struct tlfs_extmap *m)
@@ -49,9 +57,10 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 		return;
 	if (list_empty(&m->op_link)) {
 		down_write_nest_lock(&m->lock, &op->br->tree.lock);
+		write_seqcount_begin(&m->seq);
 		list_add(&m->op_link, &op->maps);
 	}
-	kfree(mtree_erase(&m->tree, key->offset));
+	map_free(mtree_erase(&m->tree, key->offset));
 	if (data && (tlfs_ext_decode(key, data, size, &x) || map_put(m, &x)))
 		map_drop(op->br, key->objectid, m);
 }
@@ -62,6 +71,7 @@ void tlfs_op_publish(struct tlfs_op *op)
 
 	list_for_each_entry_safe(m, next, &op->maps, op_link) {
 		list_del_init(&m->op_link);
+		write_seqcount_end(&m->seq);
 		up_write(&m->lock);
 	}
 }
@@ -92,6 +102,7 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 		return -EIO;
 	down_read(&br->tree.lock);
 	down_write(&m->lock);
+	write_seqcount_begin(&m->seq);
 	if (!m->loaded) {
 		err = tlfs_tree_scan(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, load_extent,
 				     &l);
@@ -102,33 +113,46 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 		if (err)
 			map_clear(m);
 		else
-			m->loaded = true;
+			WRITE_ONCE(m->loaded, true);
 	}
+	write_seqcount_end(&m->seq);
 	up_write(&m->lock);
 	up_read(&br->tree.lock);
 	return err;
 }
 
-static int map_find(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *x)
+static int map_lookup(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *x)
 {
 	MA_STATE(mas, &m->tree, block, block);
 	struct ext_val *v;
-	int err = -EAGAIN;
 
-	down_read(&m->lock);
-	if (m->loaded) {
-		rcu_read_lock();
-		v = mas_find(&mas, ULONG_MAX);
-		if (v) {
-			x->first = mas.index;
-			x->count = mas.last - mas.index + 1;
-			x->bytenr = v->bytenr;
-			x->flags = v->flags;
-			x->key = (struct tlfs_key){ ino, TLFS_EXTENT_KEY, mas.last };
-		}
-		rcu_read_unlock();
-		err = v ? 0 : -ENOENT;
+	if (!READ_ONCE(m->loaded))
+		return -EAGAIN;
+	rcu_read_lock();
+	v = mas_find(&mas, ULONG_MAX);
+	if (v) {
+		x->first = mas.index;
+		x->count = mas.last - mas.index + 1;
+		x->bytenr = v->bytenr;
+		x->flags = v->flags;
+		x->key = (struct tlfs_key){ ino, TLFS_EXTENT_KEY, mas.last };
 	}
+	rcu_read_unlock();
+	return v ? 0 : -ENOENT;
+}
+
+static int map_find(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *x)
+{
+	unsigned int seq = raw_read_seqcount(&m->seq);
+	int err;
+
+	if (!(seq & 1)) {
+		err = map_lookup(m, ino, block, x);
+		if (!read_seqcount_retry(&m->seq, seq))
+			return err;
+	}
+	down_read(&m->lock);
+	err = map_lookup(m, ino, block, x);
 	up_read(&m->lock);
 	return err;
 }

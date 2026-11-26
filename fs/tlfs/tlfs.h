@@ -10,6 +10,7 @@
 #include <linux/quota.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
+#include <linux/seqlock.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
@@ -157,6 +158,7 @@ struct tlfs_author {
 
 struct tlfs_extmap {
 	struct rw_semaphore lock;
+	seqcount_rwsem_t seq;
 	struct maple_tree tree;
 	struct list_head op_link;
 	bool loaded;
