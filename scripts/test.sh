@@ -49,7 +49,8 @@ find . | cpio -o -H newc --quiet | gzip -1 >"$work/initramfs.cpio.gz"
 cd "$work"
 truncate -s "${TLFS_DISK_A:-1G}" disk-a.img && truncate -s 64M disk-b.img
 start=$(date +%s)
-timeout "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-2G}" \
+timeout --foreground "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 \
+  -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-2G}" \
   -nographic -no-reboot -kernel "$kernel" -initrd initramfs.cpio.gz \
   -append "console=ttyS0 panic=-1 loglevel=4" \
   -drive file=disk-a.img,if=virtio,format=raw,cache=unsafe,discard=unmap \

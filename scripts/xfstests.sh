@@ -51,7 +51,8 @@ run() {
   truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
   local start; start=$(date +%s)
-  timeout "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-4G}" \
+  timeout --foreground "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 \
+    -enable-kvm -cpu host -smp "${TLFS_SMP:-4}" -m "${TLFS_MEM:-4G}" \
     -nographic -no-reboot -kernel "$kernel" \
     -append "console=ttyS0 root=/dev/vda rw init=/opt/tlfs/init.sh panic=-1 loglevel=4" \
     -drive file="$image",if=virtio,format=raw,cache=unsafe,snapshot=on \
