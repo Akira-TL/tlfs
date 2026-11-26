@@ -203,6 +203,16 @@ int tlfs_op_leave(struct tlfs_op *op, int err)
 	return err;
 }
 
+void tlfs_op_yield(struct tlfs_op *op)
+{
+	tlfs_op_publish(op);
+	if (!rwsem_is_contended(&op->br->tree.lock))
+		return;
+	tlfs_op_leave(op, 0);
+	cond_resched();
+	tlfs_op_enter(op->br, op);
+}
+
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
 {
 	int err = tlfs_tx_begin(br->fs);
