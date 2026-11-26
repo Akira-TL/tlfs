@@ -1028,43 +1028,81 @@ static bool log_records_ok(const u8 *block, unsigned int *records)
 	return true;
 }
 
-static void check_log(struct checker *c)
+struct log_anchor {
+	u64 seq;
+	u64 head;
+};
+
+static unsigned int read_anchors(struct checker *c, struct log_anchor *found)
 {
 	u8 block[TLFS_BLOCK_SIZE];
-	u32 count = 0;
-	u64 anchor = TLFS_LOG_ANCHOR(le64_to_cpu(c->sb.rc_pages)), seq = 0, bnr = 0, blocks = 0;
-	unsigned int records = 0;
-	bool found = false;
+	const struct tlfs_log_anchor *a = (const struct tlfs_log_anchor *)block;
+	u64 anchor = TLFS_LOG_ANCHOR(le64_to_cpu(c->sb.rc_pages));
+	unsigned int n = 0;
 
 	for (u64 slot = 0; slot < TLFS_LOG_ANCHORS; slot++) {
-		const struct tlfs_log_anchor *a = (const struct tlfs_log_anchor *)block;
-
 		if (read_block(c->fd, anchor + slot, block) || le32_to_cpu(a->magic) != TLFS_ANCHOR_MAGIC ||
 		    !tlfs_block_csum_ok(block) || le64_to_cpu(a->committed) != c->generation)
 			continue;
-		if (!found || le64_to_cpu(a->seq) > seq) {
-			seq = le64_to_cpu(a->seq);
-			bnr = le64_to_cpu(a->head);
-			found = true;
-		}
+		found[n].seq = le64_to_cpu(a->seq);
+		found[n++].head = le64_to_cpu(a->head);
 	}
-	while (found && bnr) {
-		const struct tlfs_log_block *lb = (const struct tlfs_log_block *)block;
+	if (n > 1 && found[1].seq > found[0].seq) {
+		struct log_anchor t = found[0];
 
-		if (bnr < c->data_start || bnr >= c->total || blocks >= c->total || read_block(c->fd, bnr, block) ||
+		found[0] = found[1];
+		found[1] = t;
+	}
+	return n;
+}
+
+static u64 bad_log_block(struct checker *c, const struct log_anchor *a, u64 *blocks, unsigned int *records)
+{
+	u8 block[TLFS_BLOCK_SIZE];
+	const struct tlfs_log_block *lb = (const struct tlfs_log_block *)block;
+
+	*blocks = 0;
+	*records = 0;
+	for (u64 bnr = a->head; bnr; bnr = le64_to_cpu(lb->prev), (*blocks)++)
+		if (bnr < c->data_start || bnr >= c->total || *blocks >= c->total || read_block(c->fd, bnr, block) ||
 		    le32_to_cpu(lb->magic) != TLFS_LOG_MAGIC || !tlfs_block_csum_ok(block) ||
 		    le64_to_cpu(lb->bytenr) != bnr || le64_to_cpu(lb->committed) != c->generation ||
-		    le64_to_cpu(lb->seq) > seq || !log_records_ok(block, &records)) {
-			report(c, bnr, "damaged log block");
-			return;
-		}
+		    le64_to_cpu(lb->seq) > a->seq || !log_records_ok(block, records))
+			return bnr;
+	return 0;
+}
+
+static void check_log(struct checker *c)
+{
+	struct log_anchor anchors[TLFS_LOG_ANCHORS];
+	unsigned int n = read_anchors(c, anchors), i, records;
+	u64 blocks, first_bad = 0;
+	u8 block[TLFS_BLOCK_SIZE];
+	const struct tlfs_log_block *lb = (const struct tlfs_log_block *)block;
+	u32 count = 0;
+
+	for (i = 0; i < n; i++) {
+		u64 bad = bad_log_block(c, &anchors[i], &blocks, &records);
+
+		if (!bad)
+			break;
+		first_bad = first_bad ?: bad;
+	}
+	if (!n)
+		return;
+	if (i == n) {
+		report(c, first_bad, "damaged log block");
+		return;
+	}
+	if (i)
+		printf("log of anchor %llu is incomplete, mount replays anchor %llu\n",
+		       (unsigned long long)anchors[0].seq, (unsigned long long)anchors[i].seq);
+	for (u64 bnr = anchors[i].head; bnr; bnr = le64_to_cpu(lb->prev)) {
+		read_block(c->fd, bnr, block);
 		if (space_referenced(&c->sp, bnr) || space_stored(&c->sp, bnr, &count) || count)
 			report(c, bnr, "log block is also in use");
-		blocks++;
-		bnr = le64_to_cpu(lb->prev);
 	}
-	if (found)
-		printf("pending log: %llu block(s), %u record(s)\n", (unsigned long long)blocks, records);
+	printf("pending log: %llu block(s), %u record(s)\n", (unsigned long long)blocks, records);
 }
 
 int main(int argc, char **argv)
