@@ -1,5 +1,6 @@
 dev=/dev/vdc
 mnt=/mnt/scratch
+nfiles=50000
 
 report() { echo "bench $fs $1 $2"; }
 drop() { sync && echo 3 >/proc/sys/vm/drop_caches; }
@@ -23,14 +24,14 @@ timed() {
 files() {
   mkdir "$mnt/m" && cd "$mnt/m" || return 1
   local create walk remove
-  create=$(timed sh -c 'seq 1 20000 | xargs touch && sync')
+  create=$(timed sh -c "seq 1 $nfiles | xargs touch && sync")
   drop
   walk=$(timed sh -c "find '$mnt/m' -type f | wc -l")
   remove=$(timed sh -c "rm -rf '$mnt/m' && sync")
   cd /
-  report create_files_per_s "$(awk -v t="$create" 'BEGIN { printf "%.0f", 20000 / t }')"
-  report walk_files_per_s "$(awk -v t="$walk" 'BEGIN { printf "%.0f", 20000 / t }')"
-  report remove_files_per_s "$(awk -v t="$remove" 'BEGIN { printf "%.0f", 20000 / t }')"
+  report create_files_per_s "$(awk -v n="$nfiles" -v t="$create" 'BEGIN { printf "%.0f", n / t }')"
+  report walk_files_per_s "$(awk -v n="$nfiles" -v t="$walk" 'BEGIN { printf "%.0f", n / t }')"
+  report remove_files_per_s "$(awk -v n="$nfiles" -v t="$remove" 'BEGIN { printf "%.0f", n / t }')"
 }
 
 tree() {
@@ -56,7 +57,7 @@ measure() {
   drop
   report seq_read_mib_per_s "$(mib_per_s 7 --rw=read --bs=1M --size=512M)"
   rm -f "$mnt"/b.*
-  report rand_write_iops "$(fio_field 49 --rw=randwrite --bs=4k --size=256M --runtime=8 --time_based --end_fsync=1)"
+  report rand_write_iops "$(fio_field 49 --rw=randwrite --bs=4k --size=256M --runtime=16 --time_based --end_fsync=1)"
   drop
   report rand_read_iops "$(fio_field 8 --rw=randread --bs=4k --size=256M --runtime=8 --time_based)"
   rm -f "$mnt"/b.*
