@@ -280,13 +280,45 @@ static int store_inner(const struct tx *tx, void *block, struct inner *in, unsig
 	return 0;
 }
 
-static unsigned int child_slot(const struct inner *in, const struct tlfs_key *key)
+static struct tlfs_key_ptr *node_ptrs(void *block)
 {
-	unsigned int i = 0;
+	return (struct tlfs_key_ptr *)((u8 *)block + TLFS_NODE_HEADER);
+}
 
-	while (i + 1 < in->n && tlfs_key_cmp(&in->p[i + 1].key, key) <= 0)
-		i++;
-	return i;
+static void ptr_set(void *block, unsigned int slot, const struct tlfs_key *key, u64 bnr, u64 generation)
+{
+	struct tlfs_key_ptr *p = &node_ptrs(block)[slot];
+
+	tlfs_key_to_disk(&p->key, key);
+	p->blockptr = cpu_to_le64(bnr);
+	p->generation = cpu_to_le64(generation);
+}
+
+static void ptr_repoint(void *block, unsigned int slot, u64 bnr, u64 generation)
+{
+	struct tlfs_key_ptr *p = &node_ptrs(block)[slot];
+
+	p->blockptr = cpu_to_le64(bnr);
+	p->generation = cpu_to_le64(generation);
+}
+
+static void ptr_insert(void *block, unsigned int slot, const struct tlfs_key *key, u64 bnr, u64 generation)
+{
+	struct tlfs_key_ptr *p = node_ptrs(block);
+	unsigned int n = tlfs_node_nritems(block);
+
+	memmove(p + slot + 1, p + slot, (n - slot) * sizeof(*p));
+	ptr_set(block, slot, key, bnr, generation);
+	hdr(block)->nritems = cpu_to_le16(n + 1);
+}
+
+static void ptr_remove(void *block, unsigned int slot)
+{
+	struct tlfs_key_ptr *p = node_ptrs(block);
+	unsigned int n = tlfs_node_nritems(block);
+
+	memmove(p + slot, p + slot + 1, (n - slot - 1) * sizeof(*p));
+	hdr(block)->nritems = cpu_to_le16(n - 1);
 }
 
 static unsigned int node_fill(void *block)
@@ -302,7 +334,7 @@ static unsigned int node_fill(void *block)
 				  - TLFS_NODE_HEADER - n * sizeof(struct tlfs_item));
 }
 
-static int try_merge(const struct tx *tx, struct inner *in, unsigned int slot, unsigned int level)
+static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsigned int level)
 {
 	unsigned int left = slot > 0 ? slot - 1 : slot, right = left + 1;
 	void *a, *ah, *b, *bh;
@@ -310,18 +342,18 @@ static int try_merge(const struct tx *tx, struct inner *in, unsigned int slot, u
 	bool fits;
 	int err;
 
-	if (right >= in->n)
+	if (right >= tlfs_node_nritems(parent))
 		return 0;
-	err = cow(tx, in->p[left].bnr, (int)level - 1, &abnr, &a, &ah);
+	err = cow(tx, tlfs_node_child(parent, left), (int)level - 1, &abnr, &a, &ah);
 	if (err)
 		return err;
-	err = cow(tx, in->p[right].bnr, (int)level - 1, &bbnr, &b, &bh);
+	err = cow(tx, tlfs_node_child(parent, right), (int)level - 1, &bbnr, &b, &bh);
 	if (err) {
 		tx->ops->put(tx->ctx, ah);
 		return err;
 	}
-	in->p[left].bnr = abnr;
-	in->p[right].bnr = bbnr;
+	ptr_repoint(parent, left, abnr, tx->generation);
+	ptr_repoint(parent, right, bbnr, tx->generation);
 	if (level - 1 == 0) {
 		struct leaf *l = tlfs_malloc(sizeof(*l));
 
@@ -359,8 +391,7 @@ static int try_merge(const struct tx *tx, struct inner *in, unsigned int slot, u
 	if (fits) {
 		memset(b, 0, TLFS_BLOCK_SIZE);
 		err = tx->ops->ref(tx->ctx, bbnr, -1);
-		memmove(in->p + right, in->p + right + 1, (in->n - right - 1) * sizeof(in->p[0]));
-		in->n--;
+		ptr_remove(parent, right);
 	}
 out:
 	tx->ops->put(tx->ctx, ah);
@@ -475,13 +506,46 @@ static int leaf_apply(const struct tx *tx, void *block, const struct request *rq
 	return 0;
 }
 
+static int split_insert(const struct tx *tx, void *block, unsigned int slot, const struct change *child,
+			unsigned int level, struct change *out)
+{
+	struct inner *in = tlfs_malloc(sizeof(*in));
+	int err;
+
+	if (!in)
+		return -ENOMEM;
+	inner_load(in, block);
+	memmove(in->p + slot + 2, in->p + slot + 1, (in->n - slot - 1) * sizeof(in->p[0]));
+	in->p[slot + 1] = (struct ptr){ child->right_first, child->right };
+	in->n++;
+	err = store_inner(tx, block, in, level, out);
+	tlfs_free(in);
+	return err;
+}
+
+static int merge_if_small(const struct tx *tx, void *block, unsigned int slot, unsigned int level)
+{
+	unsigned int n = tlfs_node_nritems(block), s = slot < n ? slot : n - 1;
+	void *c, *ch;
+	bool small;
+	int err;
+
+	if (n < 2)
+		return 0;
+	err = tx->ops->get(tx->ctx, tlfs_node_child(block, s), &c, &ch);
+	if (err)
+		return err;
+	small = node_fill(c) < MERGE_BELOW;
+	tx->ops->put(tx->ctx, ch);
+	return small ? try_merge(tx, block, s, level) : 0;
+}
+
 static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct request *rq, struct change *out)
 {
-	struct inner *in;
 	struct change child;
 	void *block, *handle;
 	unsigned int slot;
-	int err;
+	int miss, err;
 
 	err = cow(tx, bnr, (int)level, &out->bnr, &block, &handle);
 	if (err)
@@ -491,46 +555,30 @@ static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct 
 		tx->ops->put(tx->ctx, handle);
 		return err;
 	}
-	in = tlfs_malloc(sizeof(*in));
-	if (!in) {
-		tx->ops->put(tx->ctx, handle);
-		return -ENOMEM;
-	}
-	inner_load(in, block);
-	slot = child_slot(in, rq->key);
-	err = apply(tx, in->p[slot].bnr, level - 1, rq, &child);
+	miss = tlfs_node_search(block, rq->key, &slot);
+	if (miss && slot > 0)
+		slot--;
+	err = apply(tx, tlfs_node_child(block, slot), level - 1, rq, &child);
 	if (err)
 		goto out;
-	in->p[slot].bnr = child.bnr;
 	if (child.empty) {
 		err = tx->ops->ref(tx->ctx, child.bnr, -1);
-		memmove(in->p + slot, in->p + slot + 1, (in->n - slot - 1) * sizeof(in->p[0]));
-		in->n--;
+		ptr_remove(block, slot);
 	} else {
-		in->p[slot].key = child.first;
-		if (child.split) {
-			memmove(in->p + slot + 2, in->p + slot + 1, (in->n - slot - 1) * sizeof(in->p[0]));
-			in->p[slot + 1] = (struct ptr){ child.right_first, child.right };
-			in->n++;
+		ptr_set(block, slot, &child.first, child.bnr, tx->generation);
+		if (child.split && tlfs_node_nritems(block) == TLFS_PTRS_PER_NODE) {
+			err = split_insert(tx, block, slot, &child, level, out);
+			goto out;
 		}
+		if (child.split)
+			ptr_insert(block, slot + 1, &child.right_first, child.right, tx->generation);
 	}
-	if (!err && rq->op == OP_DELETE && in->n > 1) {
-		void *c, *ch;
-		unsigned int s = slot < in->n ? slot : in->n - 1;
-
-		err = tx->ops->get(tx->ctx, in->p[s].bnr, &c, &ch);
-		if (!err) {
-			bool small = node_fill(c) < MERGE_BELOW;
-
-			tx->ops->put(tx->ctx, ch);
-			if (small)
-				err = try_merge(tx, in, s, level);
-		}
-	}
-	if (!err)
-		err = store_inner(tx, block, in, level, out);
+	if (!err && rq->op == OP_DELETE)
+		err = merge_if_small(tx, block, slot, level);
+	out->empty = tlfs_node_nritems(block) == 0;
+	out->split = false;
+	first_key(block, &out->first);
 out:
-	tlfs_free(in);
 	tx->ops->put(tx->ctx, handle);
 	return err;
 }
