@@ -513,10 +513,10 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 		if (!err || err == -EOVERFLOW)
 			err = tlfs_op_delete(op, &key);
 		if (!err && key.type == TLFS_INODE_KEY)
-			op->br->inode_count--;
+			tlfs_br_add(op->br, &op->br->inode_count, -1);
 	}
 	if (history)
-		op->br->history_blocks -= min(blocks, op->br->history_blocks);
+		tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
 	return err ? err : tlfs_op_drop_orphan(op, ino);
 }
 

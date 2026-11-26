@@ -377,7 +377,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		err = tlfs_op_write_inode(&op, dir, false);
 	}
 	if (!err) {
-		op.br->inode_count++;
+		tlfs_br_add(op.br, &op.br->inode_count, 1);
 		names_changed(&op, inode);
 	}
 	err = tlfs_op_end(&op, err);
@@ -444,7 +444,7 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	if (!err)
 		err = tlfs_op_add_orphan(&op, inode);
 	if (!err) {
-		op.br->inode_count++;
+		tlfs_br_add(op.br, &op.br->inode_count, 1);
 		names_changed(&op, inode);
 	}
 	err = tlfs_op_end(&op, err);

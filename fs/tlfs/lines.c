@@ -44,9 +44,9 @@ void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16
 	if (!is_line_item(key->type))
 		return;
 	if (sign > 0)
-		op->br->line_bytes += size;
+		tlfs_br_add(op->br, &op->br->line_bytes, size);
 	else
-		op->br->line_bytes -= min_t(u64, size, op->br->line_bytes);
+		tlfs_br_add(op->br, &op->br->line_bytes, -(s64)size);
 }
 
 static int put_item(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size)
@@ -677,7 +677,7 @@ static int drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 		if (!item.history)
 			continue;
 		err = tlfs_op_delete_object(op, le64_to_cpu(item.history), &blocks);
-		op->br->history_blocks -= min(blocks, op->br->history_blocks);
+		tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
 		item.history = 0;
 		if (!err)
 			err = tlfs_op_put(op, &key, &item, sizeof(item), true);

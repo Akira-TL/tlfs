@@ -58,7 +58,7 @@ int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count,
 		err = tlfs_put_extent(op, ti->history, first, count, bytenr, flags);
 	if (!err) {
 		note_change(op->br, inode->i_ino, ti->versions);
-		op->br->history_blocks += count;
+		tlfs_br_add(op->br, &op->br->history_blocks, count);
 		tlfs_history_check(op->fs);
 	}
 	return err;
@@ -297,7 +297,7 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 	u64 blocks = 0;
 	int err = item->history ? tlfs_op_delete_object(op, le64_to_cpu(item->history), &blocks) : 0;
 
-	op->br->history_blocks -= min(blocks, op->br->history_blocks);
+	tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
 	if (!err)
 		err = tlfs_op_delete(op, &key);
 	if (err == -ENOENT)
@@ -388,7 +388,7 @@ static int copy_extents(struct tlfs_op *op, u64 ino, u64 oid, u64 version)
 			err = tlfs_put_extent(op, oid, key.offset + 1 - count, count, bytenr, le64_to_cpu(ext.flags));
 		if (err)
 			return err;
-		op->br->history_blocks += count;
+		tlfs_br_add(op->br, &op->br->history_blocks, count);
 	}
 }
 

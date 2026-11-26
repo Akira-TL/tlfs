@@ -452,7 +452,7 @@ static int drop_extents(struct tlfs_op *op, u64 ino)
 		if (err)
 			return err;
 		if (history)
-			op->br->history_blocks -= min(le64_to_cpu(ext.blocks), op->br->history_blocks);
+			tlfs_br_add(op->br, &op->br->history_blocks, -le64_to_cpu(ext.blocks));
 		err = tlfs_op_delete(op, &key);
 		if (err)
 			return err;
@@ -474,7 +474,7 @@ static int apply_extents(struct tlfs_op *op, u64 ino, const struct tlfs_log_exte
 		if (!err)
 			err = tlfs_op_put(op, &key, &ext, sizeof(ext), false);
 		if (!err && history)
-			op->br->history_blocks += count;
+			tlfs_br_add(op->br, &op->br->history_blocks, count);
 	}
 	return err;
 }

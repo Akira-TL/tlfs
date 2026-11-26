@@ -60,6 +60,7 @@ struct tlfs_branch {
 	u64 inode_count;
 	u64 history_blocks;
 	u64 line_bytes;
+	spinlock_t count_lock;
 	u64 fork_seq;
 	u64 inherited_inodes;
 	u64 inherited_history;
@@ -359,6 +360,7 @@ u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent);
 struct tlfs_history_arg;
 struct tlfs_branch_arg;
 void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id);
+void tlfs_br_add(struct tlfs_branch *br, u64 *count, s64 delta);
 int tlfs_branches_load(struct tlfs_fs *fs);
 int tlfs_branches_save(struct tlfs_fs *fs);
 void tlfs_branches_free(struct tlfs_fs *fs);

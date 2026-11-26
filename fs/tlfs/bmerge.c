@@ -659,7 +659,7 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 		if (!err)
 			err = tlfs_op_write_inode(op, inode, true);
 		if (!err)
-			op->br->inode_count++;
+			tlfs_br_add(op->br, &op->br->inode_count, 1);
 		if (!err && s->ctx_len)
 			err = tlfs_op_put(op, &(struct tlfs_key){ a->ino, TLFS_CRYPT_KEY, 0 }, s->ctx, s->ctx_len,
 					  true);

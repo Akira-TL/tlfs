@@ -168,7 +168,7 @@ static int make_quota_inode(struct tlfs_fs *fs, int type)
 		op.changed = true;
 		err = tlfs_op_write_inode(&op, inode, true);
 		if (!err)
-			fs->main.inode_count++;
+			tlfs_br_add(&fs->main, &fs->main.inode_count, 1);
 		err = tlfs_op_end(&op, err);
 	}
 	if (err)

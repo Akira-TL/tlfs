@@ -15,6 +15,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	br->fs = fs;
 	br->id = id;
 	init_rwsem(&br->tree.lock);
+	spin_lock_init(&br->count_lock);
 	xa_init(&br->name_changed);
 	xa_init(&br->vers_changed);
 	xa_init(&br->lines_pending);
@@ -338,4 +339,11 @@ long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg)
 	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
 		err = -EFAULT;
 	return err;
+}
+
+void tlfs_br_add(struct tlfs_branch *br, u64 *count, s64 delta)
+{
+	spin_lock(&br->count_lock);
+	*count = delta < 0 ? *count - min_t(u64, *count, -delta) : *count + delta;
+	spin_unlock(&br->count_lock);
 }
