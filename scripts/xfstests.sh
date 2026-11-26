@@ -64,7 +64,8 @@ run() {
   mkdir -p "$run/results" && tar -C "$run/results" -xf "$run/results.tar" 2>/dev/null || true
   grep -a "^tlfsxfs:" "$run/console.log" | sed 's/\r$//' || true
   echo "elapsed $(($(date +%s) - start)) s; console $run/console.log; results $run/results"
-  grep -aq "^tlfsxfs: done" "$run/console.log"
+  grep -aq "^tlfsxfs: done" "$run/console.log" || return 1
+  rm -f "$run/test.img" "$run/scratch.img" "$run/logwrites.img" "$run/results.tar"
 }
 
 expand_tests() {

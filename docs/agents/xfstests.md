@@ -24,7 +24,7 @@ scripts/xfstests.sh generic/001 generic/002
 
 参数原样传给 xfstests 的 `check`。每次运行把本次构建的 `tlfs.ko`、`mkfs.tlfs`、`fsck.tlfs` 和参数打成一个 tar 文件，作为一块只读虚拟盘交给测试机；测试机把结果目录写成 tar 到另一块盘。根镜像以快照方式挂载，运行中的写入不落回镜像，所以每次运行不需要 root 权限，也不用重做镜像。
 
-测试机的盘：`vda` 根镜像，`vdb` 测试设备（4G，`TEST_DEV`），`vdc` 临时设备（4G，`SCRATCH_DEV`），`vdd` 本次运行的文件，`vde` 结果，`vdf` 记录写入用的设备（4G，`LOGWRITES_DEV`）。
+测试机的盘：`vda` 根镜像，`vdb` 测试设备（4G，`TEST_DEV`），`vdc` 临时设备（4G，`SCRATCH_DEV`），`vdd` 本次运行的文件，`vde` 结果，`vdf` 记录写入用的设备（4G，`LOGWRITES_DEV`）。 运行成功（控制台出现完成标记）后删除这三块盘与结果盘文件，只留控制台日志与解开的结果；失败的运行保留它们供排查。
 
 同时跑多台测试机时，用 `TLFS_RUN=目录` 给每次运行指定各自的工作目录（默认 `logs/xfstests/run`）。
 
