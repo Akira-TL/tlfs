@@ -66,6 +66,7 @@ struct tlfs_branch {
 	struct xarray lines_pending;
 	struct xarray delayed;
 	unsigned int ndelayed;
+	struct xarray bare;
 };
 
 struct tlfs_fs {

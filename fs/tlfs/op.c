@@ -66,6 +66,8 @@ int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data
 	struct tlfs_fs *fs = op->fs;
 
 	op->changed = true;
+	if (key->type == TLFS_EXTENT_KEY)
+		xa_erase(&op->br->bare, key->objectid);
 	return tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key, data, size, replace);
 }
 

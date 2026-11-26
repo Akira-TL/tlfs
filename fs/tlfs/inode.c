@@ -211,6 +211,8 @@ int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create)
 		return tlfs_op_delay_inode(op, inode);
 	tlfs_fill_item(&item, inode);
 	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
+	if (!err && S_ISREG(inode->i_mode))
+		xa_store(&op->br->bare, inode->i_ino, xa_mk_value(1), GFP_NOFS);
 	if (!err && rcu_access_pointer(TLFS_I(inode)->acl))
 		err = tlfs_op_put_acl(op, inode);
 	return err;
@@ -540,6 +542,7 @@ void tlfs_evict_inode(struct inode *inode)
 		if (err && err != -EROFS)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", (u64)inode->i_ino, err);
 	}
+	xa_erase(&TLFS_BR(inode)->bare, inode->i_ino);
 	clear_inode(inode);
 	dquot_drop(inode);
 	fscrypt_put_encryption_info(inode);
