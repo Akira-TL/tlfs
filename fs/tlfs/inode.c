@@ -586,7 +586,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		if (err)
 			return err;
 		setattr_copy(idmap, inode, attr);
-		err = tlfs_br_update_inode(inode);
+		err = tlfs_delay_inode(TLFS_BR(inode), inode);
 		tlfs_tx_end(TLFS_FS(inode->i_sb));
 		return err;
 	}

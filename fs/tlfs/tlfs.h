@@ -301,7 +301,6 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 void tlfs_discard_inode(struct inode *inode);
 int tlfs_op_write_inode(struct tlfs_op *op, struct inode *inode, bool create);
 int tlfs_delay_inode(struct tlfs_branch *br, struct inode *inode);
-int tlfs_br_update_inode(struct inode *inode);
 void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 size);
 void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino);
 int tlfs_op_flush_inodes(struct tlfs_op *op);

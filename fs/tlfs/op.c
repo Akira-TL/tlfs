@@ -189,17 +189,6 @@ out:
 	return err;
 }
 
-int tlfs_br_update_inode(struct inode *inode)
-{
-	struct tlfs_branch *br = TLFS_BR(inode);
-	int err;
-
-	down_read(&br->tree.lock);
-	err = tlfs_delay_inode(br, inode);
-	up_read(&br->tree.lock);
-	return err;
-}
-
 void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 size)
 {
 	const struct tlfs_inode_item *it;
@@ -215,7 +204,7 @@ void tlfs_delayed_fresh(struct tlfs_branch *br, const struct tlfs_key *key, void
 	mutex_unlock(&br->delayed_lock);
 }
 
-void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
+static void forget(struct tlfs_branch *br, u64 ino)
 {
 	struct tlfs_inode_item *it = xa_erase(&br->delayed, ino);
 
@@ -225,21 +214,31 @@ void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
 	}
 }
 
+void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
+{
+	mutex_lock(&br->delayed_lock);
+	forget(br, ino);
+	mutex_unlock(&br->delayed_lock);
+}
+
 int tlfs_op_flush_inodes(struct tlfs_op *op)
 {
 	struct tlfs_branch *br = op->br;
 	struct tlfs_inode_item *it;
 	unsigned long ino;
+	int err = 0;
 
+	mutex_lock(&br->delayed_lock);
 	xa_for_each(&br->delayed, ino, it) {
 		struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
-		int err = tlfs_op_put(op, &key, it, sizeof(*it), true);
 
+		err = tlfs_op_put(op, &key, it, sizeof(*it), true);
 		if (err)
-			return err;
-		tlfs_delayed_forget(br, ino);
+			break;
+		forget(br, ino);
 	}
-	return 0;
+	mutex_unlock(&br->delayed_lock);
+	return err;
 }
 
 int tlfs_flush_all_inodes(struct tlfs_fs *fs)
