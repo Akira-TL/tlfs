@@ -48,7 +48,7 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 	if (!m)
 		return;
 	if (list_empty(&m->op_link)) {
-		down_write(&m->lock);
+		down_write_nest_lock(&m->lock, &op->br->tree.lock);
 		list_add(&m->op_link, &op->maps);
 	}
 	kfree(mtree_erase(&m->tree, key->offset));
