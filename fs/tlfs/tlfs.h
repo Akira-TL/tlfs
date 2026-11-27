@@ -124,6 +124,8 @@ struct tlfs_fs {
 	u64 keep_versions;
 	u64 quota_ino[MAXQUOTAS];
 	struct work_struct history_work;
+	atomic64_t history_events;
+	u64 trim_resume[2];
 	u64 reserve_blocks;
 	u64 alloc_hint;
 	struct xarray rc_cache;

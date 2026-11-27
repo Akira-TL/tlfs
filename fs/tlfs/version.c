@@ -13,6 +13,9 @@
 
 #define READ_LIMIT (1U << 20)
 #define LIST_LIMIT 1024
+#define TRIM_BATCH 64
+#define TRIM_AMORTIZE 8
+#define HISTORY_START ((struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL })
 
 u64 tlfs_born(u64 flags)
 {
@@ -481,9 +484,15 @@ static bool want_trim(struct tlfs_fs *fs)
 	       (tlfs_history_used(fs) && tlfs_avail_blocks(fs) < (s64)(fs->total_blocks / 20));
 }
 
+static bool trim_due(struct tlfs_fs *fs, bool urgent)
+{
+	return (u64)atomic64_read(&fs->history_events) >= READ_ONCE(fs->trim_resume[urgent]);
+}
+
 void tlfs_history_check(struct tlfs_fs *fs)
 {
-	if (want_trim(fs))
+	atomic64_inc(&fs->history_events);
+	if (trim_due(fs, false) && want_trim(fs))
 		queue_work(system_unbound_wq, &fs->history_work);
 }
 
@@ -589,17 +598,29 @@ static void forget_inherited(struct tlfs_branch *br, u64 seq, u64 history, u64 l
 	br->inherited_lines -= min(br->inherited_lines, lines - min(lines, br->line_bytes));
 }
 
-static int trim_batch(struct tlfs_branch *br, u64 want, bool urgent, u64 *freed, bool *more)
+struct trim_pass {
+	u64 want;
+	bool urgent;
+	u64 freed;
+	u64 scanned;
+};
+
+static bool need_more(struct tlfs_fs *fs, const struct trim_pass *p)
+{
+	u64 limit = READ_ONCE(fs->history_limit);
+
+	return tlfs_history_used(fs) > limit - limit / 10 || p->freed < p->want || want_trim(fs);
+}
+
+static int trim_batch(struct tlfs_branch *br, struct tlfs_key *after, struct trim_pass *p, bool *more)
 {
 	struct tlfs_fs *fs = br->fs;
-	struct tlfs_key after = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL }, key;
-	u64 limit = READ_ONCE(fs->history_limit), target = limit - limit / 10;
-	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .urgent = urgent };
-	unsigned int done = 0;
+	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .urgent = p->urgent };
+	unsigned int n = 0;
+	struct tlfs_key key;
 	struct tlfs_op op;
 	int err;
 
-	*more = false;
 	r.buf = kmalloc(TLFS_CONFLICT_PART, GFP_NOFS);
 	if (!r.buf)
 		return -ENOMEM;
@@ -609,13 +630,13 @@ static int trim_batch(struct tlfs_branch *br, u64 want, bool urgent, u64 *freed,
 		return err;
 	}
 	err = tlfs_op_snapshot_seqs(&op, &r.snaps, &r.nsnaps);
-	while (!err && done < 64 && (tlfs_history_used(fs) > target || *freed < want || want_trim(fs))) {
+	while (!err && n < TRIM_BATCH && need_more(fs, p)) {
 		struct tlfs_history_item hi;
 		u64 before = tlfs_history_used(fs), history = br->history_blocks, lines = br->line_bytes;
 		bool dropped;
 		u16 size;
 
-		err = tlfs_op_next(&op, &after, &key, &hi, sizeof(hi), &size);
+		err = tlfs_op_next(&op, after, &key, &hi, sizeof(hi), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
 				       (key.objectid != TLFS_HISTORY_OBJECTID || key.type != TLFS_HISTORY_KEY))) {
 			err = 0;
@@ -623,17 +644,18 @@ static int trim_batch(struct tlfs_branch *br, u64 want, bool urgent, u64 *freed,
 		}
 		if (err)
 			break;
-		after = key;
+		*after = key;
+		n++;
 		err = trim_one(&op, &hi, &dropped, &r);
 		if (err)
 			break;
 		if (!dropped)
 			continue;
 		forget_inherited(br, key.offset, history, lines);
-		*freed += before - min(before, tlfs_history_used(fs));
-		*more = true;
-		done++;
+		p->freed += before - min(before, tlfs_history_used(fs));
 	}
+	p->scanned += n;
+	*more = n == TRIM_BATCH;
 	kfree(r.snaps);
 	kfree(r.buf);
 	return tlfs_op_end(&op, err);
@@ -641,7 +663,7 @@ static int trim_batch(struct tlfs_branch *br, u64 want, bool urgent, u64 *freed,
 
 static u64 oldest_seq(struct tlfs_branch *br)
 {
-	struct tlfs_key after = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL }, key;
+	struct tlfs_key after = HISTORY_START, key;
 	struct tlfs_history_item hi;
 	u16 size;
 	int err = tlfs_br_next(br, &after, &key, &hi, sizeof(hi), &size);
@@ -674,30 +696,38 @@ static struct tlfs_branch *pick_branch(struct tlfs_fs *fs, struct xarray *done)
 	return best;
 }
 
-static bool need_more(struct tlfs_fs *fs, u64 want, u64 freed)
+static int trim_branch(struct tlfs_branch *br, struct trim_pass *p)
 {
-	u64 limit = READ_ONCE(fs->history_limit);
+	struct tlfs_key after = HISTORY_START;
+	bool more = true;
+	int err = 0;
 
-	return tlfs_history_used(fs) > limit - limit / 10 || freed < want || want_trim(fs);
+	while (!err && more && need_more(br->fs, p))
+		err = trim_batch(br, &after, p, &more);
+	return err;
 }
 
 u64 tlfs_history_trim(struct tlfs_fs *fs, u64 want, bool urgent)
 {
+	struct trim_pass p = { .want = want, .urgent = urgent };
+	u64 events = atomic64_read(&fs->history_events);
 	struct tlfs_branch *br;
 	struct xarray done;
-	u64 freed = 0;
-	bool more;
 	int err = 0;
 
+	if (urgent && !trim_due(fs, true))
+		return 0;
 	xa_init(&done);
-	while (!err && need_more(fs, want, freed) && (br = pick_branch(fs, &done))) {
-		err = trim_batch(br, want, urgent, &freed, &more);
-		if (!err && !more)
+	while (!err && need_more(fs, &p) && (br = pick_branch(fs, &done))) {
+		err = trim_branch(br, &p);
+		if (!err)
 			err = xa_err(xa_store(&done, br->id, xa_mk_value(1), GFP_NOFS));
 		atomic_dec(&br->inodes);
 	}
 	xa_destroy(&done);
-	return freed;
+	if (!err && !p.freed && p.scanned)
+		WRITE_ONCE(fs->trim_resume[urgent], events + p.scanned / TRIM_AMORTIZE + 1);
+	return p.freed;
 }
 
 void tlfs_history_work(struct work_struct *work)
