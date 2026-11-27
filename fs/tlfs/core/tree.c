@@ -207,6 +207,24 @@ static int cow(const struct tx *tx, u64 bnr, int level, u64 *out, void **data, v
 	return tx->ops->ref(tx->ctx, bnr, -1);
 }
 
+
+static int cow_locked(const struct tx *tx, u64 bnr, unsigned int level, u64 *out, void **data, void **handle)
+{
+	int err;
+
+	tlfs_node_lock(tx->ops->locks, tx->ctx, bnr, level, true);
+	err = cow(tx, bnr, (int)level, out, data, handle);
+	if (err || *out != bnr)
+		tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, true);
+	if (!err && *out != bnr)
+		tlfs_node_lock(tx->ops->locks, tx->ctx, *out, level, true);
+	return err;
+}
+
+static void unlock_node(const struct tx *tx, u64 bnr, unsigned int level)
+{
+	tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, true);
+}
 static void first_key(const void *block, struct tlfs_key *key)
 {
 	if (tlfs_node_nritems(block))
@@ -344,12 +362,13 @@ static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsig
 
 	if (right >= tlfs_node_nritems(parent))
 		return 0;
-	err = cow(tx, tlfs_node_child(parent, left), (int)level - 1, &abnr, &a, &ah);
+	err = cow_locked(tx, tlfs_node_child(parent, left), level - 1, &abnr, &a, &ah);
 	if (err)
 		return err;
-	err = cow(tx, tlfs_node_child(parent, right), (int)level - 1, &bbnr, &b, &bh);
+	err = cow_locked(tx, tlfs_node_child(parent, right), level - 1, &bbnr, &b, &bh);
 	if (err) {
 		tx->ops->put(tx->ctx, ah);
+		unlock_node(tx, abnr, level - 1);
 		return err;
 	}
 	ptr_repoint(parent, left, abnr, tx->generation);
@@ -396,6 +415,8 @@ static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsig
 out:
 	tx->ops->put(tx->ctx, ah);
 	tx->ops->put(tx->ctx, bh);
+	unlock_node(tx, abnr, level - 1);
+	unlock_node(tx, bbnr, level - 1);
 	return err;
 }
 
@@ -527,16 +548,22 @@ static int merge_if_small(const struct tx *tx, void *block, unsigned int slot, u
 {
 	unsigned int n = tlfs_node_nritems(block), s = slot < n ? slot : n - 1;
 	void *c, *ch;
-	bool small;
+	u64 child;
+	bool small = false;
 	int err;
 
 	if (n < 2)
 		return 0;
-	err = tx->ops->get(tx->ctx, tlfs_node_child(block, s), &c, &ch);
+	child = tlfs_node_child(block, s);
+	tlfs_node_lock(tx->ops->locks, tx->ctx, child, level - 1, false);
+	err = tx->ops->get(tx->ctx, child, &c, &ch);
+	if (!err) {
+		small = node_fill(c) < MERGE_BELOW;
+		tx->ops->put(tx->ctx, ch);
+	}
+	tlfs_node_unlock(tx->ops->locks, tx->ctx, child, level - 1, false);
 	if (err)
 		return err;
-	small = node_fill(c) < MERGE_BELOW;
-	tx->ops->put(tx->ctx, ch);
 	return small ? try_merge(tx, block, s, level) : 0;
 }
 
@@ -547,13 +574,12 @@ static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct 
 	unsigned int slot;
 	int miss, err;
 
-	err = cow(tx, bnr, (int)level, &out->bnr, &block, &handle);
+	err = cow_locked(tx, bnr, level, &out->bnr, &block, &handle);
 	if (err)
 		return err;
 	if (level == 0) {
 		err = leaf_apply(tx, block, rq, out);
-		tx->ops->put(tx->ctx, handle);
-		return err;
+		goto out;
 	}
 	miss = tlfs_node_search(block, rq->key, &slot);
 	if (miss && slot > 0)
@@ -580,32 +606,41 @@ static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct 
 	first_key(block, &out->first);
 out:
 	tx->ops->put(tx->ctx, handle);
+	unlock_node(tx, out->bnr, level);
 	return err;
 }
 
 static int present(const struct tx *tx, const struct tlfs_root *root, const struct tlfs_key *key)
 {
+	unsigned int level = root->level;
 	u64 bnr = root->bnr;
-	int level = root->level;
+	int err;
 
+	tlfs_node_lock(tx->ops->locks, tx->ctx, bnr, level, false);
 	for (;;) {
 		void *block, *handle;
 		unsigned int slot;
-		int miss, err = read_node(tx, bnr, level, &block, &handle);
+		u64 child;
+		int miss;
 
+		err = read_node(tx, bnr, (int)level, &block, &handle);
 		if (err)
-			return err;
+			break;
 		miss = tlfs_node_search(block, key, &slot);
-		if (tlfs_node_level(block) == 0) {
+		if (level == 0) {
 			tx->ops->put(tx->ctx, handle);
-			return !miss;
+			err = !miss;
+			break;
 		}
-		if (miss && slot > 0)
-			slot--;
-		bnr = tlfs_node_child(block, slot);
-		level = (int)tlfs_node_level(block) - 1;
+		child = tlfs_node_child(block, miss && slot > 0 ? slot - 1 : slot);
 		tx->ops->put(tx->ctx, handle);
+		tlfs_node_lock(tx->ops->locks, tx->ctx, child, level - 1, false);
+		tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, false);
+		bnr = child;
+		level--;
 	}
+	tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, false);
+	return err;
 }
 
 static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,

@@ -154,18 +154,25 @@ static int st_item_refs(void *ctx, const struct tlfs_key *key, const void *data,
 static struct {
 	u64 bnr[TLFS_MAX_LEVEL * 2];
 	unsigned int level[TLFS_MAX_LEVEL * 2];
+	bool write[TLFS_MAX_LEVEL * 2];
 	unsigned int n;
 } held;
 
 static void check_lock(void *ctx, u64 bnr, unsigned int level, bool write)
 {
+	bool parent_write = false;
+
 	(void)ctx;
-	(void)write;
 	for (unsigned int i = 0; i < held.n; i++)
-		assert(held.level[i] > level);
+		parent_write |= held.level[i] == level + 1 && held.write[i];
+	for (unsigned int i = 0; i < held.n; i++) {
+		assert(held.bnr[i] != bnr || held.level[i] != level);
+		assert(held.level[i] > level || (held.level[i] == level && parent_write));
+	}
 	assert(held.n < TLFS_MAX_LEVEL * 2);
 	held.bnr[held.n] = bnr;
-	held.level[held.n++] = level;
+	held.level[held.n] = level;
+	held.write[held.n++] = write;
 }
 
 static void check_unlock(void *ctx, u64 bnr, unsigned int level, bool write)
@@ -173,12 +180,13 @@ static void check_unlock(void *ctx, u64 bnr, unsigned int level, bool write)
 	unsigned int i = 0;
 
 	(void)ctx;
-	(void)write;
 	while (i < held.n && (held.bnr[i] != bnr || held.level[i] != level))
 		i++;
-	assert(i < held.n);
-	held.bnr[i] = held.bnr[--held.n];
+	assert(i < held.n && held.write[i] == write);
+	held.n--;
+	held.bnr[i] = held.bnr[held.n];
 	held.level[i] = held.level[held.n];
+	held.write[i] = held.write[held.n];
 }
 
 static const struct tlfs_lock_ops check_locks = { .lock = check_lock, .unlock = check_unlock };
