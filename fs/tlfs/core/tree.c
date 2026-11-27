@@ -43,6 +43,7 @@ struct tx {
 	void *ctx;
 	u64 generation;
 	u64 owner;
+	struct tlfs_root *root;
 };
 
 static struct tlfs_node_header *hdr(void *block)
@@ -622,6 +623,8 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 	out->done = false;
 	if (up)
 		ptr_repoint(up->block, up->slot, me.bnr, tx->generation);
+	else
+		tx->root->bnr = me.bnr;
 	if (up && safe(me.block, level, rq))
 		release_up(tx, up);
 	if (level == 0) {
@@ -659,62 +662,19 @@ out:
 	return err;
 }
 
-static int present(const struct tx *tx, const struct tlfs_root *root, const struct tlfs_key *key)
-{
-	unsigned int level = root->level;
-	u64 bnr = root->bnr;
-	int err;
-
-	tlfs_node_lock(tx->ops->locks, tx->ctx, bnr, level, TLFS_LOCK_READ);
-	for (;;) {
-		void *block, *handle;
-		unsigned int slot;
-		u64 child;
-		int miss;
-
-		err = read_node(tx, bnr, (int)level, &block, &handle);
-		if (err)
-			break;
-		miss = tlfs_node_search(block, key, &slot);
-		if (level == 0) {
-			tx->ops->put(tx->ctx, handle);
-			err = !miss;
-			break;
-		}
-		child = tlfs_node_child(block, miss && slot > 0 ? slot - 1 : slot);
-		tx->ops->put(tx->ctx, handle);
-		tlfs_node_lock(tx->ops->locks, tx->ctx, child, level - 1, TLFS_LOCK_READ);
-		tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, TLFS_LOCK_READ);
-		bnr = child;
-		level--;
-	}
-	tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, TLFS_LOCK_READ);
-	return err;
-}
-
 static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 	       const struct request *rq)
 {
-	struct tx tx = { ops, ctx, generation, root->owner };
+	struct tx tx = { ops, ctx, generation, root->owner, root };
 	struct change top;
 	void *block, *handle;
 	int err;
 
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
-	err = rq->op == OP_PUT ? 0 : present(&tx, root, rq->key);
-	if (err < 0)
-		return err;
-	if (err == 0 && (rq->op == OP_DELETE || rq->op == OP_REPLACE))
-		return -ENOENT;
-	if (err == 1 && rq->op == OP_INSERT)
-		return -EEXIST;
 	err = apply(&tx, NULL, root->bnr, root->level, rq, &top);
-	if (err)
+	if (err || top.done)
 		return err;
-	root->bnr = top.bnr;
-	if (top.done)
-		return 0;
 	if (top.split) {
 		struct ptr p[2] = { { top.first, top.bnr }, { top.right_first, top.right } };
 		u64 bnr;
@@ -760,7 +720,7 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
 		     struct tlfs_root *root)
 {
-	struct tx tx = { ops, ctx, generation, owner };
+	struct tx tx = { ops, ctx, generation, owner, NULL };
 	void *block, *handle;
 	int err = new_node(&tx, 0, &root->bnr, &block, &handle);
 
@@ -822,7 +782,7 @@ static int drop(const struct tx *tx, u64 bnr, int level)
 
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root)
 {
-	struct tx tx = { ops, ctx, 0, root->owner };
+	struct tx tx = { ops, ctx, 0, root->owner, NULL };
 
 	return drop(&tx, root->bnr, root->level);
 }
