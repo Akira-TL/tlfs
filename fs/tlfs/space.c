@@ -411,6 +411,13 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
 }
 
+bool tlfs_space_tight(struct tlfs_fs *fs)
+{
+	u64 r = fs->reserve_blocks;
+
+	return READ_ONCE(fs->free_blocks) < r / 2 && READ_ONCE(fs->pinned_count) >= max_t(u64, r / 16, 16);
+}
+
 int tlfs_meta_space(struct tlfs_fs *fs)
 {
 	s64 half = (s64)fs->reserve_blocks / 2;

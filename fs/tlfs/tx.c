@@ -280,6 +280,8 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 
 int tlfs_tx_begin(struct tlfs_fs *fs)
 {
+	if (!READ_ONCE(fs->merging) && tlfs_space_tight(fs))
+		tlfs_commit(fs);
 	down_read(&fs->commit_lock);
 	if (READ_ONCE(fs->shutdown)) {
 		up_read(&fs->commit_lock);

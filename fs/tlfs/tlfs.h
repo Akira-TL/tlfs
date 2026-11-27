@@ -294,6 +294,7 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_meta_space(struct tlfs_fs *fs);
+bool tlfs_space_tight(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op);
