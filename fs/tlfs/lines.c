@@ -862,12 +862,12 @@ void tlfs_lines_queue(struct inode *inode)
 	    (TLFS_I(inode)->flags & FS_NOCOW_FL))
 		return;
 	if (!xa_is_err(xa_store(&TLFS_BR(inode)->lines_pending, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-		queue_work(system_unbound_wq, &fs->lines_work);
+		queue_delayed_work(system_unbound_wq, &fs->lines_work, TLFS_LINES_DELAY);
 }
 
 void tlfs_lines_work(struct work_struct *work)
 {
-	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, lines_work);
+	struct tlfs_fs *fs = container_of(to_delayed_work(work), struct tlfs_fs, lines_work);
 	struct inode **todo = NULL, **more;
 	struct tlfs_branch *br;
 	unsigned long id, ino;

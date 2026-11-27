@@ -27,6 +27,7 @@ struct file_kattr;
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
 #define TLFS_SAVE_WINDOW (10 * HZ)
+#define TLFS_LINES_DELAY HZ
 #define TLFS_LACKS_EXTENTS 1
 #define TLFS_LACKS_XATTRS 2
 #define TLFS_MOVED_MAX 64
@@ -114,7 +115,7 @@ struct tlfs_fs {
 	u64 next_snapshot;
 	struct list_head watchers;
 	struct mutex edit_lock;
-	struct work_struct lines_work;
+	struct delayed_work lines_work;
 	struct work_struct seal_work;
 	spinlock_t seal_lock;
 	struct list_head seal_list;

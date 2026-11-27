@@ -120,7 +120,7 @@ static void tlfs_kill_sb(struct super_block *sb)
 	if (fs) {
 		tlfs_seal_flush(fs);
 		WRITE_ONCE(fs->stopping, true);
-		cancel_work_sync(&fs->lines_work);
+		cancel_delayed_work_sync(&fs->lines_work);
 		tlfs_watch_detach(fs);
 	}
 	kill_block_super(sb);
@@ -131,7 +131,7 @@ static void tlfs_put_super(struct super_block *sb)
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
 	cancel_work_sync(&fs->history_work);
-	cancel_work_sync(&fs->lines_work);
+	cancel_delayed_work_sync(&fs->lines_work);
 	tlfs_quota_off(fs);
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
@@ -341,7 +341,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
-	INIT_WORK(&fs->lines_work, tlfs_lines_work);
+	INIT_DELAYED_WORK(&fs->lines_work, tlfs_lines_work);
 	INIT_WORK(&fs->seal_work, tlfs_seal_work);
 	spin_lock_init(&fs->seal_lock);
 	INIT_LIST_HEAD(&fs->seal_list);
