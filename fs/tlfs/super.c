@@ -66,10 +66,6 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 		fs->quota_ino[i] = le64_to_cpu(best.quota_ino[i]);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;
 	fs->roots.root = (struct tlfs_root){ le64_to_cpu(best.root_tree), best.root_level, TLFS_ROOT_TREE };
-	if (fs->rc_pages * TLFS_RC_PER_PAGE < fs->total_blocks || fs->data_start >= fs->total_blocks) {
-		tlfs_err(sb, "superblock: inconsistent layout");
-		return -EINVAL;
-	}
 	if (fs->total_blocks > sb_bdev_nr_blocks(sb)) {
 		tlfs_err(sb, "file system is larger than the device");
 		return -EINVAL;

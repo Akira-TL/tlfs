@@ -73,8 +73,14 @@ const char *tlfs_super_problem(const struct tlfs_super *sb)
 		return "unsupported block size";
 	if (sb->root_level >= TLFS_MAX_LEVEL)
 		return "root level out of range";
-	if (le64_to_cpu(sb->root_tree) >= le64_to_cpu(sb->total_blocks))
-		return "root tree outside the device";
+	if (le64_to_cpu(sb->rc_pages) != (le64_to_cpu(sb->total_blocks) + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE ||
+	    TLFS_DATA_START(le64_to_cpu(sb->rc_pages)) >= le64_to_cpu(sb->total_blocks))
+		return "layout does not match the device size";
+	if (le64_to_cpu(sb->root_tree) < TLFS_DATA_START(le64_to_cpu(sb->rc_pages)) ||
+	    le64_to_cpu(sb->root_tree) >= le64_to_cpu(sb->total_blocks))
+		return "root tree outside the data area";
+	if (le64_to_cpu(sb->free_blocks) > le64_to_cpu(sb->total_blocks))
+		return "more free blocks than blocks";
 	return NULL;
 }
 
