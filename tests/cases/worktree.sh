@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
 branch_of() { awk '{ print $NF }' "$1"; }
 name_of() { tlfs branch list . | awk -v id="$1" '$2 == id { print $3 }'; }

@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 last() { tlfs log "$1" | tail -1 | awk '{ print $2 }'; }
 
 echo a >t && echo b >t && echo c >t && settle || fail "saving t failed"

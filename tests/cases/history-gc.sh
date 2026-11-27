@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
 field() { tlfs df . | awk -v k="$1" '{ for (i = 1; i < NF; i++) if ($i == k) { print $(i + 1); exit } }'; }
 oldest() { tlfs log "$1" | awk 'NR == 1 { print $2 }'; }

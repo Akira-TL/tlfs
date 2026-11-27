@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 
 seq 1 10 | sed 's/^/line /' >f && cp f /tmp/v1 || fail "first save failed"
 sed -i 's/^line 3$/LINE 3/' f && cp f /tmp/v2 || fail "second save failed"

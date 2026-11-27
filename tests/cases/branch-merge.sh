@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
 merge() { tlfs worktree merge "$@" >/tmp/merge || fail "merge $* failed: $(cat /tmp/merge)"; head -1 /tmp/merge; }
 

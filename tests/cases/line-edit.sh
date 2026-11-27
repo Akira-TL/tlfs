@@ -3,7 +3,6 @@ DISK=/dev/vdb
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
-settle() { sleep 1; sync; }
 seq 1 20 | sed 's/^/a/' >a && seq 1 10 | sed 's/^/b/' >b && printf 'x\0y\n' >c || fail "setup failed"
 settle
 printf 'new 2\n' >/tmp/n2 && printf 'ins 1\nins 2\n' >/tmp/ins || fail "temp files failed"

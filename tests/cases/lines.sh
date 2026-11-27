@@ -4,7 +4,6 @@ fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
-settle() { sleep 1; sync; }
 gen() {
 	awk -v n="$1" -v s="$2" 'BEGIN { srand(s)
 		for (i = 1; i <= n; i++) printf "line %d of the file %d\n", i, int(rand() * 1000) }'

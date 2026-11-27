@@ -1,6 +1,8 @@
 DISK=/dev/vda
 MNT=/mnt
 fail() { echo "$*"; exit 1; }
+settle() { sleep 2; sync; }
+
 expect_eq() { [ "$1" = "$2" ] || fail "expected [$2], got [$1]: $3"; }
 expect_near() {
 	[ $(($2 - $1)) -le "$SLACK" ] && [ $(($1 - $2)) -le "$SLACK" ] || fail "expected [$2] (slack $SLACK), got [$1]: $3"
