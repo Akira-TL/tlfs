@@ -326,6 +326,7 @@ int tlfs_flush_all_delayed(struct tlfs_fs *fs);
 void tlfs_delayed_free(struct tlfs_branch *br);
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
 int tlfs_op_put_orphan(struct tlfs_op *op, u64 ino);
+bool tlfs_orphaned(struct tlfs_branch *br, struct tlfs_op *op, u64 ino);
 int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino);
 int tlfs_op_write_symlink(struct tlfs_op *op, struct inode *inode, const char *target, unsigned int len);
 void tlfs_evict_inode(struct inode *inode);
@@ -475,7 +476,6 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
 bool tlfs_fresh(struct inode *inode);
 int tlfs_retire(struct inode *inode);
-bool tlfs_op_retiring(struct tlfs_op *op, u64 ino);
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
 long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);

@@ -99,15 +99,6 @@ static int read_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	return 0;
 }
 
-bool tlfs_op_retiring(struct tlfs_op *op, u64 ino)
-{
-	struct tlfs_key key = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, ino };
-	__le64 value;
-	u16 size;
-
-	return tlfs_op_lookup(op, &key, &value, sizeof(value), &size) != -ENOENT;
-}
-
 static int read_retired(struct tlfs_op *op, u64 ino, struct tlfs_inode_item *it)
 {
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
@@ -118,7 +109,7 @@ static int read_retired(struct tlfs_op *op, u64 ino, struct tlfs_inode_item *it)
 		return err;
 	if (size != sizeof(*it))
 		return -EUCLEAN;
-	if (!(le64_to_cpu(it->state) & TLFS_INODE_RETIRED) || tlfs_op_retiring(op, ino))
+	if (!(le64_to_cpu(it->state) & TLFS_INODE_RETIRED) || tlfs_orphaned(op->br, op, ino))
 		return -ENOENT;
 	return 0;
 }
@@ -199,7 +190,7 @@ int tlfs_retire(struct inode *inode)
 
 	if (err)
 		return err;
-	if (!tlfs_op_retiring(&op, inode->i_ino))
+	if (!tlfs_orphaned(op.br, &op, inode->i_ino))
 		return tlfs_op_end(&op, 0);
 	err = extent_blocks(&op, inode->i_ino, &blocks);
 	if (!err)
@@ -243,7 +234,7 @@ int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 	if (!TLFS_I(inode)->retired)
 		return 0;
 	err = drop_graves_of(op, dir, inode->i_ino);
-	if (!err && !tlfs_op_retiring(op, inode->i_ino)) {
+	if (!err && !tlfs_orphaned(op->br, op, inode->i_ino)) {
 		err = extent_blocks(op, inode->i_ino, &blocks);
 		tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
 	}

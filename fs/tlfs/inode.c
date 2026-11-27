@@ -473,6 +473,18 @@ static struct tlfs_key orphan_key(u64 ino)
 	return (struct tlfs_key){ TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, ino };
 }
 
+bool tlfs_orphaned(struct tlfs_branch *br, struct tlfs_op *op, u64 ino)
+{
+	struct tlfs_key key = orphan_key(ino);
+	__le64 value;
+	u16 size;
+
+	if (xa_load(&br->orphans, ino))
+		return true;
+	return (op ? tlfs_op_lookup(op, &key, &value, sizeof(value), &size) :
+		     tlfs_br_lookup(br, &key, &value, sizeof(value), &size)) != -ENOENT;
+}
+
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode)
 {
 	struct tlfs_key key = orphan_key(inode->i_ino);

@@ -556,7 +556,7 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	if (err)
 		return err == -ENOENT ? 0 : err;
 	retired = le64_to_cpu(it.state) & TLFS_INODE_RETIRED;
-	if (retired && tlfs_op_retiring(op, owner))
+	if (retired && tlfs_orphaned(op->br, op, owner))
 		return 0;
 	if (le64_to_cpu(it.lineage) != lineage || (version >= le64_to_cpu(it.versions) && !retired))
 		return 0;

@@ -5,12 +5,7 @@
 
 static bool reclaimed(struct inode *inode)
 {
-	struct tlfs_key key = { TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, inode->i_ino };
-	__le64 value;
-	u16 size;
-
-	return TLFS_I(inode)->retired &&
-	       tlfs_br_lookup(TLFS_BR(inode), &key, &value, sizeof(value), &size) == -ENOENT;
+	return TLFS_I(inode)->retired && !tlfs_orphaned(TLFS_BR(inode), NULL, inode->i_ino);
 }
 
 static struct inode *get_inode(struct super_block *sb, u64 ino, u32 generation)
