@@ -267,12 +267,12 @@ static struct inode *moved_source(struct inode *dir, const struct qstr *name)
 	src = tlfs_iget_br(TLFS_BR(dir), ino);
 	if (IS_ERR(src))
 		return NULL;
-	if (!S_ISREG(src->i_mode) || !src->i_nlink) {
+	if (!S_ISREG(src->i_mode)) {
 		iput(src);
 		return NULL;
 	}
 	inode_lock(src);
-	if (tlfs_version_seal(src)) {
+	if (!src->i_nlink || tlfs_version_seal(src)) {
 		inode_unlock(src);
 		iput(src);
 		return NULL;
