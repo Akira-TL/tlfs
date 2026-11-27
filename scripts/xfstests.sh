@@ -38,15 +38,16 @@ run() {
   cp "$root/fs/tlfs/tlfs.ko" "$run/payload/opt/tlfs/"
   make -s -C "$kbuild" modules_install INSTALL_MOD_PATH="$run/payload/usr" INSTALL_MOD_STRIP=1 >"$run/modules.log" 2>&1
   cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" "$root/logs/build/tools/tlfs-debug" \
-    "$root/logs/build/tools/tlfs" \
+    "$root/logs/build/tools/tlfs" "$root/logs/build/tools/tlfs-fuzz" \
     "$run/payload/sbin/"
   cp "$root/tests/xfstests/init.sh" "$run/payload/opt/tlfs/init.sh"
   [ -z "${TLFS_JOB:-}" ] || cp "$TLFS_JOB" "$run/payload/opt/tlfs/job"
+  [ -z "${TLFS_FILES:-}" ] || cp $TLFS_FILES "$run/payload/opt/tlfs/"
   echo "$args" >"$run/payload/opt/tlfs/args"
   echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
   mkdir -p "$run/payload/opt/xfstests/tests/tlfs"
   cp "$root"/tests/xfstests/tlfs/* "$run/payload/opt/xfstests/tests/tlfs/"
-  env | grep -E "^TLFS_(REPLAY|FSX)_" | sed "s/^/export /" >"$run/payload/opt/tlfs/env" || true
+  env | grep -E "^TLFS_(REPLAY|FSX|FUZZ)_" | sed "s/^/export /" >"$run/payload/opt/tlfs/env" || true
   tar -C "$run/payload" -cf "$run/payload.tar" .
   truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
