@@ -195,6 +195,8 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 	u64 bnr = root;
 	int err;
 
+	if (level >= TLFS_MAX_LEVEL)
+		return -EUCLEAN;
 	tlfs_node_lock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
 	for (;;) {
 		const void *block, *data;

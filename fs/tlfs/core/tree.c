@@ -670,6 +670,8 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 	void *block, *handle;
 	int err;
 
+	if (root->level >= TLFS_MAX_LEVEL)
+		return -EUCLEAN;
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
 	err = apply(&tx, NULL, root->bnr, root->level, rq, &top);
@@ -784,7 +786,7 @@ int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_r
 {
 	struct tx tx = { ops, ctx, 0, root->owner, NULL };
 
-	return drop(&tx, root->bnr, root->level);
+	return root->level < TLFS_MAX_LEVEL ? drop(&tx, root->bnr, root->level) : -EUCLEAN;
 }
 
 static void successor(struct tlfs_key *k)
@@ -883,6 +885,8 @@ int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 	bool more, ahead = false;
 	int err;
 
+	if (level >= TLFS_MAX_LEVEL)
+		return -EUCLEAN;
 	successor(&want);
 	for (;;) {
 		err = scan_from(ops, ctx, root, level, &want, ahead, visit, arg, &next, &more);
@@ -1095,5 +1099,7 @@ int tlfs_tree_diff(const struct tlfs_block_ops *ops, void *ctx, u64 a, unsigned 
 {
 	struct diff d = { ops, ctx, fn, arg };
 
+	if (la >= TLFS_MAX_LEVEL || lb >= TLFS_MAX_LEVEL)
+		return -EUCLEAN;
 	return diff_nodes(&d, a, (int)la, b, (int)lb, NULL, NULL);
 }
