@@ -20,7 +20,7 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 
 判定：场景组没有失败、没有内核告警；xfstests 除已知失败（`TLFS_KNOWN_FAILURES`，默认为空）外没有新失败，并且每个分片都给出了汇总（分片超时不算通过）。
 
-分片数与并行台数：默认 64 片、同时 6 台、每台 3 核（`TLFS_SHARDS`、`TLFS_PARALLEL`、`TLFS_SMP`），在 pc4080 上跑（28 核）。同时开 8 台时用例变慢，会有分片超过 10 分钟。
+分片数与并行台数：默认 64 片、同时 6 台、每台 3 核（`TLFS_SHARDS`、`TLFS_PARALLEL`、`TLFS_SMP`），在运行机器上跑，同时运行的核数不超过机器处理器数的一半。同时开 8 台时用例变慢，会有分片超过 10 分钟。
 
 慢用例：`tests/xfstests/slow.list` 里的用例在带内存错误检测（KASAN）的测试内核上单个就超过 10 分钟（generic/017 约 1050 秒、089 约 870 秒、416 约 1880 秒，204 在 40 分钟内跑不完），按组展开时跳过，不进日常一轮；`TLFS_XFS_SLOW=1` 时保留，也可以按名字单独长跑（`TLFS_TIMEOUT` 放宽时限）。204 跑得慢反映 tlfs 新建文件的元数据开销偏大，是待查的性能问题。
 
