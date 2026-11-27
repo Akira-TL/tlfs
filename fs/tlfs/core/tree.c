@@ -618,7 +618,7 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
-	err = present(&tx, root, rq->key);
+	err = rq->op == OP_PUT ? 0 : present(&tx, root, rq->key);
 	if (err < 0)
 		return err;
 	if (err == 0 && (rq->op == OP_DELETE || rq->op == OP_REPLACE))
