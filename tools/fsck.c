@@ -280,6 +280,8 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->nlink = le32_to_cpu(it->nlink);
 	n->parent = le64_to_cpu(it->parent);
 	n->size = le64_to_cpu(it->size);
+	if (n->size > INT64_MAX)
+		report_ino(ns->c, ino, "inode size is beyond the largest file size");
 	n->dir_seq = le64_to_cpu(it->dir_seq);
 	n->blocks = le64_to_cpu(it->blocks);
 	n->versions = le64_to_cpu(it->versions);

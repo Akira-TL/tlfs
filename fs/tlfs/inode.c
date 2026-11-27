@@ -339,7 +339,7 @@ struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 	err = tlfs_br_lookup(br, &key, &item, sizeof(item), &size);
-	if (!err && size != sizeof(item))
+	if (!err && (size != sizeof(item) || le64_to_cpu(item.size) > sb->s_maxbytes))
 		err = -EUCLEAN;
 	if (!err) {
 		fill_inode(inode, &item);
