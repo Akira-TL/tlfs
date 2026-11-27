@@ -42,7 +42,7 @@ static void load_intent(struct space *s)
 		memcpy(s->suspect + s->nsuspect, in->range, n * sizeof(*s->suspect));
 		s->nsuspect += n;
 	}
-	qsort(s->suspect, s->nsuspect, sizeof(*s->suspect), by_first);
+	sort_items(s->suspect, s->nsuspect, sizeof(*s->suspect), by_first);
 }
 
 void space_init(struct space *s, int fd, const struct tlfs_super *sb)
@@ -115,7 +115,7 @@ static int by_start(const void *a, const void *b)
 static void sort_refs(struct space *s)
 {
 	if (!s->sorted)
-		qsort(s->refs, s->nrefs, sizeof(*s->refs), by_start);
+		sort_items(s->refs, s->nrefs, sizeof(*s->refs), by_start);
 	s->sorted = true;
 }
 

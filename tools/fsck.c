@@ -583,7 +583,7 @@ static void check_index(struct ns *ns, const struct counts *want)
 	const struct tlfs_super *sb = &ns->c->sb;
 	char what[96];
 
-	qsort(ns->vrefs, ns->nvrefs, sizeof(struct vref), by_seq);
+	sort_items(ns->vrefs, ns->nvrefs, sizeof(struct vref), by_seq);
 	if (ns->nvrefs != ns->nirefs)
 		report(ns->c, 0, "history index and version items disagree in number");
 	for (size_t i = 0; i < ns->nvrefs && i < ns->nirefs; i++) {
@@ -617,12 +617,12 @@ static int by_u64(const void *a, const void *b)
 
 static void check_histories(struct ns *ns)
 {
-	qsort(ns->histories, ns->nhistories, sizeof(u64), by_u64);
+	sort_items(ns->histories, ns->nhistories, sizeof(u64), by_u64);
 	for (size_t i = 1; i < ns->nhistories; i++)
 		if (ns->histories[i] == ns->histories[i - 1])
 			report_ino(ns->c, ns->histories[i], "history object shared by two versions");
 	for (size_t i = 0; i < ns->nloose; i++)
-		if (!bsearch(&ns->loose[i], ns->histories, ns->nhistories, sizeof(u64), by_u64) ||
+		if (!find_item(&ns->loose[i], ns->histories, ns->nhistories, sizeof(u64), by_u64) ||
 		    find_inode(ns, ns->loose[i]))
 			report_ino(ns->c, ns->loose[i], "item without an inode");
 }
@@ -725,8 +725,8 @@ static void match_entries(struct ns *ns)
 {
 	size_t i = 0, j = 0;
 
-	qsort(ns->by_hash, ns->nhash, sizeof(*ns->by_hash), by_dir_index);
-	qsort(ns->by_index, ns->nindex, sizeof(*ns->by_index), by_dir_index);
+	sort_items(ns->by_hash, ns->nhash, sizeof(*ns->by_hash), by_dir_index);
+	sort_items(ns->by_index, ns->nindex, sizeof(*ns->by_index), by_dir_index);
 	while (i < ns->nhash || j < ns->nindex) {
 		int cmp = i == ns->nhash ? 1 : j == ns->nindex ? -1 : by_dir_index(&ns->by_hash[i], &ns->by_index[j]);
 
@@ -882,7 +882,7 @@ static void check_lineages(struct ns *ns)
 	for (size_t i = 0; i < ns->ninodes; i++) {
 		const struct ns_inode *n = &ns->inodes[i];
 
-		if (n->lineage ? !bsearch(&n->lineage, ns->lineages, ns->nlineages, sizeof(*ns->lineages), by_oid)
+		if (n->lineage ? !find_item(&n->lineage, ns->lineages, ns->nlineages, sizeof(*ns->lineages), by_oid)
 			       : n->versions)
 			report_ino(ns->c, n->ino, "versions recorded without their lineage");
 	}
