@@ -764,78 +764,88 @@ static void read_ahead(const struct tlfs_block_ops *ops, void *ctx, const void *
 		ops->readahead(ctx, tlfs_node_child(block, i));
 }
 
-int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
-		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
+static int visit_leaf(const void *block, unsigned int slot, tlfs_visit_fn visit, void *arg)
 {
-	u64 path_bnr[TLFS_MAX_LEVEL];
-	unsigned int path_slot[TLFS_MAX_LEVEL], depth = 0;
-	struct tlfs_key want = *after;
-	bool leftmost = false;
-	u64 bnr = root;
-	int expected = level;
+	unsigned int n = tlfs_node_nritems(block);
+	int err = 0;
 
-	successor(&want);
+	for (; slot < n && !err; slot++) {
+		struct tlfs_key key;
+		const void *data;
+		u16 size;
+
+		data = tlfs_item_data(block, slot, &size);
+		tlfs_node_key(block, slot, &key);
+		err = visit(arg, &key, data, size);
+	}
+	return err;
+}
+
+static int scan_from(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsigned int level,
+		     const struct tlfs_key *want, bool ahead, tlfs_visit_fn visit, void *arg, struct tlfs_key *next,
+		     bool *more)
+{
+	int err;
+
+	*more = false;
+	tlfs_node_lock(ops->locks, ctx, bnr, level, false);
 	for (;;) {
 		const void *block;
 		void *handle;
 		unsigned int slot, n;
-		int miss, err = ops->get(ctx, bnr, &block, &handle);
+		u64 child;
+		int miss;
 
+		err = ops->get(ctx, bnr, &block, &handle);
 		if (err)
-			return err;
-		if (!tlfs_node_level_ok(block, expected)) {
+			break;
+		if (!tlfs_node_level_ok(block, level)) {
 			ops->put(ctx, handle);
-			return -EUCLEAN;
+			err = -EUCLEAN;
+			break;
 		}
 		n = tlfs_node_nritems(block);
-		miss = leftmost ? 1 : tlfs_node_search(block, &want, &slot);
-		if (leftmost)
-			slot = 0;
-		if (tlfs_node_level(block) == 0) {
-			for (; slot < n; slot++) {
-				struct tlfs_key key;
-				const void *data;
-				u16 size;
-
-				data = tlfs_item_data(block, slot, &size);
-				tlfs_node_key(block, slot, &key);
-				err = visit(arg, &key, data, size);
-				if (err) {
-					ops->put(ctx, handle);
-					return err < 0 ? err : 0;
-				}
-			}
+		miss = tlfs_node_search(block, want, &slot);
+		if (level == 0) {
+			err = visit_leaf(block, slot, visit, arg);
 			ops->put(ctx, handle);
-			while (depth > 0) {
-				depth--;
-				err = ops->get(ctx, path_bnr[depth], &block, &handle);
-				if (err)
-					return err;
-				n = tlfs_node_nritems(block);
-				if (path_slot[depth] + 1 < n) {
-					path_slot[depth]++;
-					bnr = tlfs_node_child(block, path_slot[depth]);
-					read_ahead(ops, ctx, block, path_slot[depth] + 1, n);
-					expected = tlfs_node_level(block) - 1;
-					ops->put(ctx, handle);
-					depth++;
-					leftmost = true;
-					break;
-				}
-				ops->put(ctx, handle);
-			}
-			if (!leftmost)
-				return -ENOENT;
-			continue;
+			break;
 		}
-		if (!leftmost && miss && slot > 0)
+		if (miss && slot > 0)
 			slot--;
-		path_bnr[depth] = bnr;
-		path_slot[depth] = slot;
-		depth++;
-		bnr = tlfs_node_child(block, slot);
-		expected = tlfs_node_level(block) - 1;
+		if (slot + 1 < n) {
+			tlfs_node_key(block, slot + 1, next);
+			*more = true;
+		}
+		if (ahead && level == 1)
+			read_ahead(ops, ctx, block, slot + 1, n);
+		child = tlfs_node_child(block, slot);
 		ops->put(ctx, handle);
+		tlfs_node_lock(ops->locks, ctx, child, level - 1, false);
+		tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+		bnr = child;
+		level--;
+	}
+	tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+	return err;
+}
+
+int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
+{
+	struct tlfs_key want = *after, next;
+	bool more, ahead = false;
+	int err;
+
+	successor(&want);
+	for (;;) {
+		err = scan_from(ops, ctx, root, level, &want, ahead, visit, arg, &next, &more);
+		if (err)
+			return err < 0 ? err : 0;
+		if (!more)
+			return -ENOENT;
+		want = next;
+		ahead = true;
 	}
 }
 

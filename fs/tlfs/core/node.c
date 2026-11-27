@@ -187,51 +187,50 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 		     const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	u64 bnr = root;
-	int expected = level;
+	int err;
 
+	tlfs_node_lock(ops->locks, ctx, bnr, level, false);
 	for (;;) {
-		const void *block;
+		const void *block, *data;
 		void *handle;
 		unsigned int slot;
-		int miss, err;
+		u64 child;
+		int miss;
+		u16 len;
 
 		err = ops->get(ctx, bnr, &block, &handle);
 		if (err)
-			return err;
-		if (!tlfs_node_level_ok(block, expected)) {
+			break;
+		if (!tlfs_node_level_ok(block, level)) {
 			ops->put(ctx, handle);
-			return -EUCLEAN;
+			err = -EUCLEAN;
+			break;
 		}
 		miss = tlfs_node_search(block, key, &slot);
-		if (tlfs_node_level(block) == 0) {
-			const void *data;
-			u16 len;
-
-			if (miss) {
-				ops->put(ctx, handle);
-				return -ENOENT;
-			}
-			data = tlfs_item_data(block, slot, &len);
-			*size = len;
-			if (len > room) {
-				ops->put(ctx, handle);
-				return -EOVERFLOW;
-			}
-			memcpy(out, data, len);
+		if (level == 0) {
+			data = miss ? NULL : tlfs_item_data(block, slot, &len);
+			err = miss ? -ENOENT : len > room ? -EOVERFLOW : 0;
+			if (data)
+				*size = len;
+			if (!err)
+				memcpy(out, data, len);
 			ops->put(ctx, handle);
-			return 0;
+			break;
 		}
-		if (miss) {
-			if (slot == 0) {
-				ops->put(ctx, handle);
-				return -ENOENT;
-			}
-			slot--;
+		if (miss && slot == 0) {
+			ops->put(ctx, handle);
+			err = -ENOENT;
+			break;
 		}
-		bnr = tlfs_node_child(block, slot);
-		expected = tlfs_node_level(block) - 1;
+		child = tlfs_node_child(block, miss ? slot - 1 : slot);
 		ops->put(ctx, handle);
+		tlfs_node_lock(ops->locks, ctx, child, level - 1, false);
+		tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+		bnr = child;
+		level--;
 	}
+	tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+	return err;
 }
 
 u64 tlfs_fsid(const struct tlfs_super *sb)

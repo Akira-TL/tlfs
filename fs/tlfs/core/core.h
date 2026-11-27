@@ -10,10 +10,29 @@ struct tlfs_key {
 	u64 offset;
 };
 
+struct tlfs_lock_ops {
+	void (*lock)(void *ctx, u64 bnr, unsigned int level, bool write);
+	void (*unlock)(void *ctx, u64 bnr, unsigned int level, bool write);
+};
+
+static inline void tlfs_node_lock(const struct tlfs_lock_ops *l, void *ctx, u64 bnr, unsigned int level, bool write)
+{
+	if (l)
+		l->lock(ctx, bnr, level, write);
+}
+
+static inline void tlfs_node_unlock(const struct tlfs_lock_ops *l, void *ctx, u64 bnr, unsigned int level,
+				    bool write)
+{
+	if (l)
+		l->unlock(ctx, bnr, level, write);
+}
+
 struct tlfs_block_ops {
 	int (*get)(void *ctx, u64 bnr, const void **data, void **handle);
 	void (*put)(void *ctx, void *handle);
 	void (*readahead)(void *ctx, u64 bnr);
+	const struct tlfs_lock_ops *locks;
 };
 
 int tlfs_key_cmp(const struct tlfs_key *a, const struct tlfs_key *b);
@@ -69,6 +88,7 @@ struct tlfs_tx_ops {
 	int (*ref)(void *ctx, u64 bnr, int delta);
 	int (*item_refs)(void *ctx, const struct tlfs_key *key, const void *data, u16 size,
 			 int delta);
+	const struct tlfs_lock_ops *locks;
 };
 
 #define TLFS_MAX_ITEM	(TLFS_LEAF_SPACE / 4 - sizeof(struct tlfs_item))

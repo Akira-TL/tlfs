@@ -150,9 +150,41 @@ static int st_item_refs(void *ctx, const struct tlfs_key *key, const void *data,
 	return 0;
 }
 
+
+static struct {
+	u64 bnr[TLFS_MAX_LEVEL * 2];
+	unsigned int level[TLFS_MAX_LEVEL * 2];
+	unsigned int n;
+} held;
+
+static void check_lock(void *ctx, u64 bnr, unsigned int level, bool write)
+{
+	(void)ctx;
+	(void)write;
+	for (unsigned int i = 0; i < held.n; i++)
+		assert(held.level[i] > level);
+	assert(held.n < TLFS_MAX_LEVEL * 2);
+	held.bnr[held.n] = bnr;
+	held.level[held.n++] = level;
+}
+
+static void check_unlock(void *ctx, u64 bnr, unsigned int level, bool write)
+{
+	unsigned int i = 0;
+
+	(void)ctx;
+	(void)write;
+	while (i < held.n && (held.bnr[i] != bnr || held.level[i] != level))
+		i++;
+	assert(i < held.n);
+	held.bnr[i] = held.bnr[--held.n];
+	held.level[i] = held.level[held.n];
+}
+
+static const struct tlfs_lock_ops check_locks = { .lock = check_lock, .unlock = check_unlock };
 static const struct tlfs_tx_ops tx_ops = {
 	.get = st_get, .alloc = st_alloc, .put = st_put, .dirty = st_dirty, .fresh = st_fresh,
-	.refcount = st_refcount, .ref = st_ref, .item_refs = st_item_refs,
+	.refcount = st_refcount, .ref = st_ref, .item_refs = st_item_refs, .locks = &check_locks,
 };
 
 static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
@@ -167,7 +199,7 @@ static int ro_get(void *ctx, u64 bnr, const void **data, void **handle)
 	return 0;
 }
 
-static const struct tlfs_block_ops ro_ops = { .get = ro_get, .put = st_put };
+static const struct tlfs_block_ops ro_ops = { .get = ro_get, .put = st_put, .locks = &check_locks };
 static unsigned long reads;
 
 static int counting_get(void *ctx, u64 bnr, const void **data, void **handle)
@@ -176,7 +208,7 @@ static int counting_get(void *ctx, u64 bnr, const void **data, void **handle)
 	return ro_get(ctx, bnr, data, handle);
 }
 
-static const struct tlfs_block_ops counting_ops = { .get = counting_get, .put = st_put };
+static const struct tlfs_block_ops counting_ops = { .get = counting_get, .put = st_put, .locks = &check_locks };
 
 static void commit(void)
 {
@@ -489,6 +521,7 @@ int main(int argc, char **argv)
 		unsigned int r = rnd() % 100;
 		unsigned int before = roots[t].level;
 
+		assert(held.n == 0);
 		step = i;
 		last_tree = t;
 		last_op = r < 55 ? "insert" : r < 65 ? "put" : r < 97 ? "delete" : "clone";
