@@ -189,7 +189,7 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 	u64 bnr = root;
 	int err;
 
-	tlfs_node_lock(ops->locks, ctx, bnr, level, false);
+	tlfs_node_lock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
 	for (;;) {
 		const void *block, *data;
 		void *handle;
@@ -224,12 +224,12 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 		}
 		child = tlfs_node_child(block, miss ? slot - 1 : slot);
 		ops->put(ctx, handle);
-		tlfs_node_lock(ops->locks, ctx, child, level - 1, false);
-		tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+		tlfs_node_lock(ops->locks, ctx, child, level - 1, TLFS_LOCK_READ);
+		tlfs_node_unlock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
 		bnr = child;
 		level--;
 	}
-	tlfs_node_unlock(ops->locks, ctx, bnr, level, false);
+	tlfs_node_unlock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
 	return err;
 }
 

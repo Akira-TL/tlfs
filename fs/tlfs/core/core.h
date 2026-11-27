@@ -10,22 +10,25 @@ struct tlfs_key {
 	u64 offset;
 };
 
+enum tlfs_lock_mode { TLFS_LOCK_READ, TLFS_LOCK_WRITE, TLFS_LOCK_SIBLING };
+
 struct tlfs_lock_ops {
-	void (*lock)(void *ctx, u64 bnr, unsigned int level, bool write);
-	void (*unlock)(void *ctx, u64 bnr, unsigned int level, bool write);
+	void (*lock)(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode);
+	void (*unlock)(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode);
 };
 
-static inline void tlfs_node_lock(const struct tlfs_lock_ops *l, void *ctx, u64 bnr, unsigned int level, bool write)
+static inline void tlfs_node_lock(const struct tlfs_lock_ops *l, void *ctx, u64 bnr, unsigned int level,
+				  enum tlfs_lock_mode mode)
 {
 	if (l)
-		l->lock(ctx, bnr, level, write);
+		l->lock(ctx, bnr, level, mode);
 }
 
 static inline void tlfs_node_unlock(const struct tlfs_lock_ops *l, void *ctx, u64 bnr, unsigned int level,
-				    bool write)
+				    enum tlfs_lock_mode mode)
 {
 	if (l)
-		l->unlock(ctx, bnr, level, write);
+		l->unlock(ctx, bnr, level, mode);
 }
 
 struct tlfs_block_ops {

@@ -132,6 +132,7 @@ struct tlfs_fs {
 	u64 rc_cached;
 
 	struct xarray dirty;
+	struct xarray node_locks[TLFS_MAX_LEVEL];
 	struct mutex log_lock;
 	u64 log_seq;
 	u64 log_head;
@@ -261,6 +262,9 @@ extern const struct export_operations tlfs_export_ops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);
 void tlfs_tx_free(struct tlfs_fs *fs);
+void tlfs_node_locks_init(struct tlfs_fs *fs);
+void tlfs_node_locks_trim(struct tlfs_fs *fs);
+void tlfs_node_locks_free(struct tlfs_fs *fs);
 int tlfs_tx_begin(struct tlfs_fs *fs);
 void tlfs_tx_end(struct tlfs_fs *fs);
 int tlfs_commit(struct tlfs_fs *fs);

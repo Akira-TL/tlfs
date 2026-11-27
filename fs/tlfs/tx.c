@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/blkdev.h>
 #include <linux/slab.h>
+#include <linux/refcount.h>
 
 #include "tlfs.h"
 
@@ -29,6 +30,96 @@ static struct buffer_head *read_checked(struct tlfs_fs *fs, u64 bnr, int *err)
 		set_buffer_tlfs_checked(bh);
 	}
 	return bh;
+}
+
+struct node_lock {
+	struct rw_semaphore sem;
+	refcount_t users;
+	struct rcu_head rcu;
+};
+
+static struct lock_class_key node_lock_keys[TLFS_MAX_LEVEL];
+
+static struct node_lock *node_lock_get(struct tlfs_fs *fs, u64 bnr, unsigned int level)
+{
+	struct xarray *table = &fs->node_locks[level];
+
+	for (;;) {
+		struct node_lock *l, *n, *old;
+
+		rcu_read_lock();
+		l = xa_load(table, bnr);
+		if (l && refcount_inc_not_zero(&l->users)) {
+			rcu_read_unlock();
+			return l;
+		}
+		rcu_read_unlock();
+		n = kmalloc(sizeof(*n), GFP_NOFS | __GFP_NOFAIL);
+		init_rwsem(&n->sem);
+		lockdep_set_class(&n->sem, &node_lock_keys[level]);
+		refcount_set(&n->users, 2);
+		old = xa_cmpxchg(table, bnr, l, n, GFP_NOFS | __GFP_NOFAIL);
+		if (old == l)
+			return n;
+		kfree(n);
+	}
+}
+
+static void node_lock(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode)
+{
+	struct node_lock *l = node_lock_get(ctx, bnr, level);
+
+	if (mode == TLFS_LOCK_READ)
+		down_read(&l->sem);
+	else if (mode == TLFS_LOCK_WRITE)
+		down_write(&l->sem);
+	else
+		down_write_nested(&l->sem, SINGLE_DEPTH_NESTING);
+}
+
+static void node_unlock(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode)
+{
+	struct tlfs_fs *fs = ctx;
+	struct node_lock *l = xa_load(&fs->node_locks[level], bnr);
+
+	if (mode == TLFS_LOCK_READ)
+		up_read(&l->sem);
+	else
+		up_write(&l->sem);
+	refcount_dec(&l->users);
+}
+
+static const struct tlfs_lock_ops node_lock_ops = { .lock = node_lock, .unlock = node_unlock };
+
+void tlfs_node_locks_init(struct tlfs_fs *fs)
+{
+	unsigned int level;
+
+	for (level = 0; level < TLFS_MAX_LEVEL; level++)
+		xa_init(&fs->node_locks[level]);
+}
+
+void tlfs_node_locks_trim(struct tlfs_fs *fs)
+{
+	struct node_lock *l;
+	unsigned int level;
+	unsigned long bnr;
+
+	for (level = 0; level < TLFS_MAX_LEVEL; level++)
+		xa_for_each(&fs->node_locks[level], bnr, l)
+			if (refcount_dec_if_one(&l->users)) {
+				xa_cmpxchg(&fs->node_locks[level], bnr, l, NULL, 0);
+				kfree_rcu(l, rcu);
+			}
+}
+
+void tlfs_node_locks_free(struct tlfs_fs *fs)
+{
+	unsigned int level;
+
+	tlfs_node_locks_trim(fs);
+	for (level = 0; level < TLFS_MAX_LEVEL; level++)
+		xa_destroy(&fs->node_locks[level]);
 }
 
 static int bh_get(void *ctx, u64 bnr, const void **data, void **handle)
@@ -62,7 +153,9 @@ static void node_readahead(void *ctx, u64 bnr)
 		sb_breadahead(fs->sb, bnr);
 }
 
-const struct tlfs_block_ops tlfs_bh_ops = { .get = bh_get, .put = bh_put, .readahead = node_readahead };
+const struct tlfs_block_ops tlfs_bh_ops = {
+	.get = bh_get, .put = bh_put, .readahead = node_readahead, .locks = &node_lock_ops,
+};
 
 static int tx_get(void *ctx, u64 bnr, void **data, void **handle)
 {
@@ -157,6 +250,7 @@ const struct tlfs_tx_ops tlfs_tx_ops = {
 	.refcount = tx_refcount,
 	.ref = tx_ref,
 	.item_refs = tx_item_refs,
+	.locks = &node_lock_ops,
 };
 
 void tlfs_abort(struct tlfs_fs *fs, int err)
@@ -365,6 +459,7 @@ int tlfs_commit(struct tlfs_fs *fs)
 		tlfs_abort(fs, err);
 	else
 		finish_commit(fs);
+	tlfs_node_locks_trim(fs);
 	up_write(&fs->commit_lock);
 	return err;
 }

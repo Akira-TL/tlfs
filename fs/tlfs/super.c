@@ -109,6 +109,7 @@ static void free_fs(struct tlfs_fs *fs)
 	tlfs_moved_free(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
+	tlfs_node_locks_free(fs);
 	tlfs_branches_free(fs);
 	kfree(fs);
 }
@@ -338,6 +339,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	mutex_init(&fs->alloc_lock);
 	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);
+	tlfs_node_locks_init(fs);
 	xa_init(&fs->rc_cache);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
