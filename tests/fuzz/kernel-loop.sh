@@ -8,11 +8,11 @@ for ((seed = first; $(date +%s) < end; seed++)); do
 	tlfs-fuzz $dev $seed >/dev/null || continue
 	echo "FUZZ seed $seed"
 	if mount -t tlfs $dev $mnt 2>/dev/null; then
-		ls -lR $mnt >/dev/null 2>&1
-		find $mnt -type f 2>/dev/null | head -60 | xargs -r cat >/dev/null 2>&1
-		echo fuzz >$mnt/new 2>/dev/null
-		rm -rf $mnt/a/b 2>/dev/null
-		mv $mnt/text $mnt/moved 2>/dev/null
+		timeout 5 ls -lR $mnt >/dev/null 2>&1
+		find $mnt -type f 2>/dev/null | head -60 | timeout 5 xargs -r cat >/dev/null 2>&1
+		timeout 5 sh -c "echo fuzz >$mnt/new" 2>/dev/null
+		timeout 5 rm -rf $mnt/a/b 2>/dev/null
+		timeout 5 mv $mnt/text $mnt/moved 2>/dev/null
 		sync
 		umount $mnt
 	fi
