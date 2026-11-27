@@ -441,12 +441,20 @@ void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
 	mutex_unlock(&br->delayed_lock);
 }
 
-int tlfs_op_flush_inodes(struct tlfs_op *op)
+int tlfs_op_flush_delayed(struct tlfs_op *op)
 {
 	struct tlfs_branch *br = op->br;
 	struct tlfs_inode_item *it;
 	unsigned long ino;
 	int err = 0;
+	void *entry;
+
+	xa_for_each(&br->orphans, ino, entry) {
+		err = tlfs_op_put_orphan(op, ino);
+		if (err)
+			return err;
+		xa_erase(&br->orphans, ino);
+	}
 
 	mutex_lock(&br->delayed_lock);
 	xa_for_each(&br->delayed, ino, it) {
@@ -461,7 +469,7 @@ int tlfs_op_flush_inodes(struct tlfs_op *op)
 	return err;
 }
 
-int tlfs_flush_all_inodes(struct tlfs_fs *fs)
+int tlfs_flush_all_delayed(struct tlfs_fs *fs)
 {
 	struct tlfs_branch *br;
 	struct tlfs_op op;
@@ -469,10 +477,10 @@ int tlfs_flush_all_inodes(struct tlfs_fs *fs)
 	int err = 0;
 
 	xa_for_each(&fs->branches, id, br) {
-		if (xa_empty(&br->delayed))
+		if (xa_empty(&br->delayed) && xa_empty(&br->orphans))
 			continue;
 		tlfs_op_enter(br, &op);
-		err = tlfs_op_leave(&op, tlfs_op_flush_inodes(&op));
+		err = tlfs_op_leave(&op, tlfs_op_flush_delayed(&op));
 		if (err)
 			break;
 	}

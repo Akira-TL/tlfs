@@ -478,7 +478,19 @@ int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode)
 	struct tlfs_key key = orphan_key(inode->i_ino);
 	__le64 ino = cpu_to_le64(inode->i_ino);
 
-	return tlfs_op_put(op, &key, &ino, sizeof(ino), false);
+	if (!xa_is_err(xa_store(&op->br->orphans, inode->i_ino, xa_mk_value(1), GFP_NOFS))) {
+		op->fs->changed = true;
+		return 0;
+	}
+	return tlfs_op_put(op, &key, &ino, sizeof(ino), true);
+}
+
+int tlfs_op_put_orphan(struct tlfs_op *op, u64 ino)
+{
+	struct tlfs_key key = orphan_key(ino);
+	__le64 value = cpu_to_le64(ino);
+
+	return tlfs_op_put(op, &key, &value, sizeof(value), true);
 }
 
 int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
@@ -486,8 +498,11 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 	struct tlfs_key key = orphan_key(ino);
 	__le64 value;
 	u16 size;
-	int err = tlfs_op_lookup(op, &key, &value, sizeof(value), &size);
+	int err;
 
+	if (xa_erase(&op->br->orphans, ino))
+		return 0;
+	err = tlfs_op_lookup(op, &key, &value, sizeof(value), &size);
 	if (err == -ENOENT)
 		return 0;
 	return err ? err : tlfs_op_delete(op, &key);

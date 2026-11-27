@@ -20,6 +20,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	xa_init(&br->vers_changed);
 	xa_init(&br->lines_pending);
 	xa_init(&br->delayed);
+	xa_init(&br->orphans);
 	mutex_init(&br->delayed_lock);
 	xa_init(&br->bare);
 	xa_init(&br->maps);
@@ -32,6 +33,7 @@ static void branch_free(struct tlfs_branch *br)
 	xa_destroy(&br->vers_changed);
 	xa_destroy(&br->lines_pending);
 	tlfs_delayed_free(br);
+	xa_destroy(&br->orphans);
 	xa_destroy(&br->bare);
 	xa_destroy(&br->maps);
 	if (br->dev)
@@ -200,7 +202,7 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 		return err;
 	}
 	tlfs_branch_init(fs, br, fs->next_branch);
-	err = tlfs_op_flush_inodes(&op);
+	err = tlfs_op_flush_delayed(&op);
 	bnr = parent->tree.root.bnr;
 	if (!err)
 		err = tlfs_ref_range(fs, bnr, 1, 1);
