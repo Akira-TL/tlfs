@@ -31,6 +31,7 @@ struct inner {
 struct change {
 	u64 bnr;
 	struct tlfs_key first;
+	bool done;
 	bool empty;
 	bool split;
 	u64 right;
@@ -568,46 +569,93 @@ static int merge_if_small(const struct tx *tx, void *block, unsigned int slot, u
 	return small ? try_merge(tx, block, s, level) : 0;
 }
 
-static int apply(const struct tx *tx, u64 bnr, unsigned int level, const struct request *rq, struct change *out)
-{
-	struct change child;
-	void *block, *handle;
+struct frame {
+	struct frame *up;
+	void *block;
 	unsigned int slot;
+	u64 bnr;
+	unsigned int level;
+	bool locked;
+};
+
+static void release_up(const struct tx *tx, struct frame *f)
+{
+	for (; f && f->locked; f = f->up) {
+		unlock_node(tx, f->bnr, f->level, TLFS_LOCK_WRITE);
+		f->locked = false;
+	}
+}
+
+static bool safe(void *block, unsigned int level, const struct request *rq)
+{
+	unsigned int n = tlfs_node_nritems(block), slot;
+	struct tlfs_key first;
+	u16 size = 0;
+
+	if (!n)
+		return false;
+	tlfs_node_key(block, 0, &first);
+	if (tlfs_key_cmp(rq->key, &first) <= 0)
+		return false;
+	if (rq->op != OP_DELETE)
+		return level ? n < TLFS_PTRS_PER_NODE :
+			       node_fill(block) + sizeof(struct tlfs_item) + rq->size <= TLFS_LEAF_SPACE;
+	if (level)
+		return (n - 1) * sizeof(struct tlfs_key_ptr) >= MERGE_BELOW;
+	if (!tlfs_node_search(block, rq->key, &slot))
+		tlfs_item_data(block, slot, &size);
+	return node_fill(block) >= MERGE_BELOW + sizeof(struct tlfs_item) + size;
+}
+
+static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, const struct request *rq,
+		 struct change *out)
+{
+	struct frame me = { up, NULL, 0, 0, level, true };
+	struct change child;
+	void *handle;
 	int miss, err;
 
-	err = cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &block, &handle);
+	err = cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &me.block, &handle);
 	if (err)
 		return err;
+	me.bnr = out->bnr;
+	out->done = false;
+	if (up)
+		ptr_repoint(up->block, up->slot, me.bnr, tx->generation);
+	if (up && safe(me.block, level, rq))
+		release_up(tx, up);
 	if (level == 0) {
-		err = leaf_apply(tx, block, rq, out);
+		err = leaf_apply(tx, me.block, rq, out);
 		goto out;
 	}
-	miss = tlfs_node_search(block, rq->key, &slot);
-	if (miss && slot > 0)
-		slot--;
-	err = apply(tx, tlfs_node_child(block, slot), level - 1, rq, &child);
-	if (err)
+	miss = tlfs_node_search(me.block, rq->key, &me.slot);
+	if (miss && me.slot > 0)
+		me.slot--;
+	err = apply(tx, &me, tlfs_node_child(me.block, me.slot), level - 1, rq, &child);
+	if (err || !me.locked)
 		goto out;
 	if (child.empty) {
 		err = tx->ops->ref(tx->ctx, child.bnr, -1);
-		ptr_remove(block, slot);
+		ptr_remove(me.block, me.slot);
 	} else {
-		ptr_set(block, slot, &child.first, child.bnr, tx->generation);
-		if (child.split && tlfs_node_nritems(block) == TLFS_PTRS_PER_NODE) {
-			err = split_insert(tx, block, slot, &child, level, out);
+		ptr_set(me.block, me.slot, &child.first, child.bnr, tx->generation);
+		if (child.split && tlfs_node_nritems(me.block) == TLFS_PTRS_PER_NODE) {
+			err = split_insert(tx, me.block, me.slot, &child, level, out);
 			goto out;
 		}
 		if (child.split)
-			ptr_insert(block, slot + 1, &child.right_first, child.right, tx->generation);
+			ptr_insert(me.block, me.slot + 1, &child.right_first, child.right, tx->generation);
 	}
 	if (!err && rq->op == OP_DELETE)
-		err = merge_if_small(tx, block, slot, level);
-	out->empty = tlfs_node_nritems(block) == 0;
+		err = merge_if_small(tx, me.block, me.slot, level);
+	out->empty = tlfs_node_nritems(me.block) == 0;
 	out->split = false;
-	first_key(block, &out->first);
+	first_key(me.block, &out->first);
 out:
+	out->done = !me.locked;
 	tx->ops->put(tx->ctx, handle);
-	unlock_node(tx, out->bnr, level, TLFS_LOCK_WRITE);
+	if (me.locked)
+		unlock_node(tx, me.bnr, level, TLFS_LOCK_WRITE);
 	return err;
 }
 
@@ -661,10 +709,12 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 		return -ENOENT;
 	if (err == 1 && rq->op == OP_INSERT)
 		return -EEXIST;
-	err = apply(&tx, root->bnr, root->level, rq, &top);
+	err = apply(&tx, NULL, root->bnr, root->level, rq, &top);
 	if (err)
 		return err;
 	root->bnr = top.bnr;
+	if (top.done)
+		return 0;
 	if (top.split) {
 		struct ptr p[2] = { { top.first, top.bnr }, { top.right_first, top.right } };
 		u64 bnr;
