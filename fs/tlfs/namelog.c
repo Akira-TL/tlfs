@@ -225,6 +225,8 @@ static int log_items(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 targ
 
 	if (inode)
 		w->held[w->nheld++] = inode;
+	if (xa_load(&w->br->name_changed, ino))
+		return -EAGAIN;
 	err = read_inode_item(fs, w->br, ino, &it);
 	if (err && err != -ENOENT)
 		return err;
