@@ -6,8 +6,16 @@ ltp=/opt/xfstests/ltp
 
 say() { echo "STRESS $SECONDS s: $*"; }
 
+dump_state() {
+	echo w >/proc/sysrq-trigger
+	echo l >/proc/sysrq-trigger
+	sleep 1
+	dmesg | tail -n 200 | sed "s/^/STRESS dmesg: /"
+	ps -eo pid,stat,wchan:32,args | awk '$2 !~ /^I/' | sed "s/^/STRESS ps: /"
+}
+
 watchdog() {
-	(sleep 60; say "stuck in $1"; echo w >/proc/sysrq-trigger) &
+	(sleep 60; say "stuck in $1"; dump_state) &
 	dog=$!
 }
 
