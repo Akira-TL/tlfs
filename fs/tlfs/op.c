@@ -2,6 +2,7 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 struct ext_val {
 	u64 bytenr;
@@ -263,11 +264,13 @@ static void bare_gains(struct tlfs_branch *br, const struct tlfs_key *key)
 int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size, bool replace)
 {
 	struct tlfs_fs *fs = op->fs;
+	u64 start = TLFS_TRACE_START(tlfs_tree_modify);
 	int err;
 
 	op->changed = true;
 	bare_gains(op->br, key);
 	err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key, data, size, replace);
+	trace_tlfs_tree_modify(fs->sb->s_dev, op->br->id, TLFS_TREE_PUT, key, err, start);
 	if (!err)
 		map_mirror(op, key, data, size);
 	return err;
@@ -276,10 +279,12 @@ int tlfs_op_put(struct tlfs_op *op, const struct tlfs_key *key, const void *data
 int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key)
 {
 	struct tlfs_fs *fs = op->fs;
+	u64 start = TLFS_TRACE_START(tlfs_tree_modify);
 	int err;
 
 	op->changed = true;
 	err = tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	trace_tlfs_tree_modify(fs->sb->s_dev, op->br->id, TLFS_TREE_DELETE, key, err, start);
 	if (!err)
 		map_mirror(op, key, NULL, 0);
 	return err;
@@ -288,10 +293,12 @@ int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key)
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key)
 {
 	struct tlfs_fs *fs = op->fs;
+	u64 start = TLFS_TRACE_START(tlfs_tree_modify);
 	int err;
 
 	op->changed = true;
 	err = tlfs_tree_take(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, key);
+	trace_tlfs_tree_modify(fs->sb->s_dev, op->br->id, TLFS_TREE_TAKE, key, err, start);
 	if (!err)
 		map_mirror(op, key, NULL, 0);
 	return err;

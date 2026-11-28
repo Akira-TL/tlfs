@@ -12,6 +12,8 @@
 #include <linux/quotaops.h>
 
 #include "tlfs.h"
+#define CREATE_TRACE_POINTS
+#include "trace.h"
 
 struct tlfs_mount_opts {
 	bool discard;

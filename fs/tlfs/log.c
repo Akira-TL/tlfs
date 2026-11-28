@@ -4,6 +4,7 @@
 #include <linux/vmalloc.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 #define LOG_HEADER sizeof(struct tlfs_log_block)
 #define LOG_SPACE (TLFS_BLOCK_SIZE - LOG_HEADER)
@@ -257,7 +258,7 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 	return err;
 }
 
-int tlfs_log_inode(struct inode *inode)
+static int log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { .br = TLFS_BR(inode) };
@@ -610,6 +611,15 @@ static int visit_extents(struct tlfs_fs *fs, u8 **blocks, unsigned int n, bool r
 			pos += sizeof(*rec) + len;
 		}
 	}
+	return err;
+}
+
+int tlfs_log_inode(struct inode *inode)
+{
+	u64 start = TLFS_TRACE_START(tlfs_log_inode);
+	int err = log_inode(inode);
+
+	trace_tlfs_log_inode(inode->i_sb->s_dev, inode->i_ino, err, start);
 	return err;
 }
 

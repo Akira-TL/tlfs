@@ -4,6 +4,7 @@
 #include <linux/refcount.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 static struct buffer_head *read_checked(struct tlfs_fs *fs, u64 bnr, int *err)
 {
@@ -418,7 +419,7 @@ bool tlfs_wait_merge(struct tlfs_fs *fs)
 	return true;
 }
 
-int tlfs_commit(struct tlfs_fs *fs)
+static int commit(struct tlfs_fs *fs)
 {
 	int err;
 
@@ -463,6 +464,15 @@ int tlfs_commit(struct tlfs_fs *fs)
 		finish_commit(fs);
 	tlfs_node_locks_trim(fs);
 	up_write(&fs->commit_lock);
+	return err;
+}
+
+int tlfs_commit(struct tlfs_fs *fs)
+{
+	u64 start = TLFS_TRACE_START(tlfs_commit);
+	int err = commit(fs);
+
+	trace_tlfs_commit(fs->sb->s_dev, fs->generation, err, start);
 	return err;
 }
 

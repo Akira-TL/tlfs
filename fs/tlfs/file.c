@@ -11,6 +11,7 @@
 #include <linux/quotaops.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 int tlfs_ext_decode(const struct tlfs_key *key, const void *data, u16 size, struct tlfs_ext *x)
 {
@@ -346,6 +347,7 @@ static void tlfs_endio_work(struct work_struct *work)
 {
 	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, endio_work);
 	LIST_HEAD(list);
+	u64 start;
 
 	spin_lock_irq(&fs->endio_lock);
 	list_splice_init(&fs->endio_list, &list);
@@ -353,12 +355,15 @@ static void tlfs_endio_work(struct work_struct *work)
 	while (!list_empty(&list)) {
 		struct tlfs_branch *br = TLFS_BR(list_first_entry(&list, struct iomap_ioend, io_list)->io_inode);
 		LIST_HEAD(batch);
-		unsigned int n = 0;
+		unsigned int n = 0, count;
 
 		while (!list_empty(&list) && n++ < TLFS_ENDIO_BATCH &&
 		       TLFS_BR(list_first_entry(&list, struct iomap_ioend, io_list)->io_inode) == br)
 			list_move_tail(list.next, &batch);
+		count = list_count_nodes(&batch);
+		start = TLFS_TRACE_START(tlfs_endio_batch);
 		finish_batch(br, &batch);
+		trace_tlfs_endio_batch(fs->sb->s_dev, br->id, count, start);
 	}
 }
 

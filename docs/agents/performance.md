@@ -29,3 +29,22 @@
 | 删除文件（个/秒） | 11905 | 64516 | 23529 | 18% | 否 |
 | 解包源码树（秒） | 6.97 | 0.19 | 0.27 | 3% | 否 |
 | 读回源码树（秒） | 1.90 | 0.87 | 0.93 | 46% | 否 |
+
+## 跟踪点
+
+查某条路径的次数与耗时用内核跟踪点（定义在 `fs/tlfs/trace.h`，做法同 ext4、btrfs 的跟踪事件），不临时加打印。每个事件在操作结束时触发一次，`ns` 字段是这次操作的耗时；只有打开该事件时才取时间戳，关闭时没有开销。
+
+| 事件 | 在哪里 | 字段 |
+| --- | --- | --- |
+| `tlfs:tlfs_tree_modify` | 每次树修改（`tlfs_op_put`、`tlfs_op_delete`、`tlfs_op_take`） | 分支、`put`/`delete`/`take`、键（对象号、类型、偏移）、返回值、`ns` |
+| `tlfs:tlfs_commit` | 每次调用事务提交（含没有改动直接返回的） | 提交后的代数、返回值、`ns` |
+| `tlfs:tlfs_log_inode` | 单文件 `fsync` 日志（退回完整提交时也计，耗时含那次提交） | inode 号、返回值、`ns` |
+| `tlfs:tlfs_endio_batch` | 回写完成后一批区段落树 | 分支、这一批的条数、`ns` |
+
+用法：
+
+- `perf list 'tlfs:*'` 列出事件；`perf stat -a -e 'tlfs:*' -- <命令>` 看次数，`perf record -a -e 'tlfs:*'` 加 `perf script` 看每次的耗时。`perf` 要带 libtraceevent 编译才认跟踪点（xfstests 根镜像里的那份没带）。
+- 没有合适的 `perf` 时直接用跟踪文件系统：`echo 1 > /sys/kernel/tracing/events/tlfs/enable`，跑完读 `/sys/kernel/tracing/trace`，按事件名汇总 `ns`。
+- 嵌套的路径耗时会重复计入：回写完成批次与事务提交里都包含其中的树修改。
+
+示例（带内存错误检测的测试内核，解包 `/usr/include` 后 `fsync` 一个文件再 `sync`）：树修改 151251 次、平均 35 微秒；回写完成批次 1616 次、平均 3.3 毫秒；事务提交 5 次、平均 121 毫秒；单文件日志 1 次、117 毫秒。
