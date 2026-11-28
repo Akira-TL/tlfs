@@ -962,10 +962,13 @@ static void check_lineages(struct ns *ns)
 	}
 	for (size_t i = 0; i < ns->ninodes; i++) {
 		const struct ns_inode *n = &ns->inodes[i];
+		const struct ns_lineage *l = n->lineage ? find_item(&n->lineage, ns->lineages, ns->nlineages,
+								    sizeof(*ns->lineages), by_oid) : NULL;
 
-		if (n->lineage ? !find_item(&n->lineage, ns->lineages, ns->nlineages, sizeof(*ns->lineages), by_oid)
-			       : n->versions)
+		if (n->lineage ? !l : n->versions)
 			report_ino(ns->c, n->ino, "versions recorded without their lineage");
+		else if (l && l->head && l->owner != n->ino)
+			report_ino(ns->c, n->ino, "claims a lineage owned by another file");
 	}
 	for (size_t i = 0; i < ns->ngraves; i++) {
 		const struct ns_inode *n = find_inode(ns, ns->graves[i].ino);
