@@ -304,6 +304,26 @@ int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key)
 	return err;
 }
 
+int tlfs_op_batch(struct tlfs_op *op, const struct tlfs_batch_item *items, unsigned int n)
+{
+	struct tlfs_fs *fs = op->fs;
+	u64 start = TLFS_TRACE_START(tlfs_tree_modify);
+	unsigned int i;
+	int err;
+
+	if (!n)
+		return 0;
+	op->changed = true;
+	for (i = 0; i < n; i++)
+		if (!items[i].remove)
+			bare_gains(op->br, &items[i].key);
+	err = tlfs_tree_batch(&tlfs_tx_ops, fs, fs->generation, &op->br->tree.root, items, n);
+	for (i = 0; !err && i < n; i++)
+		map_mirror(op, &items[i].key, items[i].remove ? NULL : items[i].data, items[i].remove ? 0 : items[i].size);
+	trace_tlfs_tree_modify(fs->sb->s_dev, op->br->id, TLFS_TREE_BATCH, &items[0].key, err, start);
+	return err;
+}
+
 int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	struct tlfs_fs *fs = br->fs;
@@ -367,6 +387,7 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 }
 
 #define DELAYED_MAX 8192
+#define DELAYED_BATCH 256
 
 int tlfs_delay_inode(struct tlfs_branch *br, struct inode *inode)
 {
@@ -424,10 +445,22 @@ void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino)
 	mutex_unlock(&br->delayed_lock);
 }
 
+static int flush_batch(struct tlfs_op *op, const struct tlfs_batch_item *batch, unsigned int n)
+{
+	int err = tlfs_op_batch(op, batch, n);
+	unsigned int i;
+
+	for (i = 0; !err && i < n; i++)
+		forget(op->br, batch[i].key.objectid);
+	return err;
+}
+
 int tlfs_op_flush_delayed(struct tlfs_op *op)
 {
 	struct tlfs_branch *br = op->br;
 	struct tlfs_inode_item *it;
+	struct tlfs_batch_item *batch;
+	unsigned int n = 0;
 	unsigned long ino;
 	int err = 0;
 	void *entry;
@@ -439,16 +472,23 @@ int tlfs_op_flush_delayed(struct tlfs_op *op)
 		xa_erase(&br->orphans, ino);
 	}
 
+	batch = kmalloc_array(DELAYED_BATCH, sizeof(*batch), GFP_NOFS);
+	if (!batch)
+		return -ENOMEM;
 	mutex_lock(&br->delayed_lock);
 	xa_for_each(&br->delayed, ino, it) {
-		struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
-
-		err = tlfs_op_put(op, &key, it, sizeof(*it), true);
-		if (err)
-			break;
-		forget(br, ino);
+		batch[n++] = (struct tlfs_batch_item){ { ino, TLFS_INODE_KEY, 0 }, it, sizeof(*it), false };
+		if (n == DELAYED_BATCH) {
+			err = flush_batch(op, batch, n);
+			n = 0;
+			if (err)
+				break;
+		}
 	}
+	if (!err)
+		err = flush_batch(op, batch, n);
 	mutex_unlock(&br->delayed_lock);
+	kfree(batch);
 	return err;
 }
 

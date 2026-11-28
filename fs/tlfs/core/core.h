@@ -107,6 +107,16 @@ int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 		     struct tlfs_root *root, const struct tlfs_key *key);
 int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 		   const struct tlfs_key *key);
+
+struct tlfs_batch_item {
+	struct tlfs_key key;
+	const void *data;
+	u16 size;
+	bool remove;
+};
+
+int tlfs_tree_batch(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		    const struct tlfs_batch_item *items, unsigned int n);
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root);
 
 typedef int (*tlfs_diff_fn)(void *arg, const struct tlfs_key *key, const void *a, u16 asize, const void *b,

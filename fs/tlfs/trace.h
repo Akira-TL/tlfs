@@ -13,14 +13,16 @@
 
 #ifndef _TLFS_TRACE_TYPES
 #define _TLFS_TRACE_TYPES
-enum tlfs_tree_op { TLFS_TREE_PUT, TLFS_TREE_DELETE, TLFS_TREE_TAKE };
+enum tlfs_tree_op { TLFS_TREE_PUT, TLFS_TREE_DELETE, TLFS_TREE_TAKE, TLFS_TREE_BATCH };
 #endif
 
 TRACE_DEFINE_ENUM(TLFS_TREE_PUT);
 TRACE_DEFINE_ENUM(TLFS_TREE_DELETE);
 TRACE_DEFINE_ENUM(TLFS_TREE_TAKE);
+TRACE_DEFINE_ENUM(TLFS_TREE_BATCH);
 
-#define tlfs_tree_ops { TLFS_TREE_PUT, "put" }, { TLFS_TREE_DELETE, "delete" }, { TLFS_TREE_TAKE, "take" }
+#define tlfs_tree_ops { TLFS_TREE_PUT, "put" }, { TLFS_TREE_DELETE, "delete" }, { TLFS_TREE_TAKE, "take" }, \
+		      { TLFS_TREE_BATCH, "batch" }
 
 TRACE_EVENT(tlfs_tree_modify,
 	TP_PROTO(dev_t dev, u64 branch, int op, const struct tlfs_key *key, int ret, u64 start),

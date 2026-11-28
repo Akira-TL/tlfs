@@ -11,6 +11,7 @@
 #define TREES 3
 #define EXTENTS 64
 #define MAX_ITEMS 20000
+#define BATCH_MAX 48
 
 struct store {
 	u8 (*mem)[TLFS_BLOCK_SIZE];
@@ -494,6 +495,64 @@ static void do_delete(int t)
 	}
 }
 
+struct change_item {
+	struct item it;
+	bool remove;
+};
+
+static int cmp_change(const void *a, const void *b)
+{
+	return tlfs_key_cmp(&((const struct change_item *)a)->it.key, &((const struct change_item *)b)->it.key);
+}
+
+static void model_apply(struct model *m, const struct item *it, bool remove)
+{
+	unsigned int pos;
+	int had = model_find(m, &it->key, &pos);
+
+	if (remove) {
+		assert(had);
+		memmove(&m->items[pos], &m->items[pos + 1], (m->n - pos - 1) * sizeof(struct item));
+		m->n--;
+		return;
+	}
+	if (!had) {
+		assert(m->n < MAX_ITEMS);
+		memmove(&m->items[pos + 1], &m->items[pos], (m->n - pos) * sizeof(struct item));
+		m->n++;
+	}
+	m->items[pos] = *it;
+}
+
+static void do_batch(int t)
+{
+	static struct change_item ch[BATCH_MAX];
+	struct tlfs_batch_item batch[BATCH_MAX];
+	unsigned int n = 1 + rnd() % BATCH_MAX, k = 0;
+
+	for (unsigned int i = 0; i < n; i++) {
+		ch[i].remove = models[t].n && rnd() % 3 == 0;
+		if (ch[i].remove)
+			ch[i].it = models[t].items[rnd() % models[t].n];
+		else
+			random_item(&ch[i].it);
+	}
+	qsort(ch, n, sizeof(ch[0]), cmp_change);
+	for (unsigned int i = 0; i < n; i++)
+		if (i + 1 == n || tlfs_key_cmp(&ch[i].it.key, &ch[i + 1].it.key))
+			ch[k++] = ch[i];
+	for (unsigned int i = 0; i < k; i++) {
+		u32 e = extent_of(ch[i].it.data, ch[i].it.size);
+
+		batch[i] = (struct tlfs_batch_item){ ch[i].it.key, ch[i].it.data, ch[i].it.size, ch[i].remove };
+		if (!ch[i].remove && e)
+			s.ext[e]++;
+	}
+	assert(tlfs_tree_batch(&tx_ops, NULL, s.generation, &roots[t], batch, k) == 0);
+	for (unsigned int i = 0; i < k; i++)
+		model_apply(&models[t], &ch[i].it, ch[i].remove);
+}
+
 static void do_clone(int from, int to)
 {
 	if (from == to)
@@ -533,15 +592,17 @@ int main(int argc, char **argv)
 		assert(held.n == 0);
 		step = i;
 		last_tree = t;
-		last_op = r < 55 ? "insert" : r < 65 ? "put" : r < 97 ? "delete" : "clone";
-		if (models[t].n >= MAX_ITEMS - 1)
+		last_op = r < 50 ? "insert" : r < 60 ? "put" : r < 88 ? "delete" : r < 97 ? "batch" : "clone";
+		if (models[t].n >= MAX_ITEMS - BATCH_MAX)
 			do_delete(t);
-		else if (r < 55)
+		else if (r < 50)
 			do_put(t, false);
-		else if (r < 65)
+		else if (r < 60)
 			do_put(t, true);
-		else if (r < 97)
+		else if (r < 88)
 			do_delete(t);
+		else if (r < 97)
+			do_batch(t);
 		else
 			do_clone(t, (int)(rnd() % TREES));
 		if (every)

@@ -431,6 +431,9 @@ struct request {
 	const void *data;
 	u16 size;
 	bool keep_refs;
+	const struct tlfs_batch_item *rest;
+	unsigned int nrest;
+	unsigned int taken;
 };
 
 static struct tlfs_item *leaf_items(void *block)
@@ -593,7 +596,7 @@ static bool safe(void *block, unsigned int level, const struct request *rq)
 	struct tlfs_key first;
 	u16 size = 0;
 
-	if (!n)
+	if (!n || rq->nrest)
 		return false;
 	tlfs_node_key(block, 0, &first);
 	if (tlfs_key_cmp(rq->key, &first) <= 0)
@@ -608,10 +611,47 @@ static bool safe(void *block, unsigned int level, const struct request *rq)
 	return node_fill(block) >= MERGE_BELOW + sizeof(struct tlfs_item) + size;
 }
 
-static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, const struct request *rq,
-		 struct change *out)
+static bool fits(void *block, const struct request *rq)
+{
+	unsigned int slot;
+	u16 old = 0;
+
+	if (rq->op == OP_DELETE)
+		return true;
+	if (!tlfs_node_search(block, rq->key, &slot)) {
+		tlfs_item_data(block, slot, &old);
+		return node_fill(block) - old + rq->size <= TLFS_LEAF_SPACE;
+	}
+	return node_fill(block) + sizeof(struct tlfs_item) + rq->size <= TLFS_LEAF_SPACE;
+}
+
+static struct request item_request(const struct tlfs_batch_item *it)
+{
+	return (struct request){ .op = it->remove ? OP_DELETE : OP_PUT, .key = &it->key, .data = it->data, .size = it->size };
+}
+
+static int leaf_batch(const struct tx *tx, void *block, struct request *rq, const struct tlfs_key *hi,
+		      struct change *out)
+{
+	int err = 0;
+
+	while (!err && rq->taken < rq->nrest) {
+		struct request next = item_request(&rq->rest[rq->taken]);
+
+		if ((hi && tlfs_key_cmp(next.key, hi) >= 0) || !fits(block, &next))
+			break;
+		err = leaf_apply(tx, block, &next, out);
+		if (!err)
+			rq->taken++;
+	}
+	return err;
+}
+
+static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, struct request *rq,
+		 const struct tlfs_key *hi, struct change *out)
 {
 	struct frame me = { up, NULL, 0, 0, level, true };
+	struct tlfs_key next;
 	struct change child;
 	void *handle;
 	int miss, err;
@@ -629,12 +669,18 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 		release_up(tx, up);
 	if (level == 0) {
 		err = leaf_apply(tx, me.block, rq, out);
+		if (!err && !out->split)
+			err = leaf_batch(tx, me.block, rq, hi, out);
 		goto out;
 	}
 	miss = tlfs_node_search(me.block, rq->key, &me.slot);
 	if (miss && me.slot > 0)
 		me.slot--;
-	err = apply(tx, &me, tlfs_node_child(me.block, me.slot), level - 1, rq, &child);
+	if (me.slot + 1 < tlfs_node_nritems(me.block)) {
+		tlfs_node_key(me.block, me.slot + 1, &next);
+		hi = &next;
+	}
+	err = apply(tx, &me, tlfs_node_child(me.block, me.slot), level - 1, rq, hi, &child);
 	if (err || !me.locked)
 		goto out;
 	if (child.empty) {
@@ -649,7 +695,7 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 		if (child.split)
 			ptr_insert(me.block, me.slot + 1, &child.right_first, child.right, tx->generation);
 	}
-	if (!err && rq->op == OP_DELETE)
+	if (!err && (rq->op == OP_DELETE || rq->nrest))
 		err = merge_if_small(tx, me.block, me.slot, level);
 	out->empty = tlfs_node_nritems(me.block) == 0;
 	out->split = false;
@@ -662,8 +708,7 @@ out:
 	return err;
 }
 
-static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
-	       const struct request *rq)
+static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, struct request *rq)
 {
 	struct tx tx = { ops, ctx, generation, root->owner, root };
 	struct change top;
@@ -674,7 +719,7 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 		return -EUCLEAN;
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
-	err = apply(&tx, NULL, root->bnr, root->level, rq, &top);
+	err = apply(&tx, NULL, root->bnr, root->level, rq, NULL, &top);
 	if (err || top.done)
 		return err;
 	if (top.split) {
@@ -737,7 +782,7 @@ int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u
 int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 		  const struct tlfs_key *key, const void *data, u16 size, bool replace)
 {
-	struct request rq = { replace ? OP_PUT : OP_INSERT, key, data, size, false };
+	struct request rq = { .op = replace ? OP_PUT : OP_INSERT, .key = key, .data = data, .size = size };
 
 	return run(ops, ctx, generation, root, &rq);
 }
@@ -745,7 +790,7 @@ int tlfs_tree_put(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, stru
 int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 		     struct tlfs_root *root, const struct tlfs_key *key)
 {
-	struct request rq = { OP_DELETE, key, NULL, 0, false };
+	struct request rq = { .op = OP_DELETE, .key = key };
 
 	return run(ops, ctx, generation, root, &rq);
 }
@@ -753,9 +798,31 @@ int tlfs_tree_delete(const struct tlfs_tx_ops *ops, void *ctx, u64 generation,
 int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 		   const struct tlfs_key *key)
 {
-	struct request rq = { OP_DELETE, key, NULL, 0, true };
+	struct request rq = { .op = OP_DELETE, .key = key, .keep_refs = true };
 
 	return run(ops, ctx, generation, root, &rq);
+}
+
+int tlfs_tree_batch(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+		    const struct tlfs_batch_item *items, unsigned int n)
+{
+	unsigned int i;
+	int err = 0;
+
+	for (i = 1; i < n; i++)
+		if (tlfs_key_cmp(&items[i - 1].key, &items[i].key) >= 0)
+			return -EINVAL;
+	for (i = 0; !err && i < n; i++) {
+		struct request rq = item_request(&items[i]);
+
+		if (rq.op != OP_DELETE && rq.size > TLFS_MAX_ITEM)
+			return -E2BIG;
+		rq.rest = items + i + 1;
+		rq.nrest = n - i - 1;
+		err = run(ops, ctx, generation, root, &rq);
+		i += rq.taken;
+	}
+	return err;
 }
 
 static int drop(const struct tx *tx, u64 bnr, int level)
