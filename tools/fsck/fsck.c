@@ -10,6 +10,14 @@
 #include "disk.h"
 #include "repair.h"
 
+#define AMBIGUOUS_MAX 4
+
+struct ambiguous {
+	u64 bnr;
+	u8 chosen[TLFS_BLOCK_SIZE];
+	u8 other[TLFS_BLOCK_SIZE];
+};
+
 struct checker {
 	int fd;
 	struct tlfs_super sb;
@@ -24,6 +32,9 @@ struct checker {
 	unsigned int node_blocks;
 	bool backrefs_on;
 	bool log_pending;
+	struct ambiguous *amb;
+	unsigned int namb;
+	bool amb_overflow;
 	struct backrefs backrefs;
 	struct branch_counts *counts;
 	size_t ncounts;
@@ -153,6 +164,22 @@ static void rewrite_copy(struct checker *c, u64 at, const u8 *block)
 	c->fixed++;
 }
 
+static void remember(struct checker *c, u64 bnr, const u8 *chosen, const u8 *other)
+{
+	if (!c->repair)
+		return;
+	if (!c->amb)
+		c->amb = calloc(AMBIGUOUS_MAX, sizeof(*c->amb));
+	if (!c->amb || c->namb == AMBIGUOUS_MAX) {
+		c->amb_overflow = true;
+		return;
+	}
+	c->amb[c->namb].bnr = bnr;
+	memcpy(c->amb[c->namb].chosen, chosen, TLFS_BLOCK_SIZE);
+	memcpy(c->amb[c->namb].other, other, TLFS_BLOCK_SIZE);
+	c->namb++;
+}
+
 static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
 {
 	const char *problem = node_copy_problem(c, bnr, bnr, level, block), *other;
@@ -167,6 +194,7 @@ static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
 	if (!problem && !other) {
 		report(c, bnr + 1, "copy differs from its node");
 		bad = doubtful(c, copy) < doubtful(c, block) ? bnr : bnr + 1;
+		remember(c, bnr, bad == bnr ? copy : block, bad == bnr ? block : copy);
 	} else {
 		report(c, problem ? bnr : bnr + 1, problem ?: other);
 		bad = problem ? bnr : bnr + 1;
@@ -1380,6 +1408,7 @@ static void finish(struct checker *c)
 	space_free(&c->sp);
 	backrefs_free(&c->backrefs);
 	free(c->counts);
+	free(c->amb);
 	if (c->fd >= 0)
 		close(c->fd);
 }
@@ -1393,6 +1422,58 @@ static bool rebuild(struct checker *c, const char *path)
 		return false;
 	}
 	return !repair_derived(path, &c->sp, &c->backrefs, c->counts, c->ncounts);
+}
+
+static unsigned int quiet_problems(const char *path, bool check_data)
+{
+	struct checker t = { .fd = -1, .check_data = check_data };
+	int saved, null = open("/dev/null", O_WRONLY);
+	unsigned int n;
+
+	fflush(stdout);
+	saved = dup(1);
+	dup2(null, 1);
+	n = check(&t, path) ? ~0U : t.problems;
+	fflush(stdout);
+	dup2(saved, 1);
+	close(saved);
+	close(null);
+	finish(&t);
+	return n;
+}
+
+static void use_copies(struct checker *c, unsigned int mask)
+{
+	for (unsigned int i = 0; i < c->namb; i++) {
+		const u8 *block = mask >> i & 1 ? c->amb[i].other : c->amb[i].chosen;
+
+		write_block(c->fd, c->amb[i].bnr, block);
+		write_block(c->fd, c->amb[i].bnr + 1, block);
+	}
+	fsync(c->fd);
+}
+
+static bool settle_ambiguous(struct checker *c, const char *path)
+{
+	unsigned int best = 0, least;
+
+	if (!c->repair || c->problems == c->fixed || !c->namb || c->amb_overflow)
+		return false;
+	least = quiet_problems(path, c->check_data);
+	for (unsigned int mask = 1; mask < 1U << c->namb; mask++) {
+		unsigned int n;
+
+		use_copies(c, mask);
+		n = quiet_problems(path, c->check_data);
+		if (n < least) {
+			least = n;
+			best = mask;
+		}
+	}
+	use_copies(c, best);
+	if (best)
+		printf("kept the other copy of %d node(s), which leaves fewer problems\n", __builtin_popcount(best));
+	return best;
 }
 
 int main(int argc, char **argv)
@@ -1416,6 +1497,14 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	rc = check(&c, path);
+	if (!rc && settle_ambiguous(&c, path)) {
+		unsigned int fixed = c.fixed;
+
+		finish(&c);
+		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = fixed };
+		printf("checking again with the kept copies\n");
+		rc = check(&c, path);
+	}
 	if (!rc && rebuild(&c, path)) {
 		struct checker again = { .fd = -1, .check_data = c.check_data };
 

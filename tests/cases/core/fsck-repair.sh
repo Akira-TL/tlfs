@@ -19,3 +19,24 @@ fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "not clean after r
 mount -t tlfs "$DISK" "$MNT" || fail "mount after repair failed"
 expect_eq "$(cat "$MNT/d/f300")" "file 300" "a file after repair"
 echo new >"$MNT/d/new" && umount "$MNT" || fail "writing after repair failed"
+
+DISK=/dev/vdb
+fresh
+mount -t tlfs "$DISK" "$MNT" && mkdir -p "$MNT/a/b" || fail "mount of the fuzz volume failed"
+i=0
+while [ $i -lt 200 ]; do
+	head -c $((i * 37)) /dev/urandom >"$MNT/a/f$i" && echo "$i" >"$MNT/a/b/t$i" || fail "writing $i failed"
+	i=$((i + 1))
+done
+tlfs-test clone "$MNT/a/f199" "$MNT/a/clone" && umount "$MNT" || fail "populating the fuzz volume failed"
+seed=1
+while [ $seed -le 20 ]; do
+	tlfs-test copy-direct "$DISK" /dev/vda || fail "copying for seed $seed failed"
+	blocks=$(tlfs-fuzz /dev/vda $seed | awk '{ print $5 }' | sort -n)
+	[ -n "$blocks" ] || fail "seed $seed damaged nothing"
+	if ! echo "$blocks" | awk 'NR > 1 && $1 == last + 1 { pair = 1 } { last = $1 } END { exit !pair }'; then
+		fsck.tlfs -y /dev/vda >/tmp/fsck.out
+		fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after repair"; }
+	fi
+	seed=$((seed + 1))
+done

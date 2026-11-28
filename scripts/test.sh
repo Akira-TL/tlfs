@@ -31,7 +31,7 @@ rm -rf "$work" && mkdir -p "$work/initramfs"/{bin,dev,proc,sys,tmp,mnt,cases,ext
 cd "$work/initramfs"
 cp "$busybox" bin/busybox
 tools="$root/logs/build/tools"
-cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" "$tools/tlfs-debug" "$tools/tlfs" bin/
+cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" "$tools/tlfs-debug" "$tools/tlfs" "$tools/tlfs-fuzz" bin/
 cp "$root/fs/tlfs/tlfs.ko" tlfs.ko
 [ ! -f "$root/tests/tl-stub/tl_stub.ko" ] || cp "$root/tests/tl-stub/tl_stub.ko" tl_stub.ko
 cp "$root/tests/vm/lib.sh" lib.sh
