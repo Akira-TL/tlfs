@@ -12,6 +12,10 @@
 #define TLFS_INTENT_MAGIC	0x4e494c54
 #define TLFS_VERSION		1
 
+#define TLFS_FEATURE_COMPAT_SUPP	0ULL
+#define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
+#define TLFS_FEATURE_INCOMPAT_SUPP	0ULL
+
 #define TLFS_BLOCK_SHIFT	12
 #define TLFS_BLOCK_SIZE		(1U << TLFS_BLOCK_SHIFT)
 #define TLFS_SB_FIRST		1
@@ -91,7 +95,7 @@ struct tlfs_super {
 	__le64 next_ino;
 	__le64 next_branch;
 	__le64 free_blocks;
-	__le64 features;
+	__le64 feature_incompat;
 	__u8 uuid[16];
 	char label[64];
 	__le64 inode_count;
@@ -104,7 +108,9 @@ struct tlfs_super {
 	__le64 next_snapshot;
 	__le64 keep_versions;
 	__le64 quota_ino[3];
-	__le64 reserved[20];
+	__le64 feature_compat;
+	__le64 feature_ro_compat;
+	__le64 reserved[18];
 };
 
 struct tlfs_rc_page {

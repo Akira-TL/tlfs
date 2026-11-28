@@ -61,6 +61,21 @@ bool tlfs_block_csum_ok(const void *block)
 	return le32_to_cpu(stored) == tlfs_block_csum(block);
 }
 
+u64 tlfs_unknown_compat(const struct tlfs_super *sb)
+{
+	return le64_to_cpu(sb->feature_compat) & ~TLFS_FEATURE_COMPAT_SUPP;
+}
+
+u64 tlfs_unknown_ro_compat(const struct tlfs_super *sb)
+{
+	return le64_to_cpu(sb->feature_ro_compat) & ~TLFS_FEATURE_RO_COMPAT_SUPP;
+}
+
+u64 tlfs_unknown_incompat(const struct tlfs_super *sb)
+{
+	return le64_to_cpu(sb->feature_incompat) & ~TLFS_FEATURE_INCOMPAT_SUPP;
+}
+
 const char *tlfs_super_problem(const struct tlfs_super *sb)
 {
 	if (le32_to_cpu(sb->magic) != TLFS_SUPER_MAGIC)

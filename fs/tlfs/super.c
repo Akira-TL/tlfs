@@ -48,6 +48,14 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 		tlfs_err(sb, "no valid superblock");
 		return -EINVAL;
 	}
+	if (tlfs_unknown_incompat(&best)) {
+		tlfs_err(sb, "unknown incompatible features 0x%llx", tlfs_unknown_incompat(&best));
+		return -EINVAL;
+	}
+	if (tlfs_unknown_ro_compat(&best) && !sb_rdonly(sb)) {
+		tlfs_err(sb, "unknown read-only compatible features 0x%llx, mount read-only", tlfs_unknown_ro_compat(&best));
+		return -EINVAL;
+	}
 	fs->super = best;
 	fs->committed = le64_to_cpu(best.generation);
 	fs->fsid = tlfs_fsid(&best);
@@ -458,6 +466,11 @@ static int tlfs_reconfigure(struct fs_context *fc)
 	} else if (!to_ro && sb_rdonly(sb)) {
 		if (fs->error || READ_ONCE(fs->shutdown))
 			return -EROFS;
+		if (tlfs_unknown_ro_compat(&fs->super)) {
+			tlfs_err(sb, "unknown read-only compatible features 0x%llx, staying read-only",
+				 tlfs_unknown_ro_compat(&fs->super));
+			return -EROFS;
+		}
 		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
 	if (opts->commit_secs)

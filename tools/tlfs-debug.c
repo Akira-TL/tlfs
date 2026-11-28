@@ -275,28 +275,82 @@ static int dump_items(int fd, u64 objectid, u64 ref)
 	return 0;
 }
 
-int main(int argc, char **argv)
+static __le64 *feature_field(struct tlfs_super *sb, const char *kind)
 {
-	int fd;
+	if (!strcmp(kind, "compat"))
+		return &sb->feature_compat;
+	if (!strcmp(kind, "ro_compat"))
+		return &sb->feature_ro_compat;
+	return strcmp(kind, "incompat") ? NULL : &sb->feature_incompat;
+}
 
-	bool items = !strcmp(argv[1], "dump-items") || !strcmp(argv[1], "find-refs");
+static int set_feature(int fd, const char *kind, unsigned long bit)
+{
+	u8 block[TLFS_BLOCK_SIZE];
+	struct tlfs_super *sb = (struct tlfs_super *)block;
+	int written = 0;
 
-	if (argc < 3 || (strcmp(argv[1], "stale-refcount") && strcmp(argv[1], "dump-log") && strcmp(argv[1], "dump-rc") &&
-			 !items) || ((!strcmp(argv[1], "stale-refcount") || items) && argc != 4)) {
-		fprintf(stderr, "usage: tlfs-debug stale-refcount <device> <page>\n       tlfs-debug dump-log <device>\n"
-			"       tlfs-debug dump-items|find-refs <device> <objectid>\n");
+	if (!feature_field(sb, kind) || bit > 63) {
+		fprintf(stderr, "set-feature: kind is compat, ro_compat or incompat and bit is 0 to 63\n");
 		return 2;
 	}
-	fd = open(argv[2], strcmp(argv[1], "stale-refcount") ? O_RDONLY : O_RDWR);
+	for (int slot = 0; slot < TLFS_SB_SLOTS; slot++) {
+		__le64 *field = feature_field(sb, kind);
+
+		if (read_block(fd, TLFS_SB_FIRST + slot, block) || tlfs_super_problem(sb))
+			continue;
+		*field = cpu_to_le64(le64_to_cpu(*field) | 1ULL << bit);
+		tlfs_block_seal(block);
+		if (write_block(fd, TLFS_SB_FIRST + slot, block))
+			return 1;
+		written++;
+	}
+	return written ? 0 : 1;
+}
+
+static const struct command {
+	const char *name;
+	int args;
+	bool write;
+	const char *usage;
+} commands[] = {
+	{ "stale-refcount", 1, true, "<device> <page>" },
+	{ "dump-log", 0, false, "<device>" },
+	{ "dump-rc", 0, false, "<device>" },
+	{ "dump-items", 1, false, "<device> <objectid>" },
+	{ "find-refs", 1, false, "<device> <objectid>" },
+	{ "set-feature", 2, true, "<device> compat|ro_compat|incompat <bit>" },
+};
+
+static const struct command *find_command(int argc, char **argv)
+{
+	for (size_t i = 0; argc >= 3 && i < sizeof(commands) / sizeof(commands[0]); i++)
+		if (!strcmp(argv[1], commands[i].name) && argc == 3 + commands[i].args)
+			return &commands[i];
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
+		fprintf(stderr, "%s tlfs-debug %s %s\n", i ? "      " : "usage:", commands[i].name, commands[i].usage);
+	return NULL;
+}
+
+int main(int argc, char **argv)
+{
+	const struct command *cmd = find_command(argc, argv);
+	int fd;
+
+	if (!cmd)
+		return 2;
+	fd = open(argv[2], cmd->write ? O_RDWR : O_RDONLY);
 	if (fd < 0) {
 		perror(argv[2]);
 		return 2;
 	}
-	if (!strcmp(argv[1], "dump-log"))
+	if (!strcmp(cmd->name, "dump-log"))
 		return dump_log(fd);
-	if (!strcmp(argv[1], "dump-rc"))
+	if (!strcmp(cmd->name, "dump-rc"))
 		return dump_rc(fd);
-	if (items)
-		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(argv[1], "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
+	if (!strcmp(cmd->name, "dump-items") || !strcmp(cmd->name, "find-refs"))
+		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(cmd->name, "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
+	if (!strcmp(cmd->name, "set-feature"))
+		return set_feature(fd, argv[3], strtoul(argv[4], NULL, 0));
 	return stale_refcount(fd, strtoull(argv[3], NULL, 0));
 }

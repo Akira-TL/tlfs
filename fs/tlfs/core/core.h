@@ -46,6 +46,9 @@ u32 tlfs_block_csum(const void *block);
 void tlfs_block_seal(void *block);
 bool tlfs_block_csum_ok(const void *block);
 
+u64 tlfs_unknown_compat(const struct tlfs_super *sb);
+u64 tlfs_unknown_ro_compat(const struct tlfs_super *sb);
+u64 tlfs_unknown_incompat(const struct tlfs_super *sb);
 const char *tlfs_super_problem(const struct tlfs_super *sb);
 u64 tlfs_fsid(const struct tlfs_super *sb);
 

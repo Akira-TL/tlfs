@@ -1132,6 +1132,14 @@ int main(int argc, char **argv)
 		printf("no valid superblock\n");
 		return 1;
 	}
+	if (tlfs_unknown_incompat(&c.sb) || tlfs_unknown_ro_compat(&c.sb)) {
+		printf("unknown features: incompatible 0x%llx, read-only compatible 0x%llx; cannot check this volume\n",
+		       (unsigned long long)tlfs_unknown_incompat(&c.sb), (unsigned long long)tlfs_unknown_ro_compat(&c.sb));
+		return 1;
+	}
+	if (tlfs_unknown_compat(&c.sb))
+		printf("unknown compatible features 0x%llx, checked as far as known\n",
+		       (unsigned long long)tlfs_unknown_compat(&c.sb));
 	c.total = le64_to_cpu(c.sb.total_blocks);
 	c.generation = le64_to_cpu(c.sb.generation);
 	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
