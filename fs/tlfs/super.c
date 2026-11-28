@@ -314,6 +314,18 @@ static void cleanup_orphans(struct tlfs_branch *br)
 		pr_info("tlfs (%s): reclaimed %u orphan inode(s)\n", sb->s_id, n);
 }
 
+bool tlfs_set_incompat(struct tlfs_fs *fs, u64 bit)
+{
+	bool fresh;
+
+	mutex_lock(&fs->alloc_lock);
+	fresh = !(le64_to_cpu(fs->super.feature_incompat) & bit);
+	if (fresh)
+		fs->super.feature_incompat |= cpu_to_le64(bit);
+	mutex_unlock(&fs->alloc_lock);
+	return fresh;
+}
+
 static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct tlfs_fs *fs;

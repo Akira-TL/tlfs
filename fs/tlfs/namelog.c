@@ -293,10 +293,8 @@ int tlfs_namelog_write(struct tlfs_fs *fs, struct log_writer *w, struct inode *i
 	xa_init(&c.ops);
 	err = close_over(w->br, &c, inode->i_ino);
 
-	if (!err && c.nops && !(le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_NAME_LOG)) {
-		fs->super.feature_incompat |= cpu_to_le64(TLFS_FEATURE_INCOMPAT_NAME_LOG);
+	if (!err && c.nops && tlfs_set_incompat(fs, TLFS_FEATURE_INCOMPAT_NAME_LOG))
 		err = -EAGAIN;
-	}
 	if (!err && c.nops) {
 		w->held = kcalloc(CLOSURE_INODES_MAX, sizeof(*w->held), GFP_NOFS);
 		w->ops = kcalloc(c.nops, sizeof(*w->ops), GFP_NOFS);
