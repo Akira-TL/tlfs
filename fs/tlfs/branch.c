@@ -20,6 +20,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	xa_init(&br->vers_changed);
 	xa_init(&br->lines_pending);
 	xa_init(&br->delayed);
+	xa_init(&br->dir_pending);
 	xa_init(&br->orphans);
 	mutex_init(&br->delayed_lock);
 	xa_init(&br->bare);

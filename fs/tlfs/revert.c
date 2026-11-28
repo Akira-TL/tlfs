@@ -441,7 +441,7 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 	if (err)
 		return err;
 	inode_lock_nested(dir, I_MUTEX_PARENT);
-	err = load_current(fs, dir, &p.cur);
+	err = tlfs_dir_settle(dir) ?: load_current(fs, dir, &p.cur);
 	if (!err)
 		err = load_target(fs, dir, by, target, at, &p);
 	if (!err)

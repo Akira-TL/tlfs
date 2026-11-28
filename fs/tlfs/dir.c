@@ -58,6 +58,159 @@ static void names_changed(struct tlfs_op *op, struct inode *inode)
 		op->fs->names_lost = true;
 }
 
+#define PENDING_BATCH 256
+#define PENDING_MAX 8192
+
+struct pending_dir {
+	struct xarray entries;
+};
+
+struct pending_dirent {
+	u16 len;
+	u8 data[];
+};
+
+static void forget_if_empty(struct tlfs_branch *br, u64 dir, struct pending_dir *pd)
+{
+	if (!xa_empty(&pd->entries))
+		return;
+	xa_erase(&br->dir_pending, dir);
+	kfree(pd);
+}
+
+static int delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
+{
+	struct tlfs_branch *br = op->br;
+	struct pending_dir *pd = xa_load(&br->dir_pending, dir);
+	struct pending_dirent *e;
+	int err;
+
+	if (!pd) {
+		pd = kmalloc(sizeof(*pd), GFP_NOFS);
+		if (!pd)
+			return -ENOMEM;
+		xa_init(&pd->entries);
+		err = xa_err(xa_store(&br->dir_pending, dir, pd, GFP_NOFS));
+		if (err) {
+			kfree(pd);
+			return err;
+		}
+	}
+	e = kmalloc(struct_size(e, data, len), GFP_NOFS);
+	err = e ? xa_err(xa_store(&pd->entries, seq, e, GFP_NOFS)) : -ENOMEM;
+	if (err) {
+		kfree(e);
+		forget_if_empty(br, dir, pd);
+		return err;
+	}
+	e->len = len;
+	memcpy(e->data, dirent, len);
+	op->changed = true;
+	if (++br->npending_dirents >= PENDING_MAX)
+		mod_delayed_work(system_wq, &op->fs->commit_work, 0);
+	return 0;
+}
+
+static void drop_pending(struct tlfs_branch *br, u64 dir, struct pending_dir *pd, u64 seq)
+{
+	kfree(xa_erase(&pd->entries, seq));
+	br->npending_dirents--;
+	forget_if_empty(br, dir, pd);
+}
+
+static bool cancel_index(struct tlfs_op *op, u64 dir, u64 seq)
+{
+	struct pending_dir *pd = xa_load(&op->br->dir_pending, dir);
+
+	if (!pd || !xa_load(&pd->entries, seq))
+		return false;
+	drop_pending(op->br, dir, pd, seq);
+	return true;
+}
+
+static int flush_dir(struct tlfs_op *op, u64 dir, struct tlfs_batch_item *batch)
+{
+	struct pending_dir *pd;
+	int err = 0;
+
+	while (!err && (pd = xa_load(&op->br->dir_pending, dir))) {
+		struct pending_dirent *e;
+		unsigned long seq;
+		unsigned int n = 0, i;
+
+		xa_for_each(&pd->entries, seq, e) {
+			batch[n++] = (struct tlfs_batch_item){ { dir, TLFS_DIRINDEX_KEY, seq }, e->data, e->len, false };
+			if (n == PENDING_BATCH)
+				break;
+		}
+		err = tlfs_op_batch(op, batch, n);
+		for (i = 0; !err && i < n; i++)
+			drop_pending(op->br, dir, pd, batch[i].key.offset);
+	}
+	return err;
+}
+
+int tlfs_op_flush_dir_index(struct tlfs_op *op, u64 dir)
+{
+	struct tlfs_batch_item *batch;
+	int err;
+
+	if (!xa_load(&op->br->dir_pending, dir))
+		return 0;
+	batch = kmalloc_array(PENDING_BATCH, sizeof(*batch), GFP_NOFS);
+	err = batch ? flush_dir(op, dir, batch) : -ENOMEM;
+	kfree(batch);
+	return err;
+}
+
+int tlfs_op_flush_all_dir_index(struct tlfs_op *op)
+{
+	struct tlfs_batch_item *batch;
+	struct pending_dir *pd;
+	unsigned long dir;
+	int err = 0;
+
+	if (xa_empty(&op->br->dir_pending))
+		return 0;
+	batch = kmalloc_array(PENDING_BATCH, sizeof(*batch), GFP_NOFS);
+	if (!batch)
+		return -ENOMEM;
+	xa_for_each(&op->br->dir_pending, dir, pd) {
+		err = flush_dir(op, dir, batch);
+		if (err)
+			break;
+	}
+	kfree(batch);
+	return err;
+}
+
+int tlfs_dir_settle(struct inode *dir)
+{
+	struct tlfs_op op;
+	int err;
+
+	if (!xa_load(&TLFS_BR(dir)->dir_pending, dir->i_ino))
+		return 0;
+	err = tlfs_op_begin(TLFS_BR(dir), &op);
+	return err ?: tlfs_op_end(&op, tlfs_op_flush_dir_index(&op, dir->i_ino));
+}
+
+void tlfs_dir_pending_free(struct tlfs_branch *br)
+{
+	struct pending_dirent *e;
+	struct pending_dir *pd;
+	unsigned long dir, seq;
+
+	xa_for_each(&br->dir_pending, dir, pd) {
+		xa_for_each(&pd->entries, seq, e)
+			kfree(e);
+		xa_destroy(&pd->entries);
+		kfree(pd);
+	}
+	xa_destroy(&br->dir_pending);
+	br->npending_dirents = 0;
+}
+
 static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
 {
 	struct tlfs_key hkey = hash_key(dir, name);
@@ -76,7 +229,7 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 			 name->len);
 	err = tlfs_op_put(op, &hkey, buf, size + len, exists);
 	if (!err)
-		err = tlfs_op_put(op, &ikey, buf + size, len, false);
+		err = delay_index(op, ikey.objectid, ikey.offset, buf + size, len);
 	if (err)
 		return err;
 	TLFS_I(dir)->dir_seq++;
@@ -98,7 +251,7 @@ static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr
 	size -= len;
 	err = size ? tlfs_op_put(op, &hkey, buf, size, true) : tlfs_op_delete(op, &hkey);
 	ikey.offset = e.index;
-	if (!err)
+	if (!err && !cancel_index(op, ikey.objectid, ikey.offset))
 		err = tlfs_op_delete(op, &ikey);
 	if (!err)
 		dir->i_size -= name->len;
@@ -196,7 +349,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 	struct fscrypt_str shown = FSTR_INIT(NULL, 0);
 	bool full = false;
 	u32 room = 0;
-	int err = fscrypt_prepare_readdir(dir);
+	int err = fscrypt_prepare_readdir(dir) ?: tlfs_dir_settle(dir);
 
 	if (err)
 		return err;
