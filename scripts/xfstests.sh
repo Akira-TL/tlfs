@@ -47,7 +47,7 @@ run() {
   echo "${TLFS_WATCH:-0}" >"$run/payload/opt/tlfs/watch"
   mkdir -p "$run/payload/opt/xfstests/tests/tlfs"
   cp "$root"/tests/xfstests/tlfs/* "$run/payload/opt/xfstests/tests/tlfs/"
-  env | grep -E "^TLFS_(REPLAY|FSX|FUZZ)_" | sed "s/^/export /" >"$run/payload/opt/tlfs/env" || true
+  env | grep -E "^TLFS_(REPLAY|FSX|FUZZ|STRESS)_" | sed "s/^/export /" >"$run/payload/opt/tlfs/env" || true
   tar -C "$run/payload" -cf "$run/payload.tar" .
   truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
