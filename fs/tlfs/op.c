@@ -356,6 +356,21 @@ int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tl
 	return err;
 }
 
+bool tlfs_br_maps(struct tlfs_branch *br, u64 objectid, u64 block, u64 bnr)
+{
+	struct tlfs_key after = block ? (struct tlfs_key){ objectid, TLFS_EXTENT_KEY, block - 1 } :
+					(struct tlfs_key){ objectid, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
+	struct tlfs_extent x;
+	u64 first;
+	u16 size;
+
+	if (tlfs_tree_next(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, &key, &x, sizeof(x),
+			   &size) || key.objectid != objectid || key.type != TLFS_EXTENT_KEY || size != sizeof(x))
+		return false;
+	first = key.offset + 1 - le64_to_cpu(x.blocks);
+	return first <= block && le64_to_cpu(x.bytenr) + block - first == bnr;
+}
+
 int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
 {
 	struct tlfs_fs *fs = br->fs;

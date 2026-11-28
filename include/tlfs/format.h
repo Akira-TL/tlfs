@@ -15,7 +15,8 @@
 #define TLFS_FEATURE_COMPAT_POLICY	(1ULL << 0)
 #define TLFS_FEATURE_COMPAT_TRANSID	(1ULL << 1)
 #define TLFS_FEATURE_COMPAT_SUPP	(TLFS_FEATURE_COMPAT_POLICY | TLFS_FEATURE_COMPAT_TRANSID)
-#define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
+#define TLFS_FEATURE_RO_COMPAT_BACKREFS	(1ULL << 0)
+#define TLFS_FEATURE_RO_COMPAT_SUPP	TLFS_FEATURE_RO_COMPAT_BACKREFS
 #define TLFS_FEATURE_INCOMPAT_NAME_LOG	(1ULL << 0)
 #define TLFS_FEATURE_INCOMPAT_INLINE	(1ULL << 1)
 #define TLFS_FEATURE_INCOMPAT_DATA_CSUM	(1ULL << 2)
@@ -48,6 +49,7 @@
 #define TLFS_WORKTREE_OBJECTID	6
 #define TLFS_AUTO_OBJECTID	7
 #define TLFS_CSUM_OBJECTID	8
+#define TLFS_BACKREF_OBJECTID	9
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -82,6 +84,7 @@
 #define TLFS_AUTO_KEY		24
 #define TLFS_AUTO_NAMES_KEY	25
 #define TLFS_CSUM_KEY		26
+#define TLFS_BACKREF_KEY	27
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -247,6 +250,19 @@ struct tlfs_inode_item {
 };
 
 #define TLFS_CSUM_PER_ITEM	64
+
+#define TLFS_BACKREF_BLOCKS	64
+#define TLFS_BACKREF_SLOT_BITS	24
+#define TLFS_BACKREF_OFFSET(bnr, slot) \
+	((((bnr) / TLFS_BACKREF_BLOCKS) << TLFS_BACKREF_SLOT_BITS) | (slot))
+
+struct tlfs_backref {
+	__le64 objectid;
+	__le64 shift;
+	__le64 mask;
+	__le32 refs;
+	__le32 reserved;
+};
 
 struct tlfs_csum_item {
 	__le64 present;

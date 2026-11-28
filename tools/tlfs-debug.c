@@ -221,6 +221,48 @@ static int dump_nodes(int fd)
 	return main_root(fd, &root, &level) || list_nodes(fd, root) ? 1 : 0;
 }
 
+static void branch_owners(int fd, u64 branch, u64 root, unsigned int level, u64 bnr)
+{
+	struct tlfs_key after = { 0, 0, 0 }, key;
+	struct tlfs_extent x;
+	u16 size;
+	int err;
+
+	while (!(err = tlfs_tree_next(&file_block_ops, &fd, root, level, &after, &key, &x, sizeof(x), &size)) ||
+	       err == -EOVERFLOW) {
+		u64 first, start;
+
+		after = key;
+		if (key.type != TLFS_EXTENT_KEY || size != sizeof(x) || !x.bytenr)
+			continue;
+		start = le64_to_cpu(x.bytenr);
+		first = key.offset + 1 - le64_to_cpu(x.blocks);
+		if (start <= bnr && bnr < start + le64_to_cpu(x.blocks))
+			printf("branch %llu object %llu block %llu\n", (unsigned long long)branch,
+			       (unsigned long long)key.objectid, (unsigned long long)(first + bnr - start));
+	}
+}
+
+static int dump_owners(int fd, u64 bnr)
+{
+	struct tlfs_key after = { 0, TLFS_BRANCH_KEY - 1, ~0ULL }, key;
+	struct tlfs_branch_item br;
+	struct tlfs_super sb;
+	u16 size;
+	int err;
+
+	if (read_super(fd, &sb))
+		return 1;
+	while (!(err = tlfs_tree_next(&file_block_ops, &fd, le64_to_cpu(sb.root_tree), sb.root_level, &after, &key,
+				      &br, sizeof(br), &size)) ||
+	       err == -EOVERFLOW) {
+		after = key;
+		if (key.type == TLFS_BRANCH_KEY && size == sizeof(br))
+			branch_owners(fd, key.objectid, le64_to_cpu(br.root), br.level, bnr);
+	}
+	return 0;
+}
+
 static void show_item(const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	printf("(%llu %u %llu) size %u", (unsigned long long)key->objectid, key->type, (unsigned long long)key->offset,
@@ -344,6 +386,7 @@ static const struct command {
 	{ "find-refs", 1, false, "<device> <objectid>" },
 	{ "set-feature", 2, true, "<device> compat|ro_compat|incompat <bit>" },
 	{ "nodes", 0, false, "<device>" },
+	{ "owners", 1, false, "<device> <block>" },
 };
 
 static const struct command *find_command(int argc, char **argv)
@@ -374,6 +417,8 @@ int main(int argc, char **argv)
 		return dump_rc(fd);
 	if (!strcmp(cmd->name, "nodes"))
 		return dump_nodes(fd);
+	if (!strcmp(cmd->name, "owners"))
+		return dump_owners(fd, strtoull(argv[3], NULL, 0));
 	if (!strcmp(cmd->name, "dump-items") || !strcmp(cmd->name, "find-refs"))
 		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(cmd->name, "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
 	if (!strcmp(cmd->name, "set-feature"))

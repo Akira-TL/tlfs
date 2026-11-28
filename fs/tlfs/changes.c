@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
@@ -32,16 +31,6 @@ static int take(void *arg, const struct tlfs_key *key, const void *data, u16 siz
 	return c->n == c->room;
 }
 
-static int sync_volume(struct super_block *sb)
-{
-	int err;
-
-	down_read(&sb->s_umount);
-	err = sync_filesystem(sb);
-	up_read(&sb->s_umount);
-	return err;
-}
-
 long tlfs_changes_ioctl(struct file *file, struct tlfs_changes_arg __user *uarg)
 {
 	struct tlfs_branch *br = TLFS_BR(file_inode(file));
@@ -61,7 +50,7 @@ long tlfs_changes_ioctl(struct file *file, struct tlfs_changes_arg __user *uarg)
 	c.out = kvmalloc_array(c.room, sizeof(*c.out), GFP_KERNEL);
 	if (!c.out)
 		return -ENOMEM;
-	err = arg.after ? 0 : sync_volume(fs->sb);
+	err = arg.after ? 0 : tlfs_sync_volume(fs->sb);
 	arg.generation = READ_ONCE(fs->committed);
 	after = (struct tlfs_key){ arg.after, TLFS_INODE_KEY, 0 };
 	if (!err) {

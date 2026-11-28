@@ -413,6 +413,21 @@ struct tlfs_resolve_arg {
 #define TLFS_RESOLVE_OURS	1
 #define TLFS_RESOLVE_THEIRS	2
 
+struct tlfs_owner {
+	__u64 branch;
+	__u64 objectid;
+	__u64 block;
+	__u32 refs;
+	__u32 reserved;
+};
+
+struct tlfs_owners_arg {
+	__u64 bnr;
+	__u64 entries;
+	__u32 count;
+	__u32 total;
+};
+
 struct tlfs_change {
 	__u64 ino;
 	__u64 parent;
@@ -473,6 +488,7 @@ struct tlfs_scrub_arg {
 #define TLFS_IOC_DEFRAG		_IO('T', 0xf5)
 #define TLFS_IOC_SCRUB		_IOR('T', 0xf6, struct tlfs_scrub_arg)
 #define TLFS_IOC_CHANGES	_IOWR('T', 0xf7, struct tlfs_changes_arg)
+#define TLFS_IOC_OWNERS		_IOWR('T', 0xf8, struct tlfs_owners_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

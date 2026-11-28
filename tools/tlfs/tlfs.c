@@ -20,6 +20,7 @@
 #include "tlfs-lines.h"
 #include "tlfs-memory.h"
 #include "tlfs-changes.h"
+#include "tlfs-owners.h"
 #include "tlfs-scrub.h"
 
 #define BATCH 64
@@ -34,6 +35,7 @@ static int usage(void)
 			"       tlfs defrag [-v] <file>\n"
 			"       tlfs scrub <mount point>\n"
 			"       tlfs changes <generation, 0 for every file> <any path on the volume>\n"
+			"       tlfs owners <block> <any path on the volume>\n"
 			"       tlfs memory [<empty directory> <limit such as 512M> | --off <directory>]\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
@@ -1159,6 +1161,8 @@ int main(int argc, char **argv)
 		return cmd_scrub(argv[2]);
 	if (argc == 4 && !strcmp(argv[1], "changes"))
 		return cmd_changes(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "owners"))
+		return cmd_owners(argv[2], argv[3]);
 	if (argc >= 3 && !strcmp(argv[1], "policy"))
 		return policy_args(argc - 2, argv + 2);
 	return usage();

@@ -2,7 +2,7 @@ CC ?= gcc
 OUT ?= ../logs/build/tools
 CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include -Icommon
 LDFLAGS += -static
-CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c
+CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c ../fs/tlfs/core/backref.c
 COMMON := common/disk.c common/crc32c.c $(CORE)
 UNIT := ../tests/unit
 HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h */*.h $(UNIT)/*.h)
@@ -19,7 +19,7 @@ $(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c $(COMMON) | $(OUT)
+$(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c fsck/backrefs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
@@ -38,7 +38,8 @@ $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c tlfs/tlfs-memory.h \
-		tlfs/tlfs-scrub.c tlfs/tlfs-scrub.h tlfs/tlfs-changes.c tlfs/tlfs-changes.h | $(OUT)
+		tlfs/tlfs-scrub.c tlfs/tlfs-scrub.h tlfs/tlfs-changes.c tlfs/tlfs-changes.h \
+		tlfs/tlfs-owners.c tlfs/tlfs-owners.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all
@@ -46,5 +47,5 @@ $(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c 
 $(OUT)/tlfs-fuzz: ../tests/fuzz/tlfs-fuzz.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck-asan: fsck/fsck.c fsck/space.c $(COMMON) | $(OUT)
+$(OUT)/fsck-asan: fsck/fsck.c fsck/space.c fsck/backrefs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -o $@ $(filter %.c,$^)

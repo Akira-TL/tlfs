@@ -270,6 +270,11 @@ static int tx_ref(void *ctx, u64 bnr, int delta)
 	return tlfs_ref_node(ctx, bnr, delta);
 }
 
+static int tx_backref(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
+{
+	return tlfs_backref_note(ctx, key, data, size, delta);
+}
+
 static int tx_item_refs(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
 {
 	const struct tlfs_extent *ext = data;
@@ -292,6 +297,7 @@ const struct tlfs_tx_ops tlfs_tx_ops = {
 	.refcount = tx_refcount,
 	.ref = tx_ref,
 	.item_refs = tx_item_refs,
+	.backref = tx_backref,
 	.locks = &node_lock_ops,
 };
 
@@ -536,7 +542,7 @@ static int freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 		return err;
 	}
 	w->generation = fs->generation;
-	err = tlfs_flush_all_delayed(fs) ?: tlfs_branches_save(fs) ?: tlfs_csum_save(fs);
+	err = tlfs_flush_all_delayed(fs) ?: tlfs_branches_save(fs) ?: tlfs_csum_save(fs) ?: tlfs_backref_save(fs);
 	if (!err)
 		err = freeze_nodes(fs, w) ?: prepare_super(fs, w) ?: tlfs_space_freeze(fs, w);
 	tlfs_log_new_tx(fs);

@@ -97,6 +97,7 @@ struct tlfs_tx_ops {
 	int (*ref)(void *ctx, u64 bnr, int delta);
 	int (*item_refs)(void *ctx, const struct tlfs_key *key, const void *data, u16 size,
 			 int delta);
+	int (*backref)(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta);
 	const struct tlfs_lock_ops *locks;
 };
 
@@ -132,5 +133,23 @@ u16 tlfs_dirent_size(u16 name_len);
 int tlfs_dirent_next(const void *item, u16 size, u16 *pos, const struct tlfs_dirent **de, const char **name);
 int tlfs_dirent_find(const void *item, u16 size, const char *name, u16 len, u16 *at);
 void tlfs_dirent_fill(void *out, u64 ino, u64 index, u8 type, const char *name, u16 len);
+
+struct tlfs_holder {
+	u64 objectid;
+	u64 shift;
+	u32 refs[TLFS_BACKREF_BLOCKS];
+};
+
+struct tlfs_holders {
+	struct tlfs_holder *h;
+	unsigned int n;
+	unsigned int cap;
+};
+
+int tlfs_holders_add(struct tlfs_holders *s, u64 objectid, u64 shift, u64 mask, s64 delta);
+int tlfs_holders_merge(struct tlfs_holders *dst, const struct tlfs_holders *src, int sign);
+int tlfs_holders_load(struct tlfs_holders *s, const struct tlfs_backref *e, unsigned int n);
+unsigned int tlfs_holders_store(const struct tlfs_holders *s, struct tlfs_backref *out);
+void tlfs_holders_free(struct tlfs_holders *s);
 
 #endif

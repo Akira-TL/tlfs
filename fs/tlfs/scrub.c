@@ -126,19 +126,6 @@ static int gather(void *arg, const struct tlfs_key *key, const void *data, u16 s
 	return s->err ?: ++s->items >= SCRUB_ITEMS || s->nspans == SCRUB_SPANS || s->blocks >= SCRUB_BATCH;
 }
 
-static bool still_maps(struct scrub *s, u64 ino, u64 block, u64 bnr)
-{
-	struct tlfs_key after = block ? (struct tlfs_key){ ino, TLFS_EXTENT_KEY, block - 1 } :
-					(struct tlfs_key){ ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_root *root = &s->br->tree.root;
-	struct tlfs_extent x;
-	u16 size;
-
-	return !tlfs_tree_next(&tlfs_bh_ops, s->fs, root->bnr, root->level, &after, &key, &x, sizeof(x), &size) &&
-	       key.objectid == ino && key.type == TLFS_EXTENT_KEY && key.offset + 1 - le64_to_cpu(x.blocks) <= block &&
-	       le64_to_cpu(x.bytenr) + block - (key.offset + 1 - le64_to_cpu(x.blocks)) == bnr;
-}
-
 static bool damaged(struct scrub *s, u64 bnr)
 {
 	u64 *sums;
@@ -159,7 +146,7 @@ static void confirm(struct scrub *s, u64 ino, u64 block, u64 bnr)
 	bool bad;
 
 	down_read(&s->br->tree.lock);
-	bad = still_maps(s, ino, block, bnr) && damaged(s, bnr);
+	bad = tlfs_br_maps(s->br, ino, block, bnr) && damaged(s, bnr);
 	up_read(&s->br->tree.lock);
 	if (!bad)
 		return;

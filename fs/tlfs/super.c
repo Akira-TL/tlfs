@@ -120,6 +120,7 @@ static void free_fs(struct tlfs_fs *fs)
 	tlfs_moved_free(fs);
 	tlfs_auto_free(fs);
 	tlfs_csum_free(fs);
+	tlfs_backref_free(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	tlfs_node_locks_free(fs);
@@ -265,6 +266,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_scrub_ioctl(file, (struct tlfs_scrub_arg __user *)arg);
 	case TLFS_IOC_CHANGES:
 		return tlfs_changes_ioctl(file, (struct tlfs_changes_arg __user *)arg);
+	case TLFS_IOC_OWNERS:
+		return tlfs_owners_ioctl(file, (struct tlfs_owners_arg __user *)arg);
 	case TLFS_IOC_AUTO_NEXT:
 		return tlfs_auto_ioctl(file, (struct tlfs_auto_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
@@ -365,6 +368,16 @@ static void cleanup_orphans(struct tlfs_branch *br)
 		pr_info("tlfs (%s): reclaimed %u orphan inode(s)\n", sb->s_id, n);
 }
 
+int tlfs_sync_volume(struct super_block *sb)
+{
+	int err;
+
+	down_read(&sb->s_umount);
+	err = sync_filesystem(sb);
+	up_read(&sb->s_umount);
+	return err;
+}
+
 bool tlfs_set_feature(struct tlfs_fs *fs, __le64 *word, u64 bit)
 {
 	bool fresh;
@@ -424,6 +437,9 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	tlfs_auto_init(fs);
 	tlfs_defrag_init(fs);
 	xa_init(&fs->csums);
+	xa_init(&fs->backrefs[0]);
+	xa_init(&fs->backrefs[1]);
+	mutex_init(&fs->backref_lock);
 	atomic_set(&fs->policy_gen, 1);
 	err = tlfs_endio_init(fs);
 	if (err) {
@@ -445,6 +461,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = read_super(sb, fs);
 	fs->data_csum = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_DATA_CSUM;
 	fs->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(fs->super.feature_incompat));
+	fs->backrefs_on = le64_to_cpu(fs->super.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
 	if (!err)
 		err = tlfs_tx_load(fs);
 	if (!err) {

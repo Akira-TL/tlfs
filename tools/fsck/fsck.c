@@ -8,7 +8,7 @@
 #include <tlfs/ioctl.h>
 
 #include "disk.h"
-#include "space.h"
+#include "backrefs.h"
 
 struct checker {
 	int fd;
@@ -20,6 +20,8 @@ struct checker {
 	unsigned int problems;
 	bool check_data;
 	unsigned int node_blocks;
+	bool backrefs_on;
+	struct backrefs backrefs;
 };
 
 static void report(struct checker *c, u64 bnr, const char *what)
@@ -78,6 +80,8 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 			continue;
 		}
 		space_add(&c->sp, first, count);
+		if (c->backrefs_on)
+			backrefs_expect(&c->backrefs, key.objectid, key.offset + 1 - count, first, count);
 	}
 }
 
@@ -1300,10 +1304,14 @@ int main(int argc, char **argv)
 	c.generation = le64_to_cpu(c.sb.generation);
 	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
 	c.node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c.sb.feature_incompat));
+	c.backrefs_on = le64_to_cpu(c.sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
 	space_init(&c.sp, c.fd, &c.sb);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
 	if (c.check_data)
 		check_csum_owners(&c);
+	if (c.backrefs_on)
+		backrefs_check(&c.backrefs, c.fd, &c.sb, report_cb, &c);
+	backrefs_free(&c.backrefs);
 	compare_refcounts(&c);
 	check_log(&c);
 	space_free(&c.sp);

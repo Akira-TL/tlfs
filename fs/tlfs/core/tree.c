@@ -145,14 +145,17 @@ static int child_refs(const struct tx *tx, const void *block, int delta)
 	for (i = 0; i < n && !err; i++) {
 		if (tlfs_node_level(block)) {
 			err = tx->ops->ref(tx->ctx, tlfs_node_child(block, i), delta);
-		} else if (tx->ops->item_refs) {
+		} else {
 			struct tlfs_key key;
 			const void *data;
 			u16 size;
 
 			tlfs_node_key(block, i, &key);
 			data = tlfs_item_data(block, i, &size);
-			err = tx->ops->item_refs(tx->ctx, &key, data, size, delta);
+			if (tx->ops->item_refs)
+				err = tx->ops->item_refs(tx->ctx, &key, data, size, delta);
+			if (!err && tx->ops->backref)
+				err = tx->ops->backref(tx->ctx, &key, data, size, delta);
 		}
 	}
 	return err;
@@ -514,6 +517,8 @@ static int leaf_apply(const struct tx *tx, void *block, const struct request *rq
 
 		if (tx->ops->item_refs && !rq->keep_refs)
 			err = tx->ops->item_refs(tx->ctx, rq->key, data, old, -1);
+		if (!err && tx->ops->backref)
+			err = tx->ops->backref(tx->ctx, rq->key, data, old, -1);
 		if (err)
 			return err;
 		if (insert && rq->size == old) {
@@ -523,6 +528,10 @@ static int leaf_apply(const struct tx *tx, void *block, const struct request *rq
 			leaf_remove(block, slot);
 		}
 	}
+	if (rq->op != OP_DELETE && tx->ops->backref)
+		err = tx->ops->backref(tx->ctx, rq->key, rq->data, rq->size, 1);
+	if (err)
+		return err;
 	if (insert && node_fill(block) + sizeof(struct tlfs_item) + rq->size > TLFS_LEAF_SPACE)
 		return leaf_split_insert(tx, block, slot, rq, out);
 	if (insert)
