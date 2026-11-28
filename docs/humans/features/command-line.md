@@ -13,7 +13,7 @@
 | `tlfs cat [-v 版本] 文件` | 读某个版本（默认最新） | [文件版本](versions.md) |
 | `tlfs ls [-c 改动号 \| -t 秒数] 目录` | 目录在某条改动之后或某个时间点有哪些项 | [文件版本](versions.md) |
 | `tlfs cat -r 改动号 目录` | 读出这条改动里被移除的文件的最后一个版本 | [文件版本](versions.md) |
-| `tlfs policy [full\|no-history\|volatile] 文件或目录` | 查看或设置记不记历史、`fsync` 是否直接返回 | [文件版本](versions.md) |
+| `tlfs policy [full\|no-history\|volatile\|inherit] 文件或目录` | 查看或设置记不记历史、`fsync` 是否直接返回 | [文件版本](versions.md) |
 | `tlfs diff [-v 旧 [-v 新]] 文件` | 按行差异（默认上一版对最新版） | [按行记录](lines.md) |
 | `tlfs blame [-v 版本] 文件` | 每一行的引入版本、时间、写入方 | [按行记录](lines.md) |
 

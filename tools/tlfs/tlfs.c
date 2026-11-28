@@ -25,7 +25,7 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs policy [full|no-history|volatile] <file or directory>\n"
+			"       tlfs policy [full|no-history|volatile|inherit] <file or directory>\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
@@ -937,7 +937,8 @@ static int cmd_policy(const char *path, const char *tier)
 	if (fd < 0)
 		return 1;
 	if (tier) {
-		arg.tier = tier_of(tier);
+		arg.tier = tier_of(tier) < 0 ? 0 : tier_of(tier);
+		arg.flags = tier_of(tier) < 0 ? TLFS_POLICY_INHERIT : 0;
 		rc = ioctl(fd, TLFS_IOC_SET_POLICY, &arg);
 	} else {
 		rc = ioctl(fd, TLFS_IOC_GET_POLICY, &arg);
@@ -1040,7 +1041,7 @@ int main(int argc, char **argv)
 		return cmd_cat_removed(argv[4], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "policy"))
 		return cmd_policy(argv[2], NULL);
-	if (argc == 4 && !strcmp(argv[1], "policy") && tier_of(argv[2]) >= 0)
+	if (argc == 4 && !strcmp(argv[1], "policy") && (tier_of(argv[2]) >= 0 || !strcmp(argv[2], "inherit")))
 		return cmd_policy(argv[3], argv[2]);
 	return usage();
 }

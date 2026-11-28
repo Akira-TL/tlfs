@@ -795,11 +795,13 @@ static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 	return drop_entry(dir, dentry);
 }
 
-static void move_dir(struct inode *child, struct inode *from, struct inode *to)
+static void move_child(struct inode *child, struct inode *from, struct inode *to)
 {
-	if (!S_ISDIR(child->i_mode) || from == to)
+	if (from == to)
 		return;
 	TLFS_I(child)->parent = to->i_ino;
+	if (!S_ISDIR(child->i_mode))
+		return;
 	drop_nlink(from);
 	inc_nlink(to);
 }
@@ -853,8 +855,8 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, const struct qst
 	if (err)
 		return err;
 	if (flags & RENAME_EXCHANGE) {
-		move_dir(old, old_dir, new_dir);
-		move_dir(new, new_dir, old_dir);
+		move_child(old, old_dir, new_dir);
+		move_child(new, new_dir, old_dir);
 	} else {
 		if (new && S_ISDIR(new->i_mode)) {
 			clear_nlink(new);
@@ -862,7 +864,7 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, const struct qst
 		} else if (new) {
 			drop_nlink(new);
 		}
-		move_dir(old, old_dir, new_dir);
+		move_child(old, old_dir, new_dir);
 	}
 	inode_set_ctime_current(old);
 	if (new)

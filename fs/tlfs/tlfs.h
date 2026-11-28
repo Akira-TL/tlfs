@@ -268,15 +268,16 @@ static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 	return container_of(inode, struct tlfs_inode, vfs);
 }
 
+u8 tlfs_tier(struct inode *inode);
+
 static inline bool tlfs_no_history(struct inode *inode)
 {
-	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || (TLFS_I(inode)->policy & TLFS_POLICY_TIER);
+	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_tier(inode) != TLFS_POLICY_FULL;
 }
 
 static inline bool tlfs_volatile(struct inode *inode)
 {
-	return (TLFS_I(inode)->policy & TLFS_POLICY_TIER) == TLFS_POLICY_VOLATILE &&
-	       READ_ONCE(TLFS_FS(inode->i_sb)->allow_volatile);
+	return tlfs_tier(inode) == TLFS_POLICY_VOLATILE && READ_ONCE(TLFS_FS(inode->i_sb)->allow_volatile);
 }
 
 static inline struct tlfs_branch *TLFS_BR(struct inode *inode)
@@ -358,6 +359,7 @@ int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visi
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino);
+struct inode *tlfs_ilookup_rcu(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino);
 bool tlfs_in_memory(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlfs_inode_item *it, u64 parent);

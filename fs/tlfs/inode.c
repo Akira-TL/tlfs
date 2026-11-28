@@ -312,13 +312,19 @@ struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino)
 	return ilookup5(br->fs->sb, inode_hash(br, ino), same_inode, &id);
 }
 
-struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino)
+struct inode *tlfs_ilookup_rcu(struct tlfs_branch *br, u64 ino)
 {
 	struct inode_id id = { br, ino };
+
+	return find_inode_rcu(br->fs->sb, inode_hash(br, ino), same_inode, &id);
+}
+
+struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino)
+{
 	struct inode *inode;
 
 	rcu_read_lock();
-	inode = find_inode_rcu(br->fs->sb, inode_hash(br, ino), same_inode, &id);
+	inode = tlfs_ilookup_rcu(br, ino);
 	if (inode)
 		inode = igrab(inode);
 	rcu_read_unlock();
@@ -442,7 +448,6 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
 	ti->disk_size = 0;
 	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
-	ti->policy = TLFS_I(dir)->policy & TLFS_POLICY_TIER;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	err = fscrypt_prepare_new_inode(dir, inode, &ti->encrypted);
 	if (err) {

@@ -13,6 +13,7 @@
 #define TLFS_POLICY_SET_HERE	1
 #define TLFS_POLICY_IN_PLACE	2
 #define TLFS_POLICY_INACTIVE	4
+#define TLFS_POLICY_INHERIT	8
 
 struct tlfs_policy_arg {
 	__u32 tier;
