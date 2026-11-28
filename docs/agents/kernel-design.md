@@ -53,7 +53,7 @@
 
 ## 权限模型
 
-权限模型与 tlkernel 共用，全文见 tlkernel 的 `docs/design.md`（保护级别、`sado` 与授权记录、文件访问控制、与 tlfs 的接口各节）。tlfs 需要做到的部分：
+权限模型与 tlkernel 共用，全文见 tlkernel 的 `docs/agents/design.md`（保护级别、`sado` 与授权记录、文件访问控制、与 tlfs 的接口各节）。tlfs 需要做到的部分：
 
 - 权限依据只有一套访问控制列表：只有允许条目，求值与顺序无关；新建对象从父目录继承，不看 `umask`，没有掩码项；主体可以是 UID、用户组、AID、Agent 组；穿越与列出是两项权限。权限位、`chmod`、`stat` 是由列表换算出的兼容呈现。
 - 每个对象存属主（UID 或 AID）、访问控制列表、级别标签。保护级别五级：agent < user < admin < superagent < system；改级别标签至少要那一级；system 级对象 admin（含 UID 0）也改不动。
