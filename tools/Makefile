@@ -19,7 +19,7 @@ $(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c fsck/backrefs.c $(COMMON) | $(OUT)
+$(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c fsck/backrefs.c common/image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
@@ -28,7 +28,7 @@ $(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
 $(OUT)/test-tree: $(UNIT)/test-tree.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
-$(OUT)/test-fsck: $(UNIT)/test-fsck.c $(UNIT)/image.c $(COMMON) | $(OUT)
+$(OUT)/test-fsck: $(UNIT)/test-fsck.c common/image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
 $(OUT)/tlfs-test: ../tests/vm/tlfs-test.c | $(OUT)
@@ -47,5 +47,5 @@ $(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c 
 $(OUT)/tlfs-fuzz: ../tests/fuzz/tlfs-fuzz.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck-asan: fsck/fsck.c fsck/space.c fsck/backrefs.c $(COMMON) | $(OUT)
+$(OUT)/fsck-asan: fsck/fsck.c fsck/space.c fsck/backrefs.c common/image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
