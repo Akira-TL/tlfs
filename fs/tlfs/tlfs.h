@@ -461,7 +461,9 @@ int tlfs_defrag_file(struct inode *inode);
 void tlfs_csum_written(struct tlfs_fs *fs, struct bio *bio, u64 bnr, u64 count, bool keep);
 bool tlfs_csum_absent(struct tlfs_fs *fs, u64 bnr, u64 count);
 void tlfs_csum_forget(struct tlfs_fs *fs, u64 bnr);
-int tlfs_csum_verify(struct tlfs_fs *fs, struct folio *folio, size_t offset, size_t length, u64 bnr);
+u64 *tlfs_csum_fetch(struct tlfs_fs *fs, u64 bnr, unsigned int count);
+int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,
+		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);
 void tlfs_csum_free(struct tlfs_fs *fs);
 void tlfs_defrag_queue(struct inode *inode);

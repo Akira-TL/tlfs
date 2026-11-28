@@ -549,6 +549,7 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 struct read_bio {
 	struct work_struct work;
 	u64 bnr;
+	u64 *sums;
 	struct bio bio;
 };
 
@@ -556,8 +557,9 @@ static struct bio_set read_bioset;
 
 static void finish_read(struct bio *bio)
 {
+	struct read_bio *rb = container_of(bio, struct read_bio, bio);
 	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
-	u64 bnr = container_of(bio, struct read_bio, bio)->bnr;
+	u64 bnr = rb->bnr;
 	struct folio_iter fi;
 	int err;
 
@@ -565,11 +567,13 @@ static void finish_read(struct bio *bio)
 		fsverity_verify_bio(fsverity_get_info(inode), bio);
 	err = blk_status_to_errno(bio->bi_status);
 	bio_for_each_folio_all(fi, bio) {
-		int bad = err ?: tlfs_csum_verify(TLFS_FS(inode->i_sb), fi.folio, fi.offset, fi.length, bnr);
+		int bad = err ?: tlfs_csum_check(TLFS_FS(inode->i_sb), rb->sums, fi.folio, fi.offset, fi.length, bnr,
+						 bnr - rb->bnr);
 
 		iomap_finish_folio_read(fi.folio, fi.offset, fi.length, bad);
 		bnr += fi.length >> TLFS_BLOCK_SHIFT;
 	}
+	kvfree(rb->sums);
 	bio_put(bio);
 }
 
@@ -583,25 +587,30 @@ static void read_end_io(struct bio *bio)
 	struct read_bio *rb = container_of(bio, struct read_bio, bio);
 	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
 
-	if (!bio->bi_status && !IS_VERITY(inode) && !TLFS_FS(inode->i_sb)->data_csum) {
+	if (bio->bi_status || !IS_VERITY(inode)) {
 		finish_read(bio);
 		return;
 	}
 	INIT_WORK(&rb->work, read_work);
-	if (IS_VERITY(inode))
-		fsverity_enqueue_verify_work(&rb->work);
-	else
-		queue_work(system_unbound_wq, &rb->work);
+	fsverity_enqueue_verify_work(&rb->work);
 }
 
 static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx)
 {
 	struct bio *bio = ctx->read_ctx;
+	struct read_bio *rb = container_of(bio, struct read_bio, bio);
 
-	container_of(bio, struct read_bio, bio)->bnr = bio->bi_iter.bi_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+	rb->bnr = bio->bi_iter.bi_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+	rb->sums = tlfs_csum_fetch(TLFS_FS(iter->inode->i_sb), rb->bnr, bio->bi_iter.bi_size >> TLFS_BLOCK_SHIFT);
 	bio->bi_end_io = read_end_io;
-	blk_crypto_submit_bio(bio);
 	ctx->read_ctx = NULL;
+	if (IS_ERR(rb->sums)) {
+		bio->bi_status = errno_to_blk_status(PTR_ERR(rb->sums));
+		rb->sums = NULL;
+		bio_endio(bio);
+		return;
+	}
+	blk_crypto_submit_bio(bio);
 }
 
 static int read_range(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx, size_t len)

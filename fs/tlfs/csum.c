@@ -2,6 +2,7 @@
 #include <linux/bio.h>
 #include <linux/crc32c.h>
 #include <linux/highmem.h>
+#include <linux/sched/mm.h>
 
 #include "log.h"
 
@@ -66,28 +67,36 @@ static int load_group(struct tlfs_fs *fs, u64 bnr, struct tlfs_csum_item *it)
 	return err;
 }
 
-static int stored(struct tlfs_fs *fs, u64 bnr, u32 *crc)
+struct group_cache {
+	u64 group;
+	int err;
+	struct tlfs_csum_item it;
+};
+
+static int stored(struct tlfs_fs *fs, struct group_cache *g, u64 bnr, u32 *crc)
 {
 	void *entry = xa_load(&fs->csums, bnr);
 	unsigned int slot = bnr & GROUP_MASK;
-	struct tlfs_csum_item it;
-	int err;
 
 	if (entry) {
 		*crc = (u32)xa_to_value(entry);
 		return xa_to_value(entry) & PRESENT ? 0 : -ENOENT;
 	}
-	err = load_group(fs, bnr, &it);
-	if (err)
-		return err;
-	if (!(le64_to_cpu(it.present) & (1ULL << slot)))
+	if (g->group != (bnr & ~GROUP_MASK)) {
+		g->group = bnr & ~GROUP_MASK;
+		g->err = load_group(fs, bnr, &g->it);
+	}
+	if (g->err && g->err != -ENOENT)
+		return g->err;
+	if (!(le64_to_cpu(g->it.present) & (1ULL << slot)))
 		return -ENOENT;
-	*crc = le32_to_cpu(it.crc[slot]);
+	*crc = le32_to_cpu(g->it.crc[slot]);
 	return 0;
 }
 
 bool tlfs_csum_absent(struct tlfs_fs *fs, u64 bnr, u64 count)
 {
+	struct group_cache g = { .group = U64_MAX };
 	u64 b;
 	u32 crc;
 	int found = -ENOENT;
@@ -96,7 +105,7 @@ bool tlfs_csum_absent(struct tlfs_fs *fs, u64 bnr, u64 count)
 		return true;
 	down_read(&fs->roots.lock);
 	for (b = bnr; b < bnr + count && found == -ENOENT; b++)
-		found = stored(fs, b, &crc);
+		found = stored(fs, &g, b, &crc);
 	up_read(&fs->roots.lock);
 	return found == -ENOENT;
 }
@@ -112,30 +121,50 @@ void tlfs_csum_forget(struct tlfs_fs *fs, u64 bnr)
 		xa_erase(&fs->csums, bnr);
 }
 
-int tlfs_csum_verify(struct tlfs_fs *fs, struct folio *folio, size_t offset, size_t length, u64 bnr)
+u64 *tlfs_csum_fetch(struct tlfs_fs *fs, u64 bnr, unsigned int count)
 {
-	size_t off;
+	struct group_cache g = { .group = U64_MAX };
+	unsigned int nofs, i;
+	bool any = false;
+	u64 *sums;
 	int err = 0;
 
 	if (!fs->data_csum)
-		return 0;
+		return NULL;
+	nofs = memalloc_nofs_save();
+	sums = kvmalloc_array(count, sizeof(*sums), GFP_KERNEL);
+	memalloc_nofs_restore(nofs);
+	if (!sums)
+		return ERR_PTR(-ENOMEM);
 	down_read(&fs->roots.lock);
-	for (off = 0; !err && off < length; off += TLFS_BLOCK_SIZE, bnr++) {
-		u32 want;
-		int found = stored(fs, bnr, &want);
+	for (i = 0; !err && i < count; i++) {
+		u32 crc;
+		int found = stored(fs, &g, bnr + i, &crc);
 
-		if (found == -ENOENT)
-			continue;
-		if (found)
+		sums[i] = found ? 0 : PRESENT | crc;
+		any |= !found;
+		if (found && found != -ENOENT)
 			err = found;
-		else if (block_crc(folio, offset + off) != want)
-			err = -EIO;
-		if (err == -EIO)
-			tlfs_err(fs->sb, "data checksum mismatch at block %llu (inode %llu, offset %llu)", bnr,
-				 (u64)folio->mapping->host->i_ino, folio_pos(folio) + offset + off);
 	}
 	up_read(&fs->roots.lock);
-	return err;
+	if (err || !any)
+		kvfree(sums);
+	return err ? ERR_PTR(err) : any ? sums : NULL;
+}
+
+int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,
+		    u64 bnr, unsigned int first)
+{
+	size_t off;
+
+	for (off = 0; sums && off < length; off += TLFS_BLOCK_SIZE, first++, bnr++) {
+		if (!(sums[first] & PRESENT) || block_crc(folio, offset + off) == (u32)sums[first])
+			continue;
+		tlfs_err(fs->sb, "data checksum mismatch at block %llu (inode %llu, offset %llu)", bnr,
+			 (u64)folio->mapping->host->i_ino, folio_pos(folio) + offset + off);
+		return -EIO;
+	}
+	return 0;
 }
 
 static int save_group(struct tlfs_fs *fs, u64 group)
