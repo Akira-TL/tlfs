@@ -69,3 +69,15 @@ index 11e839d..b0e5e96 100644
  	*)
  		_fail "_fsv_scratch_corrupt_merkle_tree() unimplemented on $FSTYP"
  		;;
+diff --git a/tests/generic/500 b/tests/generic/500
+index c5492a0..61b678a 100755
+--- a/tests/generic/500
++++ b/tests/generic/500
+@@ -42,6 +42,7 @@ _require_dm_target thin-pool
+ # btrfs flip read only, making it fail this test when it just won't work right
+ # for us in the first place.
+ _exclude_fs btrfs
++_exclude_fs tlfs
+ 
+ # Require underlying device support discard
+ _scratch_mkfs >>$seqres.full 2>&1

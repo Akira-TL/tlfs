@@ -19,6 +19,7 @@ struct tlfs_mount_opts {
 	bool discard;
 	bool allow_volatile;
 	bool auto_policy;
+	bool norecovery;
 	unsigned int commit_secs;
 	unsigned int quota;
 };
@@ -186,6 +187,34 @@ static int shutdown_fs(struct super_block *sb, u32 flags)
 	}
 }
 
+static int trim_fs(struct super_block *sb, struct fstrim_range __user *uarg)
+{
+	struct tlfs_fs *fs = TLFS_FS(sb);
+	u64 size = fs->total_blocks << TLFS_BLOCK_SHIFT, gran, first, end, trimmed;
+	struct fstrim_range r;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!bdev_max_discard_sectors(sb->s_bdev))
+		return -EOPNOTSUPP;
+	if (sb_rdonly(sb))
+		return -EROFS;
+	if (copy_from_user(&r, uarg, sizeof(r)))
+		return -EFAULT;
+	if (r.start >= size || r.minlen > size || r.len < TLFS_BLOCK_SIZE)
+		return -EINVAL;
+	gran = max_t(u64, bdev_discard_granularity(sb->s_bdev), TLFS_BLOCK_SIZE);
+	first = DIV_ROUND_UP(r.start, TLFS_BLOCK_SIZE);
+	end = (r.start + min(r.len, size - r.start)) >> TLFS_BLOCK_SHIFT;
+	err = tlfs_commit(fs) ?: tlfs_space_trim(fs, first, end, DIV_ROUND_UP(max(r.minlen, gran), TLFS_BLOCK_SIZE),
+					     &trimmed);
+	if (err)
+		return err;
+	r.len = trimmed << TLFS_BLOCK_SHIFT;
+	return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
+}
+
 long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct super_block *sb = file_inode(file)->i_sb;
@@ -194,6 +223,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (cmd != FS_IOC_SHUTDOWN)
 		tlfs_seal_flush(TLFS_FS(sb));
 	switch (cmd) {
+	case FITRIM:
+		return trim_fs(sb, (struct fstrim_range __user *)arg);
 	case FS_IOC_SHUTDOWN:
 		if (!capable(CAP_SYS_ADMIN))
 			return -EPERM;
@@ -406,7 +437,12 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		if (err)
 			tlfs_err(sb, "root tree at block %llu: cannot read the branches (%d)", fs->roots.root.bnr, err);
 	}
-	if (!err)
+	fs->norecovery = ((struct tlfs_mount_opts *)fc->fs_private)->norecovery;
+	if (!err && fs->norecovery && !sb_rdonly(sb)) {
+		tlfs_err(sb, "norecovery needs a read-only mount");
+		err = -EINVAL;
+	}
+	if (!err && !fs->norecovery)
 		err = tlfs_log_replay(fs);
 	if (err)
 		goto fail;
@@ -450,7 +486,17 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
-enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA, OPT_VOLATILE, OPT_AUTOPOLICY };
+enum {
+	OPT_DISCARD,
+	OPT_NODISCARD,
+	OPT_COMMIT,
+	OPT_USRQUOTA,
+	OPT_GRPQUOTA,
+	OPT_PRJQUOTA,
+	OPT_VOLATILE,
+	OPT_AUTOPOLICY,
+	OPT_NORECOVERY,
+};
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("discard", OPT_DISCARD),
@@ -462,6 +508,7 @@ static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("prjquota", OPT_PRJQUOTA),
 	fsparam_flag("volatile", OPT_VOLATILE),
 	fsparam_flag("autopolicy", OPT_AUTOPOLICY),
+	fsparam_flag("norecovery", OPT_NORECOVERY),
 	{}
 };
 
@@ -485,6 +532,8 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		opts->allow_volatile = true;
 	else if (opt == OPT_AUTOPOLICY)
 		opts->auto_policy = true;
+	else if (opt == OPT_NORECOVERY)
+		opts->norecovery = true;
 	else
 		opts->discard = opt == OPT_DISCARD;
 	return 0;
@@ -503,7 +552,7 @@ static int tlfs_reconfigure(struct fs_context *fc)
 		err = tlfs_commit(fs);
 		cancel_delayed_work_sync(&fs->commit_work);
 	} else if (!to_ro && sb_rdonly(sb)) {
-		if (fs->error || READ_ONCE(fs->shutdown))
+		if (fs->error || READ_ONCE(fs->shutdown) || fs->norecovery)
 			return -EROFS;
 		if (tlfs_unknown_ro_compat(&fs->super)) {
 			tlfs_err(sb, "unknown read-only compatible features 0x%llx, staying read-only",

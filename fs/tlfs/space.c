@@ -628,6 +628,85 @@ static void discard_retiring(struct tlfs_fs *fs, unsigned long p, const struct r
 	}
 }
 
+#define TRIM_RUNS 64
+
+struct trim_run {
+	u64 first;
+	u64 count;
+};
+
+static bool trimmable(const struct rc_page *rp, u32 i)
+{
+	return usable(rp, i) && !test_bit(i, rp->logged);
+}
+
+static int claim_runs(struct tlfs_fs *fs, u64 *b, u64 end, u64 minlen, struct trim_run *runs, unsigned int *n)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u32 i;
+
+	*n = 0;
+	mutex_lock(&fs->alloc_lock);
+	rp = page_of(fs, *b, &i, &err);
+	while (rp && *b < end && i < PER && *n < TRIM_RUNS) {
+		u64 first = *b;
+		u32 at = i;
+
+		while (*b < end && i < PER && trimmable(rp, i)) {
+			(*b)++;
+			i++;
+		}
+		if (*b - first >= minlen) {
+			bitmap_set(rp->reserved, at, *b - first);
+			runs[(*n)++] = (struct trim_run){ first, *b - first };
+		}
+		if (*b < end && i < PER && *b == first) {
+			(*b)++;
+			i++;
+		}
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return err;
+}
+
+static void release_runs(struct tlfs_fs *fs, const struct trim_run *runs, unsigned int n)
+{
+	unsigned int k;
+	int err = 0;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	for (k = 0; k < n; k++)
+		bitmap_clear(page_of(fs, runs[k].first, &i, &err)->reserved, i, runs[k].count);
+	mutex_unlock(&fs->alloc_lock);
+}
+
+int tlfs_space_trim(struct tlfs_fs *fs, u64 first, u64 end, u64 minlen, u64 *trimmed)
+{
+	struct trim_run runs[TRIM_RUNS];
+	u64 b = max(first, fs->data_start);
+	unsigned int n, k;
+	int err = 0;
+
+	*trimmed = 0;
+	end = min(end, fs->total_blocks);
+	while (!err && b < end) {
+		err = claim_runs(fs, &b, end, max_t(u64, minlen, 1), runs, &n);
+		for (k = 0; !err && k < n; k++) {
+			err = blkdev_issue_discard(fs->sb->s_bdev, runs[k].first << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+						   runs[k].count << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS);
+			if (!err)
+				*trimmed += runs[k].count;
+		}
+		release_runs(fs, runs, n);
+		if (!err && fatal_signal_pending(current))
+			err = -EINTR;
+		cond_resched();
+	}
+	return err;
+}
+
 static bool idle(const struct rc_page *rp)
 {
 	return bitmap_empty(rp->fresh, PER) && bitmap_empty(rp->pinned, PER) && bitmap_empty(rp->retiring, PER) &&

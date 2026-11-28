@@ -113,6 +113,7 @@ struct tlfs_fs {
 	bool frozen;
 	bool discard;
 	bool allow_volatile;
+	bool norecovery;
 	bool auto_policy;
 	bool advice_closed;
 	spinlock_t advice_lock;
@@ -337,6 +338,7 @@ u64 tlfs_space_disk_free(struct tlfs_fs *fs);
 int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w);
 int tlfs_space_write(struct tlfs_fs *fs, struct tlfs_writeout *w);
 void tlfs_space_retire(struct tlfs_fs *fs);
+int tlfs_space_trim(struct tlfs_fs *fs, u64 first, u64 end, u64 minlen, u64 *trimmed);
 u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
