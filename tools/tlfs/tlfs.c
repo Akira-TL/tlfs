@@ -18,6 +18,7 @@
 #include <tlfs/ioctl.h>
 
 #include "tlfs-lines.h"
+#include "tlfs-memory.h"
 
 #define BATCH 64
 #define CHUNK (1 << 20)
@@ -27,6 +28,7 @@ static int usage(void)
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
 			"       tlfs policy [full|no-history|volatile|inherit] <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
+			"       tlfs memory [<empty directory> <limit such as 512M> | --off <directory>]\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
@@ -1075,6 +1077,11 @@ int main(int argc, char **argv)
 		return cmd_snapshot(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-r"))
 		return cmd_cat_removed(argv[4], argv[3]);
+	if (argc >= 2 && argc <= 4 && !strcmp(argv[1], "memory")) {
+		int rc = cmd_memory(argc, argv);
+
+		return rc < 0 ? usage() : rc;
+	}
 	if (argc == 4 && !strcmp(argv[1], "policy") && !strcmp(argv[2], "--auto"))
 		return cmd_auto_list(argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "policy"))

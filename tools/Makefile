@@ -37,7 +37,7 @@ $(OUT)/tlfs-test: ../tests/vm/tlfs-test.c | $(OUT)
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h | $(OUT)
+$(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c tlfs/tlfs-memory.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all
