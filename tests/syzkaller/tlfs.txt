@@ -1,0 +1,347 @@
+include <uapi/linux/fs.h>
+
+syz_mount_image$tlfs(fs ptr[in, string["tlfs"]], dir ptr[in, filename], flags flags[mount_flags], opts ptr[in, fs_options[tlfs_options]], chdir bool8, size len[img], img ptr[in, compressed_image]) fd_dir (timeout[SYZ_MOUNT_IMAGE_TIMEOUT], no_generate, no_minimize, fsck["fsck.tlfs -n"])
+
+tlfs_options [
+	discard		stringnoz["discard"]
+	nodiscard	stringnoz["nodiscard"]
+	commit		fs_opt["commit", fmt[dec, int32[0:60]]]
+	usrquota	stringnoz["usrquota"]
+	grpquota	stringnoz["grpquota"]
+	prjquota	stringnoz["prjquota"]
+] [varlen]
+
+ioctl$TLFS_IOC_VERSIONS(fd fd, cmd const[TLFS_IOC_VERSIONS], arg ptr[inout, tlfs_versions_arg])
+ioctl$TLFS_IOC_READ_VERSION(fd fd, cmd const[TLFS_IOC_READ_VERSION], arg ptr[in, tlfs_read_version_arg])
+ioctl$TLFS_IOC_DIR_CHANGES(fd fd_dir, cmd const[TLFS_IOC_DIR_CHANGES], arg ptr[inout, tlfs_dir_changes_arg])
+ioctl$TLFS_IOC_READ_REMOVED(fd fd_dir, cmd const[TLFS_IOC_READ_REMOVED], arg ptr[in, tlfs_read_removed_arg])
+ioctl$TLFS_IOC_LINES(fd fd, cmd const[TLFS_IOC_LINES], arg ptr[inout, tlfs_lines_arg])
+ioctl$TLFS_IOC_EDIT(fd fd, cmd const[TLFS_IOC_EDIT], arg ptr[inout, tlfs_edit_arg])
+ioctl$TLFS_IOC_GROUP(fd fd, cmd const[TLFS_IOC_GROUP], arg ptr[inout, tlfs_group_info])
+ioctl$TLFS_IOC_CONFLICTS(fd fd, cmd const[TLFS_IOC_CONFLICTS], arg ptr[inout, tlfs_conflicts_arg])
+ioctl$TLFS_IOC_RESOLVE(fd fd, cmd const[TLFS_IOC_RESOLVE], arg ptr[in, tlfs_resolve_arg])
+ioctl$TLFS_IOC_WATCH(fd fd, cmd const[TLFS_IOC_WATCH]) fd
+ioctl$TLFS_IOC_REVERT(fd fd, cmd const[TLFS_IOC_REVERT], arg ptr[inout, tlfs_revert_arg])
+ioctl$TLFS_IOC_SNAPSHOT(fd fd, cmd const[TLFS_IOC_SNAPSHOT], arg ptr[inout, tlfs_snapshot_arg])
+ioctl$TLFS_IOC_READ_AT(fd fd, cmd const[TLFS_IOC_READ_AT], arg ptr[in, tlfs_read_at_arg])
+ioctl$TLFS_IOC_HISTORY(fd fd, cmd const[TLFS_IOC_HISTORY], arg ptr[inout, tlfs_history_arg])
+ioctl$TLFS_IOC_BRANCH(fd fd, cmd const[TLFS_IOC_BRANCH], arg ptr[inout, tlfs_branch_arg])
+ioctl$TLFS_IOC_WORKTREE(fd fd_dir, cmd const[TLFS_IOC_WORKTREE], arg ptr[inout, tlfs_worktree_arg])
+ioctl$TLFS_IOC_MERGE(fd fd_dir, cmd const[TLFS_IOC_MERGE], arg ptr[inout, tlfs_merge_arg])
+ioctl$TLFS_IOC_ACL(fd fd, cmd const[TLFS_IOC_ACL], arg ptr[inout, tlfs_acl_arg])
+
+tlfs_version_info {
+	version		int64
+	size		int64
+	time_sec	int64
+	time_nsec	int32
+	uid		int32
+	gid		int32
+	pid		int32
+	comm		array[int8, 16]
+	flags		int32
+	reserved	int32
+	group		int64
+}
+
+tlfs_versions_arg {
+	start	int64
+	buf	ptr64[out, array[tlfs_version_info]]
+	count	len[buf, int32]
+	filled	int32
+	latest	int64
+}
+
+tlfs_read_version_arg {
+	version	int64[0:16]
+	offset	int64
+	len	len[buf, int64]
+	buf	ptr64[out, array[int8]]
+}
+
+tlfs_dir_change_info {
+	change		int64
+	time_sec	int64
+	time_nsec	int32
+	uid		int32
+	pid		int32
+	op		int8
+	type1		int8
+	type2		int8
+	reserved0	int8
+	comm		array[int8, 16]
+	ino1		int64
+	ino2		int64
+	lineage		int64
+	version		int64
+	len1		int16
+	len2		int16
+	reserved1	int32
+	name1		array[int8, 256]
+	name2		array[int8, 256]
+}
+
+tlfs_dir_changes_arg {
+	start	int64
+	buf	ptr64[out, array[tlfs_dir_change_info]]
+	count	len[buf, int32]
+	filled	int32
+	latest	int64
+}
+
+tlfs_read_removed_arg {
+	change	int64[0:64]
+	offset	int64
+	len	len[buf, int64]
+	buf	ptr64[out, array[int8]]
+}
+
+tlfs_line_info {
+	rec		int64
+	version		int64
+	line_id		int32
+	offset		int32
+	len		int32
+	reserved	int32
+}
+
+tlfs_lines_arg {
+	version		int64[0:16]
+	start		int32[0:256]
+	count		len[info, int32]
+	info		ptr64[out, array[tlfs_line_info]]
+	text		ptr64[out, array[int8]]
+	text_len	len[text, int32]
+	filled		int32
+	total		int32
+	flags		int32
+}
+
+tlfs_edit_range {
+	start	int32[0:64]
+	count	int32[0:8]
+	lines	int32[0:8]
+	len	len[text, int32]
+	text	ptr64[in, array[int8]]
+}
+
+tlfs_edit_file {
+	fd		fd
+	nranges		len[ranges, int32]
+	base		int64[0:16]
+	ranges		ptr64[in, array[tlfs_edit_range, 1:4]]
+	version		int64
+	conflicts	ptr64[out, array[tlfs_conflict_info]]
+	max_conflicts	len[conflicts, int32]
+	nconflicts	int32
+}
+
+tlfs_edit_arg {
+	files		ptr64[in, array[tlfs_edit_file, 1:3]]
+	nfiles		len[files, int32]
+	agent_len	len[agent, int32]
+	agent		ptr64[in, array[int8, 0:64]]
+	group		int64
+}
+
+tlfs_group_info {
+	group		int64[0:64]
+	time_sec	int64
+	time_nsec	int32
+	uid		int32
+	pid		int32
+	nfiles		int32
+	comm		array[int8, 16]
+	agent		array[int8, 64]
+	ino		array[int64, 64]
+	version		array[int64, 64]
+}
+
+tlfs_conflict_info {
+	id		int64
+	base		int64
+	theirs		int64
+	ours		int64
+	group		int64
+	time_sec	int64
+	uid		int32
+	pid		int32
+	base_start	int32
+	base_count	int32
+	ours_off	int32
+	ours_len	int32
+	theirs_off	int32
+	theirs_len	int32
+	state		int8
+	kind		int8
+	reserved	array[int8, 6]
+	comm		array[int8, 16]
+}
+
+tlfs_conflicts_arg {
+	start		int64
+	info		ptr64[out, array[tlfs_conflict_info]]
+	text		ptr64[out, array[int8]]
+	count		len[info, int32]
+	filled		int32
+	text_len	len[text, int32]
+	reserved	int32
+}
+
+tlfs_resolve_arg {
+	id		int64[0:64]
+	choice		flags[tlfs_resolve_choice, int32]
+	reserved	int32
+}
+
+tlfs_revert_arg {
+	kind		flags[tlfs_revert_kind, int32]
+	by		flags[tlfs_revert_by, int32]
+	target		int64
+	version		int64[0:16]
+	group		int64[0:64]
+	conflicts	ptr64[out, array[tlfs_conflict_info]]
+	max_conflicts	len[conflicts, int32]
+	nconflicts	int32
+	restored	int32
+	removed		int32
+	reverted	int32
+	skipped		int32
+}
+
+tlfs_snapshot_info {
+	id		int64
+	time_sec	int64
+	scope		int64
+	seq		int64
+	time_nsec	int32
+	uid		int32
+	name_len	int32
+	reserved	int32
+	name		array[int8, 64]
+}
+
+tlfs_snapshot_arg {
+	op		flags[tlfs_snapshot_op, int32]
+	name_len	len[name, int32]
+	name		ptr64[in, array[int8, 0:64]]
+	id		int64[0:16]
+	list		ptr64[out, array[tlfs_snapshot_info]]
+	count		len[list, int32]
+	filled		int32
+}
+
+tlfs_read_at_arg {
+	ino		int64
+	snapshot	int64[0:16]
+	offset		int64
+	len		len[buf, int64]
+	buf		ptr64[out, array[int8]]
+}
+
+tlfs_history_arg {
+	op		flags[tlfs_history_op, int32]
+	flags		flags[tlfs_history_flags, int32]
+	percent		int64[0:100]
+	keep_versions	int64[0:16]
+	total_blocks	int64
+	free_blocks	int64
+	history_blocks	int64
+	line_bytes	int64
+	limit_blocks	int64
+	snapshots	int64
+	freed_blocks	int64
+}
+
+tlfs_branch_info {
+	id		int64
+	parent_id	int64
+	ctime_sec	int64
+	name_len	int32
+	reserved	int32
+	name		array[int8, 64]
+}
+
+tlfs_branch_arg {
+	op		flags[tlfs_branch_op, int32]
+	name_len	len[name, int32]
+	name		ptr64[in, array[int8, 0:64]]
+	parent_id	int64[0:8]
+	id		int64[0:8]
+	list		ptr64[out, array[tlfs_branch_info]]
+	count		len[list, int32]
+	filled		int32
+}
+
+tlfs_worktree_info {
+	ino		int64
+	branch		int64
+	root		int64
+	link_branch	int64
+	path_len	int32
+	reserved	int32
+	path		array[int8, 512]
+}
+
+tlfs_worktree_arg {
+	op		flags[tlfs_worktree_op, int32]
+	flags		flags[tlfs_worktree_flags, int32]
+	src_fd		fd_dir
+	name_len	len[name, int32]
+	name		ptr64[in, filename]
+	path		ptr64[out, array[int8]]
+	path_len	len[path, int32]
+	count		len[list, int32]
+	branch		int64[0:8]
+	list		ptr64[out, array[tlfs_worktree_info]]
+	start		int64
+	filled		int32
+	reserved	int32
+}
+
+tlfs_merge_conflict {
+	ino		int64
+	kind		int32
+	reserved	int32
+}
+
+tlfs_merge_arg {
+	src_fd		fd_dir
+	flags		flags[tlfs_merge_flags, int32]
+	conflicts	ptr64[out, array[tlfs_merge_conflict]]
+	max_conflicts	len[conflicts, int32]
+	nconflicts	int32
+	created		int32
+	added		int32
+	removed		int32
+	updated		int32
+	merged		int32
+	reserved	int32
+}
+
+tlfs_ace_info {
+	kind	int8[0:4]
+	flags	int8[0:3]
+	rights	int16
+	id	int32[0:2]
+}
+
+tlfs_acl_arg {
+	op	flags[tlfs_acl_op, int32]
+	count	len[entries, int32]
+	level	int32[0:4]
+	present	int32
+	entries	ptr64[inout, array[tlfs_ace_info, 0:8]]
+}
+
+tlfs_resolve_choice = TLFS_RESOLVE_OURS, TLFS_RESOLVE_THEIRS
+tlfs_revert_kind = TLFS_REVERT_FILE, TLFS_REVERT_DIR, TLFS_REVERT_GROUP
+tlfs_revert_by = TLFS_REVERT_BY_VERSION, TLFS_REVERT_BY_TIME, TLFS_REVERT_BY_SNAPSHOT
+tlfs_snapshot_op = TLFS_SNAPSHOT_CREATE, TLFS_SNAPSHOT_DELETE, TLFS_SNAPSHOT_LIST
+tlfs_history_op = TLFS_HISTORY_GET, TLFS_HISTORY_SET, TLFS_HISTORY_GC
+tlfs_history_flags = TLFS_HISTORY_GC_ALL
+tlfs_branch_op = TLFS_BRANCH_CREATE, TLFS_BRANCH_DELETE, TLFS_BRANCH_LIST
+tlfs_worktree_op = TLFS_WORKTREE_ADD, TLFS_WORKTREE_REMOVE, TLFS_WORKTREE_LIST
+tlfs_worktree_flags = TLFS_WORKTREE_GIT
+tlfs_merge_flags = TLFS_MERGE_CHECK
+tlfs_acl_op = TLFS_ACL_GET, TLFS_ACL_SET, TLFS_ACL_DROP
