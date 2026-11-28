@@ -15,6 +15,8 @@
 #define TLFS_POLICY_INACTIVE	4
 #define TLFS_POLICY_INHERIT	8
 #define TLFS_POLICY_AUTO_SET	16
+#define TLFS_POLICY_RECURSIVE	32
+#define TLFS_POLICY_FORCED	64
 #define TLFS_POLICY_FLAG_REASON(flags)	((flags) >> 24)
 #define TLFS_AUTO_NAME_LIST	1
 #define TLFS_AUTO_SHORT_LIVED	2
@@ -31,6 +33,7 @@ struct tlfs_auto_arg {
 struct tlfs_policy_arg {
 	__u32 tier;
 	__u32 flags;
+	__u64 source;
 };
 
 struct tlfs_version_info {

@@ -11,7 +11,7 @@ expect_eq "$(tlfs policy "$MNT/v")" "volatile set-here" "policy on the volatile 
 echo kept >"$MNT/v/old" && sync || fail "writing before the crash failed"
 echo lost >"$MNT/v/f" && tlfs-test fsync "$MNT/v/f" "$MNT/v" || fail "fsync in the volatile directory failed"
 echo synced >"$MNT/n/g" && tlfs-test fsync "$MNT/n/g" || fail "fsync in the normal directory failed"
-expect_eq "$(tlfs policy "$MNT/v/f")" "volatile" "policy inherited by a new file"
+expect_eq "$(tlfs policy "$MNT/v/f")" "volatile from /mnt/v" "policy inherited by a new file"
 expect_eq "$(tlfs log "$MNT/v/f" | wc -l)" "0" "versions of a volatile file"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
 umount "$MNT" || fail "umount failed"

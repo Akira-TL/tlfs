@@ -412,6 +412,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	spin_lock_init(&fs->seal_lock);
 	INIT_LIST_HEAD(&fs->seal_list);
 	tlfs_auto_init(fs);
+	atomic_set(&fs->policy_gen, 1);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);

@@ -127,12 +127,12 @@ static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
 	return tlfs_op_delete_inode(op, ino, le64_to_cpu(it.lineage), true);
 }
 
-static bool worth_keeping(struct tlfs_fs *fs, struct inode *inode)
+static bool worth_keeping(struct tlfs_op *op, struct inode *inode)
 {
 	u64 blocks = inode->i_blocks >> (TLFS_BLOCK_SHIFT - 9);
 
-	return S_ISREG(inode->i_mode) && TLFS_I(inode)->versions && !tlfs_no_history(inode) &&
-	       blocks <= fs->history_limit / 10;
+	return S_ISREG(inode->i_mode) && TLFS_I(inode)->versions && !tlfs_op_no_history(op, inode) &&
+	       blocks <= op->fs->history_limit / 10;
 }
 
 int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
@@ -143,7 +143,7 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 	u64 old;
 	int err;
 
-	if (inode->i_nlink || !worth_keeping(op->fs, inode))
+	if (inode->i_nlink || !worth_keeping(op, inode))
 		return 0;
 	err = read_grave(op, dir, name, &old);
 	if (!err && old && old != inode->i_ino)

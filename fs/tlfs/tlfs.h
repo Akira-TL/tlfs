@@ -114,6 +114,7 @@ struct tlfs_fs {
 	bool discard;
 	bool allow_volatile;
 	bool norecovery;
+	atomic_t policy_gen;
 	bool auto_policy;
 	bool advice_closed;
 	spinlock_t advice_lock;
@@ -207,6 +208,7 @@ struct tlfs_inode {
 	struct tlfs_branch *br;
 	u32 flags;
 	u32 policy;
+	u64 policy_cache;
 	u32 auto_seen;
 	u32 auto_hits;
 	unsigned long auto_since;
@@ -282,6 +284,10 @@ static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 }
 
 u8 tlfs_tier(struct inode *inode);
+u32 tlfs_policy_gen(struct tlfs_fs *fs);
+void tlfs_policy_changed(struct tlfs_fs *fs);
+u32 tlfs_effective_policy(struct inode *inode, struct tlfs_op *op);
+bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode);
 
 static inline bool tlfs_no_history(struct inode *inode)
 {

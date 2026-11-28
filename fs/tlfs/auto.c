@@ -101,11 +101,11 @@ int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino)
 	return err == -ENOENT ? 0 : err;
 }
 
-static bool watching(struct inode *inode)
+static bool watching(struct inode *inode, struct tlfs_op *op)
 {
 	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
 	       !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
-	       tlfs_tier(inode) == TLFS_POLICY_FULL;
+	       !(tlfs_effective_policy(inode, op) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE));
 }
 
 int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode)
@@ -113,7 +113,7 @@ int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode 
 	char *buf, *path;
 	int err;
 
-	if (!S_ISDIR(inode->i_mode) || !watching(inode) || !listed(op->fs, &dentry->d_name))
+	if (!S_ISDIR(inode->i_mode) || !watching(inode, op) || !listed(op->fs, &dentry->d_name))
 		return 0;
 	buf = kmalloc(TLFS_AUTO_PATH_MAX, GFP_NOFS);
 	if (!buf)
@@ -156,7 +156,7 @@ static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 
 void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode)
 {
-	if (S_ISDIR(inode->i_mode) && watching(inode) && listed(TLFS_FS(inode->i_sb), &dentry->d_name))
+	if (S_ISDIR(inode->i_mode) && watching(inode, NULL) && listed(TLFS_FS(inode->i_sb), &dentry->d_name))
 		suggest(dentry, inode, TLFS_AUTO_NAME_LIST);
 }
 
@@ -164,7 +164,7 @@ void tlfs_auto_created(struct dentry *dentry, struct inode *dir)
 {
 	struct tlfs_inode *td = TLFS_I(dir);
 
-	if (!watching(dir) || ++td->auto_seen < SHORT_SAMPLE)
+	if (!watching(dir, NULL) || ++td->auto_seen < SHORT_SAMPLE)
 		return;
 	if (td->auto_hits * 2 >= td->auto_seen)
 		suggest(dentry->d_parent, dir, TLFS_AUTO_SHORT_LIVED);
@@ -174,7 +174,7 @@ void tlfs_auto_created(struct dentry *dentry, struct inode *dir)
 
 void tlfs_auto_removed(struct inode *dir, struct inode *inode)
 {
-	if (watching(dir) && i_size_read(inode) <= SMALL_FILE &&
+	if (watching(dir, NULL) && i_size_read(inode) <= SMALL_FILE &&
 	    ktime_get_real_seconds() - TLFS_I(inode)->btime.tv_sec <= SHORT_AGE_SECS)
 		TLFS_I(dir)->auto_hits++;
 }
@@ -186,7 +186,7 @@ void tlfs_auto_written(struct file *file, loff_t pos, size_t len)
 	bool scattered = pos != ti->auto_last_end && pos + len <= i_size_read(inode);
 
 	ti->auto_last_end = pos + len;
-	if (!scattered || len > RANDOM_WRITE_MAX || i_size_read(inode) < RANDOM_FILE_MIN || !watching(inode))
+	if (!scattered || len > RANDOM_WRITE_MAX || i_size_read(inode) < RANDOM_FILE_MIN || !watching(inode, NULL))
 		return;
 	if (time_after(jiffies, ti->auto_since + RANDOM_WINDOW)) {
 		ti->auto_since = jiffies;
@@ -227,6 +227,7 @@ static void apply(struct advice *a)
 	if (inode->i_nlink && !(ti->policy & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) && !tlfs_version_seal(inode) &&
 	    !tlfs_op_begin(TLFS_BR(inode), &op)) {
 		ti->policy = auto_policy(a->reason);
+		tlfs_policy_changed(TLFS_FS(inode->i_sb));
 		tlfs_op_end(&op, write_index(&op, inode, a->reason, a->path) ?: tlfs_op_write_inode(&op, inode, false));
 	}
 	inode_unlock(inode);

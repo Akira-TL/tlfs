@@ -808,8 +808,10 @@ static void move_child(struct inode *child, struct inode *from, struct inode *to
 	if (from == to)
 		return;
 	TLFS_I(child)->parent = to->i_ino;
+	WRITE_ONCE(TLFS_I(child)->policy_cache, 0);
 	if (!S_ISDIR(child->i_mode))
 		return;
+	tlfs_policy_changed(TLFS_FS(child->i_sb));
 	drop_nlink(from);
 	inc_nlink(to);
 }
