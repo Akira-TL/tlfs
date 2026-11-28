@@ -251,6 +251,14 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			end = min(end, x.first);
 	}
 	map->length = (end - block) << TLFS_BLOCK_SHIFT;
+	if ((flags & IOMAP_REPORT) && map->type != IOMAP_HOLE) {
+		bool shared;
+
+		map->length = tlfs_shared_run(TLFS_FS(inode->i_sb), map->addr >> TLFS_BLOCK_SHIFT, end - block,
+					      &shared) << TLFS_BLOCK_SHIFT;
+		if (shared)
+			map->flags |= IOMAP_F_SHARED;
+	}
 	if ((flags & IOMAP_WRITE) && map->type == IOMAP_HOLE) {
 		err = pend(inode, block, end);
 		if (err)
@@ -932,6 +940,7 @@ const struct file_operations tlfs_file_operations = {
 	.release = tlfs_file_release,
 	.fsync = tlfs_fsync,
 	.fallocate = tlfs_fallocate,
+	.remap_file_range = tlfs_remap_file_range,
 	.unlocked_ioctl = tlfs_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.splice_read = tlfs_splice_read,

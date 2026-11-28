@@ -223,6 +223,25 @@ bool tlfs_sole_owner(struct tlfs_fs *fs, u64 bnr, u64 count)
 	return sole;
 }
 
+u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared)
+{
+	struct rc_page *rp;
+	int err = 0;
+	u64 n;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	rp = page_of(fs, bnr, &i, &err);
+	*shared = rp && rp->count[i] > 1;
+	for (n = 1; n < count; n++) {
+		rp = page_of(fs, bnr + n, &i, &err);
+		if (!rp || (rp->count[i] > 1) != *shared)
+			break;
+	}
+	mutex_unlock(&fs->alloc_lock);
+	return n;
+}
+
 bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr)
 {
 	struct rc_page *rp = xa_load(&fs->rc_cache, bnr / PER);

@@ -337,6 +337,7 @@ u64 tlfs_space_disk_free(struct tlfs_fs *fs);
 int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w);
 int tlfs_space_write(struct tlfs_fs *fs, struct tlfs_writeout *w);
 void tlfs_space_retire(struct tlfs_fs *fs);
+u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
@@ -431,6 +432,8 @@ int tlfs_op_restamp_inline(struct tlfs_op *op, u64 oid, u64 born);
 bool tlfs_may_inline(struct inode *inode, u64 pos, u64 end_pos);
 int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size);
 int tlfs_unline(struct inode *inode);
+loff_t tlfs_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, loff_t len,
+			     unsigned int flags);
 void tlfs_seal_later(struct inode *inode);
 void tlfs_seal_settle(struct inode *inode);
 void tlfs_seal_work(struct work_struct *work);
