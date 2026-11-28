@@ -4,7 +4,14 @@ seg=${TLFS_STRESS_SEG:-1}
 secs=${TLFS_STRESS_SECS:-420}
 ltp=/opt/xfstests/ltp
 
-say() { echo "STRESS $*"; }
+say() { echo "STRESS $SECONDS s: $*"; }
+
+watchdog() {
+	(sleep 60; say "stuck in $1"; echo w >/proc/sysrq-trigger) &
+	dog=$!
+}
+
+calm() { kill $dog 2>/dev/null; wait $dog 2>/dev/null; }
 
 latest() { tlfs log "$1" 2>/dev/null | awk 'END { print $1 }'; }
 
@@ -94,13 +101,17 @@ start_load $((seg * 2))
 sleep $half
 xfs_io -x -c "shutdown" $mnt
 stop_load
+watchdog "unmount after shutdown"
 unmount shutdown || exit 1
 check shutdown || exit 1
+calm
 mount -t tlfs $dev $mnt || { say "mount after shutdown failed"; exit 1; }
 start_load $((seg * 2 + 1))
 sleep $((secs - half))
 stop_load
 report
+watchdog "final unmount"
 unmount end || exit 1
 check end || exit 1
+calm
 say "segment $seg ok"
