@@ -142,7 +142,7 @@ int tlfs_op_set_inline(struct tlfs_op *op, struct inode *inode, const void *data
 		return err;
 	ti->inlined = true;
 	atomic64_inc(&ti->map_seq);
-	if (tlfs_set_incompat(op->fs, TLFS_FEATURE_INCOMPAT_INLINE))
+	if (tlfs_set_feature(op->fs, &op->fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_INLINE))
 		op->fs->names_lost = true;
 	return 0;
 }
