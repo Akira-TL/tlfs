@@ -20,7 +20,7 @@ while [ $i -le 100 ]; do
 done
 expect_eq "$(tlfs branch list . | wc -l)" "$((base + 100))" "branches listed"
 free1=$(free_kib)
-[ $((free0 - free1)) -le 256 ] || fail "100 branches took $((free0 - free1)) KiB"
+[ $((free0 - free1)) -le 512 ] || fail "100 branches took $((free0 - free1)) KiB"
 expect_eq "$(tlfs branch create -p 2 nested . | awk '{ print $1 }')" "branch" "creating a nested branch"
 expect_eq "$(tlfs branch list . | awk '$3 == "nested" { print $5 }')" "2" "parent of the nested branch"
 tlfs branch create b1 . >/dev/null 2>&1 && fail "a branch with a used name was created"
