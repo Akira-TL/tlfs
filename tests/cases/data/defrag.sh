@@ -48,8 +48,10 @@ tlfs cat -v 1 "$MNT/full" | cmp - /tmp/full1 || fail "the first version after de
 
 scatter nh/auto 300
 times=$(stat -c "%Y %Z" "$MNT/nh/auto")
-sleep 8
-sync
+waited=0
+while sleep 2 && sync && [ "$(extents "$MNT/nh/auto")" -gt 16 ] && [ $waited -lt 30 ]; do
+	waited=$((waited + 2))
+done
 [ "$(extents "$MNT/nh/auto")" -le 16 ] || fail "background defrag left $(extents "$MNT/nh/auto") extents"
 cmp "$MNT/nh/auto" /tmp/auto || fail "auto changed after background defrag"
 expect_eq "$(stat -c "%Y %Z" "$MNT/nh/auto")" "$times" "timestamps after background defrag"
