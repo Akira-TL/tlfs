@@ -6,6 +6,13 @@ kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 work=${TLFS_XFSTESTS:-$root/../logs/xfstests}
 image="$work/root.img"
 
+make_image() {
+  rm -f "$image"
+  sudo mkfs.ext4 -q -F -L xfstests-root -d "$work/root" "$image" 4G
+  sudo chown "$(id -u):$(id -g)" "$image"
+  echo "root image ready: $image"
+}
+
 setup() {
   if [ ! -d "$work/root/usr" ]; then
     echo "missing $work/root; create it with debootstrap first (docs/agents/xfstests.md)"
@@ -25,10 +32,7 @@ setup() {
   sudo mkdir -p "$work/root/mnt/test" "$work/root/mnt/scratch" "$work/root/opt/tlfs"
   sudo cp "$root/tests/xfstests/init.sh" "$work/root/opt/tlfs/init.sh"
   sudo chmod +x "$work/root/opt/tlfs/init.sh"
-  rm -f "$image"
-  sudo mkfs.ext4 -q -F -L xfstests-root -d "$work/root" "$image" 4G
-  sudo chown "$(id -u):$(id -g)" "$image"
-  echo "root image ready: $image"
+  make_image
 }
 
 run() {
@@ -150,5 +154,6 @@ sharded() {
 
 case "${1:-}" in
 setup) setup ;;
+image) make_image ;;
 *) if [ "${TLFS_SHARDS:-1}" -gt 1 ]; then sharded "$TLFS_SHARDS" "$@"; else run "$@"; fi ;;
 esac

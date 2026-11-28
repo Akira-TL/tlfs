@@ -1,9 +1,5 @@
-dev=/dev/vdc
-mnt=/mnt/scratch
+. /opt/tlfs/common.sh
 nfiles=50000
-
-report() { echo "bench $fs $1 $2"; }
-drop() { sync && echo 3 >/proc/sys/vm/drop_caches; }
 
 fio_field() {
   local field=$1
@@ -13,14 +9,6 @@ fio_field() {
 
 mib_per_s() { fio_field "$1" "${@:2}" | awk '{ printf "%.0f", $1 / 1024 }'; }
 
-timed() {
-  local start end
-  start=$(date +%s.%N)
-  "$@" >/dev/null 2>&1
-  end=$(date +%s.%N)
-  echo "$start $end" | awk '{ printf "%.2f", $2 - $1 }'
-}
-
 files() {
   mkdir "$mnt/m" && cd "$mnt/m" || return 1
   local create walk remove
@@ -29,9 +17,9 @@ files() {
   walk=$(timed sh -c "find '$mnt/m' -type f | wc -l")
   remove=$(timed sh -c "rm -rf '$mnt/m' && sync")
   cd /
-  report create_files_per_s "$(awk -v n="$nfiles" -v t="$create" 'BEGIN { printf "%.0f", n / t }')"
-  report walk_files_per_s "$(awk -v n="$nfiles" -v t="$walk" 'BEGIN { printf "%.0f", n / t }')"
-  report remove_files_per_s "$(awk -v n="$nfiles" -v t="$remove" 'BEGIN { printf "%.0f", n / t }')"
+  report create_files_per_s "$(per_s "$nfiles" "$create")"
+  report walk_files_per_s "$(per_s "$nfiles" "$walk")"
+  report remove_files_per_s "$(per_s "$nfiles" "$remove")"
 }
 
 tree() {

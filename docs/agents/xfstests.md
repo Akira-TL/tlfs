@@ -12,7 +12,7 @@ pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-de
 sudo debootstrap --variant=minbase --components=main,universe --include=$pkgs noble root https://mirrors.tuna.tsinghua.edu.cn/ubuntu
 ```
 
-2. 在 tlfs 仓库根目录执行 `scripts/xfstests.sh setup`：拉取 xfstests 上游源码（已有则复用），打上 `tests/xfstests/tlfs.patch`，复制进根文件系统并在 chroot 里编译，建测试用户 `fsgqa`、`fsgqa2`、`123456-fsgqa`，放入测试机启动脚本，最后打成 `logs/xfstests/root.img`。改了补丁或启动脚本后重跑这一步。
+2. 在 tlfs 仓库根目录执行 `scripts/xfstests.sh setup`：拉取 xfstests 上游源码（已有则复用），打上 `tests/xfstests/tlfs.patch`，复制进根文件系统并在 chroot 里编译，建测试用户 `fsgqa`、`fsgqa2`、`123456-fsgqa`，放入测试机启动脚本，最后打成 `logs/xfstests/root.img`。改了补丁或启动脚本后重跑这一步。只改了根目录里的其他内容（如补装软件包、构建基准的 `/opt/bench`）时，`scripts/xfstests.sh image` 只重建根镜像，不重编 xfstests。
 
 ## 运行
 
