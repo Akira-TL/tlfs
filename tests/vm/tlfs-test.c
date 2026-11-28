@@ -202,6 +202,7 @@ static unsigned long long fsx_state;
 static unsigned char fsx_model[FSX_MAX], fsx_buf[FSX_MAX];
 static unsigned char *fsx_dbuf;
 static long fsx_size;
+static long fsx_max = FSX_MAX;
 static char fsx_log[64][96];
 static unsigned long fsx_step;
 
@@ -220,7 +221,8 @@ static void fsx_note(const char *fmt, long a, long b)
 
 static int fsx_fail(const char *what, long off)
 {
-	fprintf(stderr, "fsx: %s at offset %ld, step %lu, size %ld; last operations:\n", what, off, fsx_step, fsx_size);
+	fprintf(stderr, "fsx: %s (%s) at offset %ld, step %lu, size %ld; last operations:\n", what, strerror(errno),
+		off, fsx_step, fsx_size);
 	for (unsigned long i = fsx_step > 63 ? fsx_step - 63 : 1; i <= fsx_step; i++)
 		fprintf(stderr, "  %s\n", fsx_log[i % 64]);
 	return 1;
@@ -246,7 +248,7 @@ static int fsx_write(int fd)
 {
 	long off, len;
 
-	fsx_span(&off, &len, FSX_MAX, 65536);
+	fsx_span(&off, &len, fsx_max, 65536);
 	for (long i = 0; i < len; i++)
 		fsx_buf[i] = (unsigned char)fsx_rnd();
 	fsx_note("%lu write %ld+%ld", off, len);
@@ -273,7 +275,7 @@ static int fsx_read(int fd)
 
 static int fsx_truncate(int fd)
 {
-	long size = (long)(fsx_rnd() % FSX_MAX);
+	long size = (long)(fsx_rnd() % fsx_max);
 
 	fsx_note("%lu truncate %ld (from %ld)", size, fsx_size);
 	if (ftruncate(fd, size))
@@ -313,11 +315,13 @@ static int fsx_map(int fd, bool write)
 
 static int fsx_direct(int dfd, bool write)
 {
-	long off = (long)(fsx_rnd() % (FSX_MAX / FSX_ALIGN)) * FSX_ALIGN;
+	long off = (long)(fsx_rnd() % ((fsx_max + FSX_ALIGN - 1) / FSX_ALIGN)) * FSX_ALIGN;
 	long len = (long)(1 + fsx_rnd() % 16) * FSX_ALIGN, got;
 
-	if (off + len > FSX_MAX)
-		len = FSX_MAX - off;
+	if (write && off + len > fsx_max)
+		len = (fsx_max - off) / FSX_ALIGN * FSX_ALIGN;
+	if (!len)
+		return 0;
 	fsx_note(write ? "%lu direct write %ld+%ld" : "%lu direct read %ld+%ld", off, len);
 	if (write) {
 		for (long i = 0; i < len; i++)
@@ -350,7 +354,7 @@ static int fsx_falloc(int fd)
 	switch (kind) {
 	case 0:
 	case 2:
-		fsx_span(&off, &len, FSX_MAX, 65536);
+		fsx_span(&off, &len, fsx_max, 65536);
 		mode = (kind ? FALLOC_FL_ZERO_RANGE : 0) | (keep ? FALLOC_FL_KEEP_SIZE : 0);
 		fsx_note(kind ? "%lu zero range %ld+%ld" : "%lu fallocate %ld+%ld", off, len);
 		if (fallocate(fd, mode, off, len))
@@ -386,7 +390,7 @@ static int fsx_falloc(int fd)
 	default:
 		off = fsx_aligned(fsx_size);
 		len = FSX_ALIGN * (1 + (long)(fsx_rnd() % 16));
-		if (off >= fsx_size || fsx_size + len > FSX_MAX)
+		if (off >= fsx_size || fsx_size + len > fsx_max)
 			return 0;
 		fsx_note("%lu insert range %ld+%ld", off, len);
 		if (fallocate(fd, FALLOC_FL_INSERT_RANGE, off, len))
@@ -425,6 +429,8 @@ static int fsx(int argc, char **argv)
 	int fd, dfd, err = 0;
 
 	fsx_state = argc >= 5 ? strtoull(argv[4], NULL, 10) | 1 : 88172645463325252ULL;
+	if (argc >= 7)
+		fsx_max = strtol(argv[6], NULL, 10) < FSX_MAX ? strtol(argv[6], NULL, 10) : FSX_MAX;
 	if (posix_memalign((void **)&fsx_dbuf, FSX_ALIGN, 16 * FSX_ALIGN))
 		return 2;
 	fd = open(argv[2], O_RDWR | O_CREAT | O_TRUNC, 0644);
