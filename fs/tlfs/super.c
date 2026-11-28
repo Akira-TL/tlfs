@@ -17,6 +17,7 @@
 
 struct tlfs_mount_opts {
 	bool discard;
+	bool allow_volatile;
 	unsigned int commit_secs;
 	unsigned int quota;
 };
@@ -344,6 +345,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		return -ENOMEM;
 	fs->sb = sb;
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
+	fs->allow_volatile = ((struct tlfs_mount_opts *)fc->fs_private)->allow_volatile;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
 	spin_lock_init(&fs->moved_lock);
@@ -434,7 +436,7 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
-enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA };
+enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA, OPT_VOLATILE };
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("discard", OPT_DISCARD),
@@ -444,6 +446,7 @@ static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("quota", OPT_USRQUOTA),
 	fsparam_flag("grpquota", OPT_GRPQUOTA),
 	fsparam_flag("prjquota", OPT_PRJQUOTA),
+	fsparam_flag("volatile", OPT_VOLATILE),
 	{}
 };
 
@@ -463,6 +466,8 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		opts->quota |= 1 << GRPQUOTA;
 	else if (opt == OPT_PRJQUOTA)
 		opts->quota |= 1 << PRJQUOTA;
+	else if (opt == OPT_VOLATILE)
+		opts->allow_volatile = true;
 	else
 		opts->discard = opt == OPT_DISCARD;
 	return 0;
@@ -493,6 +498,7 @@ static int tlfs_reconfigure(struct fs_context *fc)
 	if (opts->commit_secs)
 		fs->commit_secs = opts->commit_secs;
 	fs->discard = opts->discard;
+	WRITE_ONCE(fs->allow_volatile, opts->allow_volatile);
 	return err;
 }
 

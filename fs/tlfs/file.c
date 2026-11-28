@@ -908,8 +908,11 @@ static int tlfs_file_release(struct inode *inode, struct file *file)
 static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
 	struct inode *inode = file_inode(file);
-	int err = file_write_and_wait_range(file, start, end);
+	int err;
 
+	if (tlfs_volatile(inode))
+		return 0;
+	err = file_write_and_wait_range(file, start, end);
 	if (!err)
 		err = tlfs_version_seal(inode);
 	if (!err)

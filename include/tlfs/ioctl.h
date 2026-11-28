@@ -9,8 +9,10 @@
 
 #define TLFS_POLICY_FULL	0
 #define TLFS_POLICY_NO_HISTORY	1
+#define TLFS_POLICY_VOLATILE	2
 #define TLFS_POLICY_SET_HERE	1
 #define TLFS_POLICY_IN_PLACE	2
+#define TLFS_POLICY_INACTIVE	4
 
 struct tlfs_policy_arg {
 	__u32 tier;

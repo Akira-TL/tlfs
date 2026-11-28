@@ -25,7 +25,7 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs policy [full|no-history] <file or directory>\n"
+			"       tlfs policy [full|no-history|volatile] <file or directory>\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
@@ -919,6 +919,16 @@ static int cmd_worktree(int argc, char **argv)
 	return usage();
 }
 
+static const char *const tiers[] = { "full", "no-history", "volatile" };
+
+static int tier_of(const char *name)
+{
+	for (int i = 0; i < (int)(sizeof(tiers) / sizeof(*tiers)); i++)
+		if (!strcmp(name, tiers[i]))
+			return i;
+	return -1;
+}
+
 static int cmd_policy(const char *path, const char *tier)
 {
 	struct tlfs_policy_arg arg = { 0 };
@@ -927,14 +937,15 @@ static int cmd_policy(const char *path, const char *tier)
 	if (fd < 0)
 		return 1;
 	if (tier) {
-		arg.tier = !strcmp(tier, "full") ? TLFS_POLICY_FULL : TLFS_POLICY_NO_HISTORY;
+		arg.tier = tier_of(tier);
 		rc = ioctl(fd, TLFS_IOC_SET_POLICY, &arg);
 	} else {
 		rc = ioctl(fd, TLFS_IOC_GET_POLICY, &arg);
 		if (!rc)
-			printf("%s%s%s\n", arg.tier == TLFS_POLICY_FULL ? "full" : "no-history",
+			printf("%s%s%s%s\n", arg.tier < sizeof(tiers) / sizeof(*tiers) ? tiers[arg.tier] : "unknown",
 			       arg.flags & TLFS_POLICY_SET_HERE ? " set-here" : "",
-			       arg.flags & TLFS_POLICY_IN_PLACE ? " in-place" : "");
+			       arg.flags & TLFS_POLICY_IN_PLACE ? " in-place" : "",
+			       arg.flags & TLFS_POLICY_INACTIVE ? " inactive" : "");
 	}
 	if (rc)
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
@@ -1029,7 +1040,7 @@ int main(int argc, char **argv)
 		return cmd_cat_removed(argv[4], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "policy"))
 		return cmd_policy(argv[2], NULL);
-	if (argc == 4 && !strcmp(argv[1], "policy") && (!strcmp(argv[2], "full") || !strcmp(argv[2], "no-history")))
+	if (argc == 4 && !strcmp(argv[1], "policy") && tier_of(argv[2]) >= 0)
 		return cmd_policy(argv[3], argv[2]);
 	return usage();
 }

@@ -14,6 +14,8 @@
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
+#include <tlfs/ioctl.h>
+
 #include "compat.h"
 #include "core/core.h"
 
@@ -110,6 +112,7 @@ struct tlfs_fs {
 	bool shutdown;
 	bool frozen;
 	bool discard;
+	bool allow_volatile;
 	unsigned int commit_secs;
 	struct delayed_work commit_work;
 
@@ -268,6 +271,12 @@ static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 static inline bool tlfs_no_history(struct inode *inode)
 {
 	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || (TLFS_I(inode)->policy & TLFS_POLICY_TIER);
+}
+
+static inline bool tlfs_volatile(struct inode *inode)
+{
+	return (TLFS_I(inode)->policy & TLFS_POLICY_TIER) == TLFS_POLICY_VOLATILE &&
+	       READ_ONCE(TLFS_FS(inode->i_sb)->allow_volatile);
 }
 
 static inline struct tlfs_branch *TLFS_BR(struct inode *inode)

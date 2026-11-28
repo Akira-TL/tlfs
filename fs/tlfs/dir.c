@@ -384,7 +384,7 @@ static int tlfs_readdir(struct file *file, struct dir_context *ctx)
 
 static int tlfs_dir_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-	return tlfs_commit(TLFS_FS(file_inode(file)->i_sb));
+	return tlfs_volatile(file_inode(file)) ? 0 : tlfs_commit(TLFS_FS(file_inode(file)->i_sb));
 }
 
 static int tlfs_dir_open(struct inode *inode, struct file *file)

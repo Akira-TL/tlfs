@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/mount.h>
 #include <linux/slab.h>
-#include <tlfs/ioctl.h>
 
 #include "tlfs.h"
 
@@ -109,8 +108,10 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 	struct walk w = { file, TLFS_BR(inode), arg->tier };
 	int err;
 
-	if (arg->tier > TLFS_POLICY_NO_HISTORY || arg->flags)
+	if (arg->tier > TLFS_POLICY_VOLATILE || arg->flags)
 		return -EINVAL;
+	if (arg->tier == TLFS_POLICY_VOLATILE && !READ_ONCE(w.br->fs->allow_volatile))
+		return -EOPNOTSUPP;
 	if (!inode_owner_or_capable(file_mnt_idmap(file), inode))
 		return -EPERM;
 	err = mnt_want_write_file(file);
@@ -138,12 +139,13 @@ long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_a
 {
 	struct inode *inode = file_inode(file);
 	struct tlfs_policy_arg arg = { 0 };
-	u16 policy = READ_ONCE(TLFS_I(inode)->policy);
+	u16 policy = READ_ONCE(TLFS_I(inode)->policy), tier = policy & TLFS_POLICY_TIER;
 
 	if (cmd == TLFS_IOC_SET_POLICY)
 		return copy_from_user(&arg, uarg, sizeof(arg)) ? -EFAULT : set_policy(file, &arg);
-	arg.tier = tlfs_no_history(inode) ? TLFS_POLICY_NO_HISTORY : TLFS_POLICY_FULL;
+	arg.tier = tier ?: tlfs_no_history(inode) ? TLFS_POLICY_NO_HISTORY : TLFS_POLICY_FULL;
 	arg.flags = (policy & TLFS_POLICY_LOCAL ? TLFS_POLICY_SET_HERE : 0) |
-		    (TLFS_I(inode)->flags & FS_NOCOW_FL ? TLFS_POLICY_IN_PLACE : 0);
+		    (TLFS_I(inode)->flags & FS_NOCOW_FL ? TLFS_POLICY_IN_PLACE : 0) |
+		    (tier == TLFS_POLICY_VOLATILE && !tlfs_volatile(inode) ? TLFS_POLICY_INACTIVE : 0);
 	return copy_to_user(uarg, &arg, sizeof(arg)) ? -EFAULT : 0;
 }
