@@ -1,3 +1,4 @@
+grep -qw tlfs /proc/filesystems || { echo "FUZZ tlfs is not loaded"; exit 1; }
 dev=/dev/vdc
 mnt=/mnt/scratch
 first=${TLFS_FUZZ_FIRST:-1}
