@@ -307,6 +307,19 @@ struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino)
 	return ilookup5(br->fs->sb, inode_hash(br, ino), same_inode, &id);
 }
 
+struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino)
+{
+	struct inode_id id = { br, ino };
+	struct inode *inode;
+
+	rcu_read_lock();
+	inode = find_inode_rcu(br->fs->sb, inode_hash(br, ino), same_inode, &id);
+	if (inode)
+		inode = igrab(inode);
+	rcu_read_unlock();
+	return inode;
+}
+
 bool tlfs_in_memory(struct tlfs_branch *br, u64 ino)
 {
 	struct inode_id id = { br, ino };

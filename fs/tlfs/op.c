@@ -523,5 +523,6 @@ void tlfs_delayed_free(struct tlfs_branch *br)
 	xa_destroy(&br->delayed);
 	br->ndelayed = 0;
 	tlfs_dir_pending_free(br);
+	tlfs_namelog_reset(br);
 }
 

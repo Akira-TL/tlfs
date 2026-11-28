@@ -1004,6 +1004,29 @@ static void compare_refcounts(struct checker *c)
 		       (unsigned long long)c->generation + 1, c->sp.all_suspect ? "all" : "some");
 }
 
+static bool record_ok(u16 type, const void *payload, u16 len)
+{
+	switch (type) {
+	case TLFS_LOG_INODE:
+		return len == sizeof(struct tlfs_inode_item);
+	case TLFS_LOG_DROP_EXTENTS:
+		return true;
+	case TLFS_LOG_EXTENTS:
+		return len % sizeof(struct tlfs_log_extent) == 0;
+	case TLFS_LOG_VERSION:
+		return len == sizeof(struct tlfs_log_version);
+	case TLFS_LOG_DROP_ITEMS:
+		return len == sizeof(struct tlfs_log_drop_items);
+	case TLFS_LOG_ITEM:
+		return len >= sizeof(struct tlfs_log_item) && len - sizeof(struct tlfs_log_item) <= TLFS_MAX_ITEM;
+	case TLFS_LOG_DIR_OP:
+		return len >= sizeof(struct tlfs_log_dir_op) &&
+		       len - sizeof(struct tlfs_log_dir_op) == le16_to_cpu(((const struct tlfs_log_dir_op *)payload)->len);
+	default:
+		return false;
+	}
+}
+
 static bool log_records_ok(const u8 *block, unsigned int *records)
 {
 	u32 used = le32_to_cpu(((const struct tlfs_log_block *)block)->used);
@@ -1019,10 +1042,7 @@ static bool log_records_ok(const u8 *block, unsigned int *records)
 			return false;
 		type = le16_to_cpu(rec->type);
 		len = le16_to_cpu(rec->len);
-		if (used - pos - sizeof(*rec) < len || type < TLFS_LOG_INODE || type > TLFS_LOG_VERSION ||
-		    (type == TLFS_LOG_VERSION && len != sizeof(struct tlfs_log_version)) ||
-		    (type == TLFS_LOG_INODE && len != sizeof(struct tlfs_inode_item)) ||
-		    (type == TLFS_LOG_EXTENTS && len % sizeof(struct tlfs_log_extent)))
+		if (used - pos - sizeof(*rec) < len || !record_ok(type, rec + 1, len))
 			return false;
 		pos += sizeof(*rec) + len;
 		(*records)++;

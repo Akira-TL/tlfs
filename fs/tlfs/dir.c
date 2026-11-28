@@ -232,6 +232,8 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 		err = delay_index(op, ikey.objectid, ikey.offset, buf + size, len);
 	if (err)
 		return err;
+	tlfs_namelog_dirent(op, TLFS_DIR_OP_ADD, dir, buf + size, len,
+			    S_ISDIR(inode->i_mode) && (inode_state_read_once(inode) & I_NEW) ? inode : NULL);
 	TLFS_I(dir)->dir_seq++;
 	dir->i_size += name->len;
 	return 0;
@@ -247,6 +249,7 @@ static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr
 	if (err)
 		return err == -ENOENT ? -EUCLEAN : err;
 	len = tlfs_dirent_size(name->len);
+	tlfs_namelog_dirent(op, TLFS_DIR_OP_DEL, dir, buf + at, len, NULL);
 	memmove(buf + at, buf + at + len, size - at - len);
 	size -= len;
 	err = size ? tlfs_op_put(op, &hkey, buf, size, true) : tlfs_op_delete(op, &hkey);
@@ -529,10 +532,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		touch(dir);
 		err = tlfs_op_write_inode(&op, dir, false);
 	}
-	if (!err) {
+	if (!err)
 		tlfs_br_add(op.br, &op.br->inode_count, 1);
-		names_changed(&op, inode);
-	}
 	err = tlfs_op_end(&op, err);
 	if (err)
 		goto fail;
@@ -673,7 +674,6 @@ int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	} else {
 		drop_nlink(inode);
 	}
-	names_changed(op, inode);
 	inode_set_ctime_current(inode);
 	touch(dir);
 	err = tlfs_op_write_inode(op, inode, false);
@@ -698,7 +698,6 @@ int tlfs_op_link_name(struct tlfs_op *op, struct inode *dir, const struct qstr *
 		inc_nlink(inode);
 	else
 		set_nlink(inode, 1);
-	names_changed(op, inode);
 	inode_set_ctime_current(inode);
 	touch(dir);
 	err = tlfs_op_write_inode(op, inode, false);
@@ -724,7 +723,6 @@ int tlfs_op_merge_add(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	} else {
 		inc_nlink(inode);
 	}
-	names_changed(op, inode);
 	inode_set_ctime_current(inode);
 	touch(dir);
 	err = tlfs_op_write_inode(op, inode, false);
@@ -744,7 +742,6 @@ int tlfs_op_merge_move_out(struct tlfs_op *op, struct inode *dir, const struct q
 		drop_nlink(dir);
 	else
 		drop_nlink(inode);
-	names_changed(op, inode);
 	touch(dir);
 	err = tlfs_op_write_inode(op, inode, false);
 	return err ? err : tlfs_op_write_inode(op, dir, false);
@@ -870,8 +867,6 @@ static int do_rename(struct tlfs_op *op, struct inode *old_dir, const struct qst
 	inode_set_ctime_current(old);
 	if (new)
 		inode_set_ctime_current(new);
-	names_changed(op, old);
-	names_changed(op, new);
 	touch(old_dir);
 	touch(new_dir);
 	if (new && !new->i_nlink) {

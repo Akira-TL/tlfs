@@ -14,7 +14,8 @@
 
 #define TLFS_FEATURE_COMPAT_SUPP	0ULL
 #define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
-#define TLFS_FEATURE_INCOMPAT_SUPP	0ULL
+#define TLFS_FEATURE_INCOMPAT_NAME_LOG	(1ULL << 0)
+#define TLFS_FEATURE_INCOMPAT_SUPP	TLFS_FEATURE_INCOMPAT_NAME_LOG
 
 #define TLFS_BLOCK_SHIFT	12
 #define TLFS_BLOCK_SIZE		(1U << TLFS_BLOCK_SHIFT)
@@ -462,6 +463,39 @@ struct tlfs_snapshot {
 struct tlfs_log_version {
 	__le64 version;
 	struct tlfs_version_item item;
+};
+
+#define TLFS_LOG_DROP_ITEMS	5
+#define TLFS_LOG_ITEM		6
+#define TLFS_LOG_DIR_OP		7
+
+#define TLFS_DROP_KEEP_DIR	1
+
+struct tlfs_log_drop_items {
+	__le32 flags;
+	__le32 reserved;
+};
+
+struct tlfs_log_item {
+	struct tlfs_disk_key key;
+} __attribute__((__packed__));
+
+#define TLFS_DIR_OP_ADD		1
+#define TLFS_DIR_OP_DEL		2
+#define TLFS_DIR_OP_NOTE	3
+
+struct tlfs_log_dir_op {
+	__le64 id;
+	__le64 dir;
+	__le64 index;
+	__le64 dir_seq;
+	__le64 changes;
+	struct tlfs_timespec mtime;
+	struct tlfs_timespec ctime;
+	__u8 kind;
+	__u8 birth;
+	__le16 len;
+	__le32 reserved;
 };
 
 struct tlfs_branch_item {

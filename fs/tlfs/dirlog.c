@@ -57,6 +57,9 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	size = sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2);
 	key = (struct tlfs_key){ dir->i_ino, TLFS_DIRLOG_KEY, td->changes + 1 };
 	err = tlfs_op_put(op, &key, c, size, false);
+	if (!err)
+		tlfs_namelog_note(op, dir, key.offset, c, size, i1 ? i1->i_ino : 0, i2 ? i2->i_ino : 0,
+				  removed ? removed->i_ino : 0);
 	kfree(c);
 	if (err)
 		return err;

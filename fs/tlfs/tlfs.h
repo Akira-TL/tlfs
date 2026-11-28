@@ -74,6 +74,8 @@ struct tlfs_branch {
 	struct xarray delayed;
 	struct xarray dir_pending;
 	unsigned int npending_dirents;
+	struct list_head name_ops;
+	unsigned int nname_ops;
 	struct xarray orphans;
 	struct mutex delayed_lock;
 	unsigned int ndelayed;
@@ -126,6 +128,7 @@ struct tlfs_fs {
 	u64 rc_pages;
 	u64 data_start;
 	u64 next_ino;
+	u64 next_name_op;
 	u64 next_group;
 	u64 next_conflict;
 	u64 next_snapshot;
@@ -338,6 +341,7 @@ int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visi
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino);
+struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino);
 bool tlfs_in_memory(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlfs_inode_item *it, u64 parent);
 struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t mode, dev_t rdev);
@@ -353,6 +357,11 @@ int tlfs_op_flush_dir_index(struct tlfs_op *op, u64 dir);
 int tlfs_op_flush_all_dir_index(struct tlfs_op *op);
 int tlfs_dir_settle(struct inode *dir);
 void tlfs_dir_pending_free(struct tlfs_branch *br);
+void tlfs_namelog_dirent(struct tlfs_op *op, u8 kind, struct inode *dir, const void *dirent, u16 len,
+			 struct inode *born);
+void tlfs_namelog_note(struct tlfs_op *op, struct inode *dir, u64 change, const void *item, u16 size, u64 ino1,
+		       u64 ino2, u64 removed);
+void tlfs_namelog_reset(struct tlfs_branch *br);
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
 int tlfs_op_put_orphan(struct tlfs_op *op, u64 ino);
 bool tlfs_orphaned(struct tlfs_branch *br, struct tlfs_op *op, u64 ino);
