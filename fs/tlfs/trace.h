@@ -90,6 +90,20 @@ TRACE_EVENT(tlfs_log_inode,
 		  __entry->ret, __entry->ns)
 );
 
+TRACE_EVENT(tlfs_tx_wait,
+	TP_PROTO(dev_t dev, u64 start),
+	TP_ARGS(dev, start),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ns)
+	),
+	TP_fast_assign(
+		__entry->dev = dev;
+		__entry->ns = TLFS_TRACE_SINCE(start);
+	),
+	TP_printk("dev %d:%d ns %llu", MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ns)
+);
+
 TRACE_EVENT(tlfs_endio_batch,
 	TP_PROTO(dev_t dev, u64 branch, unsigned int count, u64 start),
 	TP_ARGS(dev, branch, count, start),

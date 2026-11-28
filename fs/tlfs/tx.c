@@ -283,7 +283,12 @@ int tlfs_tx_begin(struct tlfs_fs *fs)
 {
 	if (!READ_ONCE(fs->merging) && tlfs_space_tight(fs))
 		tlfs_commit(fs);
-	down_read(&fs->commit_lock);
+	if (!down_read_trylock(&fs->commit_lock)) {
+		u64 start = TLFS_TRACE_START(tlfs_tx_wait);
+
+		down_read(&fs->commit_lock);
+		trace_tlfs_tx_wait(fs->sb->s_dev, start);
+	}
 	if (READ_ONCE(fs->shutdown)) {
 		up_read(&fs->commit_lock);
 		return -EIO;

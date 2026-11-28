@@ -40,6 +40,7 @@
 | `tlfs:tlfs_commit` | 每次调用事务提交（含没有改动直接返回的） | 提交后的代数、返回值、`ns` |
 | `tlfs:tlfs_log_inode` | 单文件 `fsync` 日志（退回完整提交时也计，耗时含那次提交） | inode 号、返回值、`ns` |
 | `tlfs:tlfs_endio_batch` | 回写完成后一批区段落树 | 分支、这一批的条数、`ns` |
+| `tlfs:tlfs_tx_wait` | 操作开始时等提交锁（只在真的要等时触发，次数就是等待次数） | `ns` 为等待时长 |
 
 用法：
 
