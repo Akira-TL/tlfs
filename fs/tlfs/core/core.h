@@ -67,6 +67,7 @@ unsigned int tlfs_node_level(const void *block);
 void tlfs_node_key(const void *block, unsigned int slot, struct tlfs_key *key);
 u64 tlfs_node_child(const void *block, unsigned int slot);
 u64 tlfs_node_child_gen(const void *block, unsigned int slot);
+void tlfs_node_remove_ptr(void *block, unsigned int slot);
 const void *tlfs_item_data(const void *block, unsigned int slot, u16 *size);
 int tlfs_node_search(const void *block, const struct tlfs_key *key, unsigned int *slot);
 

@@ -1,9 +1,140 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "image.h"
 #include "repair.h"
+
+void fixes_add(struct fixes *x, const struct fix *f)
+{
+	if (x->n == x->cap) {
+		x->cap = x->cap ? 2 * x->cap : 64;
+		x->f = realloc(x->f, x->cap * sizeof(*x->f));
+		if (!x->f) {
+			printf("out of memory\n");
+			exit(2);
+		}
+	}
+	x->f[x->n++] = *f;
+}
+
+static int put(struct image *img, const struct tlfs_key *key, const void *data, u16 size)
+{
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, key, data, size, true);
+}
+
+static int drop(struct image *img, const struct tlfs_key *key)
+{
+	int err = tlfs_tree_delete(&image_tx_ops, img, img->generation, &img->main, key);
+
+	return err == -ENOENT ? 0 : err;
+}
+
+static int lookup(struct image *img, const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return tlfs_tree_lookup(&image_block_ops, img, img->main.bnr, img->main.level, key, out, room, size);
+}
+
+static int remove_name(struct image *img, const struct fix *f)
+{
+	struct tlfs_key key = { f->key.objectid, TLFS_DIRENT_KEY, tlfs_name_hash(f->name, f->len) };
+	u8 buf[TLFS_MAX_ITEM];
+	u16 size, at, n = tlfs_dirent_size(f->len);
+	int err = lookup(img, &key, buf, sizeof(buf), &size);
+
+	if (!err && !tlfs_dirent_find(buf, size, f->name, f->len, &at)) {
+		memmove(buf + at, buf + at + n, size - at - n);
+		size -= n;
+		err = size ? put(img, &key, buf, size) : drop(img, &key);
+	}
+	if (err && err != -ENOENT)
+		return err;
+	key = (struct tlfs_key){ f->key.objectid, TLFS_DIRINDEX_KEY, f->index };
+	return drop(img, &key);
+}
+
+static int drop_object(struct image *img, u64 objectid)
+{
+	struct tlfs_key after = { objectid, 0, 0 }, key;
+	u8 buf[TLFS_MAX_ITEM];
+	u16 size;
+	int err;
+
+	while (!(err = tlfs_tree_next(&image_block_ops, img, img->main.bnr, img->main.level, &after, &key, buf,
+				      sizeof(buf), &size)) &&
+	       key.objectid == objectid) {
+		err = drop(img, &key);
+		if (err)
+			return err;
+		after = key;
+	}
+	return err == -ENOENT || !err ? 0 : err;
+}
+
+static int fix_inode(struct image *img, const struct fix *f)
+{
+	struct tlfs_key key = { f->ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item it;
+	u16 size;
+	int err = lookup(img, &key, &it, sizeof(it), &size);
+
+	if (err || size != sizeof(it))
+		return err ?: -EUCLEAN;
+	it.nlink = cpu_to_le32(f->kind == FIX_ORPHAN ? 0 : (u32)f->nlink);
+	if (f->kind == FIX_INODE) {
+		it.size = cpu_to_le64(f->size);
+		it.dir_seq = cpu_to_le64(f->dir_seq);
+	}
+	err = put(img, &key, &it, sizeof(it));
+	if (!err && f->kind == FIX_ORPHAN) {
+		__le64 value = cpu_to_le64(f->ino);
+
+		key = (struct tlfs_key){ TLFS_ORPHAN_OBJECTID, TLFS_ORPHAN_KEY, f->ino };
+		err = put(img, &key, &value, sizeof(value));
+	}
+	return err;
+}
+
+static int apply(struct image *img, const struct fix *f)
+{
+	u8 de[sizeof(struct tlfs_dirent) + TLFS_NAME_LEN];
+
+	switch (f->kind) {
+	case FIX_REMOVE_NAME:
+		return remove_name(img, f);
+	case FIX_DELETE_KEY:
+		return drop(img, &f->key);
+	case FIX_DROP_OBJECT:
+		return drop_object(img, f->key.objectid);
+	case FIX_PUT_HISTORY:
+		return put(img, &f->key, &(struct tlfs_history_item){ cpu_to_le64(f->ino), cpu_to_le64(f->index) },
+			   sizeof(struct tlfs_history_item));
+	case FIX_PUT_INDEX:
+		tlfs_dirent_fill(de, f->ino, f->index, f->type, f->name, f->len);
+		return put(img, &(struct tlfs_key){ f->key.objectid, TLFS_DIRINDEX_KEY, f->index }, de,
+			   tlfs_dirent_size(f->len));
+	default:
+		return fix_inode(img, f);
+	}
+}
+
+int repair_namespace(const char *path, const struct fixes *x)
+{
+	struct image img;
+	int err = image_open(&img, path, false);
+
+	for (size_t i = 0; !err && i < x->n; i++)
+		err = apply(&img, &x->f[i]);
+	if (!err)
+		err = image_commit(&img);
+	image_close(&img);
+	if (err)
+		printf("cannot apply %zu namespace repair(s) (%d)\n", x->n, err);
+	else
+		printf("applied %zu namespace repair(s)\n", x->n);
+	return err;
+}
 
 static int drop_backrefs(struct image *img)
 {

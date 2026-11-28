@@ -37,6 +37,9 @@ struct checker {
 	bool amb_overflow;
 	struct backrefs backrefs;
 	struct branch_counts *counts;
+	struct fixes fixes;
+	u64 branch;
+	bool pruned;
 	size_t ncounts;
 	size_t cap_counts;
 };
@@ -205,28 +208,47 @@ static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
 	return NULL;
 }
 
-static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *lo, const struct tlfs_key *hi,
+static void prune(struct checker *c, u64 bnr, u8 *block, unsigned int slot)
+{
+	u64 child = tlfs_node_child(block, slot);
+
+	tlfs_node_remove_ptr(block, slot);
+	tlfs_block_seal(block);
+	for (u64 copy = 0; copy < c->node_blocks; copy++)
+		if (write_block(c->fd, bnr + copy, block))
+			return report(c, bnr + copy, "cannot rewrite it");
+	printf("block %llu: removed the pointer to block %llu, lost in every copy\n", (unsigned long long)bnr,
+	       (unsigned long long)child);
+	c->fixed++;
+	c->pruned = true;
+}
+
+static bool walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *lo, const struct tlfs_key *hi,
 		 void (*leaf)(struct checker *, u64, const void *))
 {
 	u8 *block;
 	const char *problem;
 	unsigned int n;
+	bool ok = false;
 
 	if (bnr < c->data_start || bnr > c->total - c->node_blocks) {
 		report(c, bnr, "pointer outside the data area");
-		return;
+		return false;
 	}
 	space_add(&c->sp, bnr, c->node_blocks);
 	if (!space_first_visit(&c->sp, bnr))
-		return;
+		return true;
 	block = malloc(TLFS_BLOCK_SIZE);
-	if (!block)
-		return report(c, bnr, "out of memory");
+	if (!block) {
+		report(c, bnr, "out of memory");
+		return false;
+	}
 	problem = read_node(c, bnr, level, block);
 	if (problem) {
 		report(c, bnr, problem);
 		goto out;
 	}
+	ok = true;
 	n = tlfs_node_nritems(block);
 	for (unsigned int i = 0; i < n; i++) {
 		struct tlfs_key k;
@@ -244,8 +266,12 @@ static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 			tlfs_node_key(block, i, &k);
 			if (i + 1 < n)
 				tlfs_node_key(block, i + 1, &next);
-			walk(c, tlfs_node_child(block, i), (int)tlfs_node_level(block) - 1, i ? &k : lo,
-			     i + 1 < n ? &next : hi, leaf);
+			if (!walk(c, tlfs_node_child(block, i), (int)tlfs_node_level(block) - 1, i ? &k : lo,
+				  i + 1 < n ? &next : hi, leaf) &&
+			    c->repair && n > 1) {
+				prune(c, bnr, block, i--);
+				n--;
+			}
 		}
 	} else {
 		leaf_refs(c, bnr, block);
@@ -254,6 +280,7 @@ static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 	}
 out:
 	free(block);
+	return ok;
 }
 
 struct ns_inode {
@@ -354,6 +381,22 @@ static void report_ino(struct checker *c, u64 ino, const char *what)
 {
 	printf("inode %llu: %s\n", (unsigned long long)ino, what);
 	c->problems++;
+}
+
+static void plan(struct checker *c, struct fix f)
+{
+	if (c->repair && c->branch == TLFS_MAIN_BRANCH)
+		fixes_add(&c->fixes, &f);
+}
+
+static void plan_history_drop(struct checker *c, u64 seq)
+{
+	plan(c, (struct fix){ .kind = FIX_DELETE_KEY, .key = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq } });
+}
+
+static void plan_drop(struct checker *c, u64 objectid)
+{
+	plan(c, (struct fix){ .kind = FIX_DROP_OBJECT, .key = { objectid, 0, 0 } });
 }
 
 static void *grow(void *array, size_t *cap, size_t n, size_t each)
@@ -732,6 +775,7 @@ static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 	    le64_to_cpu(ext->blocks) > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
 	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
 		report_ino(ns->c, key->objectid, "item without an inode");
+		plan_drop(ns->c, key->objectid);
 		return;
 	}
 	ns->history_sum += le64_to_cpu(ext->blocks);
@@ -764,22 +808,46 @@ struct counts {
 	u64 lines;
 };
 
+static bool dropping(const struct checker *c, u64 objectid)
+{
+	for (size_t i = 0; i < c->fixes.n; i++)
+		if (c->fixes.f[i].kind == FIX_DROP_OBJECT && c->fixes.f[i].key.objectid == objectid)
+			return true;
+	return false;
+}
+
+static void plan_history_index(struct ns *ns)
+{
+	for (size_t i = 0; i < ns->nirefs; i++)
+		plan_history_drop(ns->c, ns->irefs[i].seq);
+	for (size_t i = 0; i < ns->nvrefs; i++)
+		if (!dropping(ns->c, ns->vrefs[i].ino))
+			plan(ns->c, (struct fix){ .kind = FIX_PUT_HISTORY,
+						  .key = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, ns->vrefs[i].seq },
+						  .ino = ns->vrefs[i].ino, .index = ns->vrefs[i].version });
+}
+
 static void check_index(struct ns *ns, const struct counts *want)
 {
 	const struct tlfs_super *sb = &ns->c->sb;
 	char what[96];
 
+	bool rebuild = ns->nvrefs != ns->nirefs;
+
 	sort_items(ns->vrefs, ns->nvrefs, sizeof(struct vref), by_seq);
-	if (ns->nvrefs != ns->nirefs)
+	if (rebuild)
 		report(ns->c, 0, "history index and version items disagree in number");
 	for (size_t i = 0; i < ns->nvrefs && i < ns->nirefs; i++) {
 		const struct vref *v = &ns->vrefs[i], *x = &ns->irefs[i];
 
 		if (v->seq != x->seq || v->ino != x->ino || v->version != x->version) {
 			report_ino(ns->c, v->ino, "version is missing from the history index");
+			rebuild = true;
 			break;
 		}
 	}
+	if (rebuild)
+		plan_history_index(ns);
 	if (ns->nvrefs && ns->vrefs[ns->nvrefs - 1].seq >= le64_to_cpu(sb->next_seq))
 		report(ns->c, TLFS_SB_FIRST, "version sequence number not below the superblock counter");
 	if (ns->line_sum != want->lines) {
@@ -809,8 +877,10 @@ static void check_histories(struct ns *ns)
 			report_ino(ns->c, ns->histories[i], "history object shared by two versions");
 	for (size_t i = 0; i < ns->nloose; i++)
 		if (!find_item(&ns->loose[i], ns->histories, ns->nhistories, sizeof(u64), by_u64) ||
-		    find_inode(ns, ns->loose[i]))
+		    find_inode(ns, ns->loose[i])) {
 			report_ino(ns->c, ns->loose[i], "item without an inode");
+			plan_drop(ns->c, ns->loose[i]);
+		}
 }
 
 static void collect(struct ns *ns, u64 root, unsigned int level)
@@ -907,6 +977,28 @@ static bool same_entry(const struct ns_entry *a, const struct ns_entry *b)
 	       a->len == b->len && !memcmp(a->name, b->name, a->len);
 }
 
+static void plan_directory(struct checker *c, const struct ns_inode *n)
+{
+	u64 seq = n->dir_seq > n->max_index ? n->dir_seq : n->max_index + 1;
+
+	plan(c, (struct fix){ .kind = FIX_INODE, .ino = n->ino, .nlink = 2 + n->subdirs, .size = n->names,
+			      .dir_seq = seq });
+}
+
+static void plan_entry(struct checker *c, enum fix_kind kind, const struct ns_entry *e)
+{
+	struct fix f = { .kind = kind, .key = { e->dir, 0, 0 }, .len = e->len, .ino = e->ino, .index = e->index,
+			 .type = e->type };
+
+	memcpy(f.name, e->name, e->len);
+	plan(c, f);
+}
+
+static void plan_index_drop(struct checker *c, const struct ns_entry *e)
+{
+	plan(c, (struct fix){ .kind = FIX_DELETE_KEY, .key = { e->dir, TLFS_DIRINDEX_KEY, e->index } });
+}
+
 static void match_entries(struct ns *ns)
 {
 	size_t i = 0, j = 0;
@@ -917,12 +1009,16 @@ static void match_entries(struct ns *ns)
 		int cmp = i == ns->nhash ? 1 : j == ns->nindex ? -1 : by_dir_index(&ns->by_hash[i], &ns->by_index[j]);
 
 		if (cmp < 0) {
-			report_ino(ns->c, ns->by_hash[i++].dir, "directory entry without an index item");
+			report_ino(ns->c, ns->by_hash[i].dir, "directory entry without an index item");
+			plan_entry(ns->c, FIX_PUT_INDEX, &ns->by_hash[i++]);
 		} else if (cmp > 0) {
-			report_ino(ns->c, ns->by_index[j++].dir, "directory index item without an entry");
+			report_ino(ns->c, ns->by_index[j].dir, "directory index item without an entry");
+			plan_index_drop(ns->c, &ns->by_index[j++]);
 		} else {
-			if (!same_entry(&ns->by_hash[i], &ns->by_index[j]))
+			if (!same_entry(&ns->by_hash[i], &ns->by_index[j])) {
 				report_ino(ns->c, ns->by_hash[i].dir, "directory entry and index item disagree");
+				plan_entry(ns->c, FIX_PUT_INDEX, &ns->by_hash[i]);
+			}
 			i++;
 			j++;
 		}
@@ -944,6 +1040,7 @@ static void count_references(struct ns *ns)
 			dir->max_index = e->index;
 		if (!target) {
 			report_ino(ns->c, e->dir, "directory entry points to a missing inode");
+			plan_entry(ns->c, FIX_REMOVE_NAME, e);
 			continue;
 		}
 		if (e->type != ((target->mode & S_IFMT) >> 12))
@@ -1009,13 +1106,17 @@ static void check_inodes(struct ns *ns)
 		if (n->retired && !n->orphan)
 			ns->history_sum += n->extent_blocks;
 		if (!n->nlink) {
-			if (!n->orphan && !n->retired)
+			if (!n->orphan && !n->retired) {
 				report_ino(ns->c, n->ino, "unlinked inode without an orphan record");
+				plan(ns->c, (struct fix){ .kind = FIX_ORPHAN, .ino = n->ino });
+			}
 			if (n->refs)
 				report_ino(ns->c, n->ino, "unlinked inode still has directory entries");
 			continue;
 		}
 		if ((n->mode & S_IFMT) == S_IFDIR) {
+			if (n->nlink != 2 + n->subdirs || n->size != n->names || n->dir_seq <= n->max_index)
+				plan_directory(ns->c, n);
 			if (n->nlink != 2 + n->subdirs) {
 				snprintf(what, sizeof(what), "link count %u, expected %u", n->nlink, 2 + n->subdirs);
 				report_ino(ns->c, n->ino, what);
@@ -1035,7 +1136,9 @@ static void check_inodes(struct ns *ns)
 				report_ino(ns->c, n->ino, "system inode is linked or not a regular file");
 		} else if (!n->refs) {
 			report_ino(ns->c, n->ino, "isolated inode");
+			plan(ns->c, (struct fix){ .kind = FIX_ORPHAN, .ino = n->ino });
 		} else if (n->nlink != n->refs) {
+			plan(ns->c, (struct fix){ .kind = FIX_NLINK, .ino = n->ino, .nlink = n->refs });
 			snprintf(what, sizeof(what), "link count %u, referenced %u times", n->nlink, n->refs);
 			report_ino(ns->c, n->ino, what);
 		}
@@ -1061,14 +1164,24 @@ static int by_oid(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+static void plan_lineage(struct ns *ns, u64 oid)
+{
+	plan_drop(ns->c, oid);
+	for (size_t i = 0; i < ns->nirefs; i++)
+		if (ns->irefs[i].ino == oid)
+			plan_history_drop(ns->c, ns->irefs[i].seq);
+}
+
 static void check_lineages(struct ns *ns)
 {
 	for (size_t i = 0; i < ns->nlineages; i++) {
 		const struct ns_lineage *l = &ns->lineages[i];
 		const struct ns_inode *n = l->head ? find_inode(ns, l->owner) : NULL;
 
-		if (!n || n->lineage != l->oid)
+		if (!n || n->lineage != l->oid) {
 			report_ino(ns->c, l->oid, "versions without a file that owns them");
+			plan_lineage(ns, l->oid);
+		}
 		else if (l->seen_versions != n->versions)
 			report_count(ns->c, n->ino, "version count %llu, version items end at %llu", n->versions,
 				     l->seen_versions);
@@ -1120,6 +1233,8 @@ static void check_snapshots(struct ns *ns)
 static void check_namespace(struct checker *c, u64 branch, u64 root, unsigned int level, const struct counts *want)
 {
 	struct ns ns = { .c = c };
+
+	c->branch = branch;
 
 	collect(&ns, root, level);
 	if (ns.ninodes != want->inodes) {
@@ -1409,6 +1524,7 @@ static void finish(struct checker *c)
 	backrefs_free(&c->backrefs);
 	free(c->counts);
 	free(c->amb);
+	free(c->fixes.f);
 	if (c->fd >= 0)
 		close(c->fd);
 }
@@ -1503,6 +1619,18 @@ int main(int argc, char **argv)
 		finish(&c);
 		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = fixed };
 		printf("checking again with the kept copies\n");
+		rc = check(&c, path);
+	}
+	for (int round = 0; !rc && c.repair && c.problems > c.fixed && (c.fixes.n || c.pruned) && !c.log_pending &&
+			    round < 3;
+	     round++) {
+		unsigned int fixed = c.fixed + c.fixes.n;
+
+		if (c.fixes.n && repair_namespace(path, &c.fixes))
+			break;
+		finish(&c);
+		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = fixed };
+		printf("checking again after the namespace repairs\n");
 		rc = check(&c, path);
 	}
 	if (!rc && rebuild(&c, path)) {

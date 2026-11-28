@@ -20,6 +20,15 @@ mount -t tlfs "$DISK" "$MNT" || fail "mount after repair failed"
 expect_eq "$(cat "$MNT/d/f300")" "file 300" "a file after repair"
 echo new >"$MNT/d/new" && umount "$MNT" || fail "writing after repair failed"
 
+set -- $(tlfs-debug nodes "$DISK" | awk '$2 == 0 { print $1 }' | sed -n '4p')
+flip $((4096 * $1 + 3000))
+flip $((4096 * ($1 + 1) + 3000))
+fsck.tlfs -y "$DISK" >/tmp/fsck.out
+grep -q "removed the pointer to block $1" /tmp/fsck.out || { cat /tmp/fsck.out; fail "the lost leaf was not removed"; }
+fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "not clean after losing both copies of a leaf"; }
+mount -t tlfs "$DISK" "$MNT" && ls "$MNT/d" >/dev/null && echo again >"$MNT/d/again" && umount "$MNT" ||
+	fail "using the volume after losing a leaf failed"
+
 DISK=/dev/vdb
 fresh
 mount -t tlfs "$DISK" "$MNT" && mkdir -p "$MNT/a/b" || fail "mount of the fuzz volume failed"
@@ -34,9 +43,7 @@ while [ $seed -le 20 ]; do
 	tlfs-test copy-direct "$DISK" /dev/vda || fail "copying for seed $seed failed"
 	blocks=$(tlfs-fuzz /dev/vda $seed | awk '{ print $5 }' | sort -n)
 	[ -n "$blocks" ] || fail "seed $seed damaged nothing"
-	if ! echo "$blocks" | awk 'NR > 1 && $1 == last + 1 { pair = 1 } { last = $1 } END { exit !pair }'; then
-		fsck.tlfs -y /dev/vda >/tmp/fsck.out
-		fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after repair"; }
-	fi
+	fsck.tlfs -y /dev/vda >/tmp/fsck.out
+	fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after repair"; }
 	seed=$((seed + 1))
 done

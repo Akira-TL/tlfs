@@ -336,7 +336,7 @@ static void ptr_insert(void *block, unsigned int slot, const struct tlfs_key *ke
 	hdr(block)->nritems = cpu_to_le16(n + 1);
 }
 
-static void ptr_remove(void *block, unsigned int slot)
+void tlfs_node_remove_ptr(void *block, unsigned int slot)
 {
 	struct tlfs_key_ptr *p = node_ptrs(block);
 	unsigned int n = tlfs_node_nritems(block);
@@ -416,7 +416,7 @@ static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsig
 	if (fits) {
 		memset(b, 0, TLFS_BLOCK_SIZE);
 		err = tx->ops->ref(tx->ctx, bbnr, -1);
-		ptr_remove(parent, right);
+		tlfs_node_remove_ptr(parent, right);
 	}
 out:
 	tx->ops->put(tx->ctx, ah);
@@ -694,7 +694,7 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 		goto out;
 	if (child.empty) {
 		err = tx->ops->ref(tx->ctx, child.bnr, -1);
-		ptr_remove(me.block, me.slot);
+		tlfs_node_remove_ptr(me.block, me.slot);
 	} else {
 		ptr_set(me.block, me.slot, &child.first, child.bnr, tx->generation);
 		if (child.split && tlfs_node_nritems(me.block) == TLFS_PTRS_PER_NODE) {
