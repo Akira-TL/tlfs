@@ -473,6 +473,7 @@ void tlfs_csum_forget(struct tlfs_fs *fs, u64 bnr);
 u64 *tlfs_csum_fetch(struct tlfs_fs *fs, u64 bnr, unsigned int count);
 bool tlfs_csum_ok(u64 sum, const void *block);
 long tlfs_scrub_ioctl(struct file *file, struct tlfs_scrub_arg __user *arg);
+long tlfs_changes_ioctl(struct file *file, struct tlfs_changes_arg __user *arg);
 int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,
 		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);

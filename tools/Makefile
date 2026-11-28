@@ -38,7 +38,7 @@ $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c tlfs/tlfs-memory.h \
-		tlfs/tlfs-scrub.c tlfs/tlfs-scrub.h | $(OUT)
+		tlfs/tlfs-scrub.c tlfs/tlfs-scrub.h tlfs/tlfs-changes.c tlfs/tlfs-changes.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all

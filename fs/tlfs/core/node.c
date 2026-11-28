@@ -172,6 +172,11 @@ u64 tlfs_node_child(const void *block, unsigned int slot)
 	return le64_to_cpu(ptrs(block)[slot].blockptr);
 }
 
+u64 tlfs_node_child_gen(const void *block, unsigned int slot)
+{
+	return le64_to_cpu(ptrs(block)[slot].generation);
+}
+
 const void *tlfs_item_data(const void *block, unsigned int slot, u16 *size)
 {
 	const struct tlfs_item *item = &items(block)[slot];

@@ -66,6 +66,7 @@ unsigned int tlfs_node_nritems(const void *block);
 unsigned int tlfs_node_level(const void *block);
 void tlfs_node_key(const void *block, unsigned int slot, struct tlfs_key *key);
 u64 tlfs_node_child(const void *block, unsigned int slot);
+u64 tlfs_node_child_gen(const void *block, unsigned int slot);
 const void *tlfs_item_data(const void *block, unsigned int slot, u16 *size);
 int tlfs_node_search(const void *block, const struct tlfs_key *key, unsigned int *slot);
 
@@ -77,6 +78,8 @@ int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg);
+int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+			 const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg);
 
 struct tlfs_root {
 	u64 bnr;

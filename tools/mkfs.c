@@ -164,6 +164,7 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	memset(block, 0, sizeof(block));
 	sb->magic = cpu_to_le32(TLFS_SUPER_MAGIC);
 	sb->version = cpu_to_le32(TLFS_VERSION);
+	sb->feature_compat = cpu_to_le64(TLFS_FEATURE_COMPAT_TRANSID);
 	sb->feature_incompat = cpu_to_le64(INCOMPAT);
 	sb->block_size = cpu_to_le32(TLFS_BLOCK_SIZE);
 	sb->generation = cpu_to_le64(1);

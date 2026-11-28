@@ -211,6 +211,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->policy = cpu_to_le64(ti->policy);
+	item->transid = cpu_to_le64(TLFS_FS(inode->i_sb)->generation);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
 	item->gid = cpu_to_le32(i_gid_read(inode));

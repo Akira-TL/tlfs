@@ -14,6 +14,7 @@
 | `tlfs ls [-c 改动号 \| -t 秒数] 目录` | 目录在某条改动之后或某个时间点有哪些项 | [文件版本](versions.md) |
 | `tlfs cat -r 改动号 目录` | 读出这条改动里被移除的文件的最后一个版本 | [文件版本](versions.md) |
 | `tlfs defrag [-v] 文件` | 立刻整理一个文件的碎片 | [文件系统](filesystem.md) |
+| `tlfs changes 代数 路径` | 列出自某个代数以来改过的文件（新建、内容或属性改动），第一行是下次用的代数；代数给 0 列出全卷所有文件。每行：inode 号、父目录 inode 号、类型与权限（八进制）、大小、最后改动的代数（需要 root） | [文件系统](filesystem.md) |
 | `tlfs scrub 挂载点` | 在线巡检全卷：核对每个树节点的两份与全部有校验和的数据块，坏了的元数据副本当场改写，坏的数据块报出文件与偏移；发现无法修复的损坏时退出码为 1（需要 root） | [文件系统](filesystem.md) |
 | `tlfs memory [空目录 上限 \| --off 目录]` | 在目录上挂 tmpfs 并写开机配置、撤销、列出 | [文件版本](versions.md) |
 | `tlfs policy [full\|no-history\|volatile\|inherit] 文件或目录` | 查看或设置记不记历史、`fsync` 是否直接返回 | [文件版本](versions.md) |

@@ -263,6 +263,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_defrag_ioctl(file);
 	case TLFS_IOC_SCRUB:
 		return tlfs_scrub_ioctl(file, (struct tlfs_scrub_arg __user *)arg);
+	case TLFS_IOC_CHANGES:
+		return tlfs_changes_ioctl(file, (struct tlfs_changes_arg __user *)arg);
 	case TLFS_IOC_AUTO_NEXT:
 		return tlfs_auto_ioctl(file, (struct tlfs_auto_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
@@ -476,6 +478,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		struct tlfs_branch *br;
 		unsigned long id;
 
+		tlfs_set_feature(fs, &fs->super.feature_compat, TLFS_FEATURE_COMPAT_TRANSID);
 		xa_for_each(&fs->branches, id, br)
 			cleanup_orphans(br);
 		err = tlfs_quota_on_mount(fs, ((struct tlfs_mount_opts *)fc->fs_private)->quota);

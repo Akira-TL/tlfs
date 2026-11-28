@@ -413,6 +413,24 @@ struct tlfs_resolve_arg {
 #define TLFS_RESOLVE_OURS	1
 #define TLFS_RESOLVE_THEIRS	2
 
+struct tlfs_change {
+	__u64 ino;
+	__u64 parent;
+	__u64 size;
+	__u64 transid;
+	__u32 mode;
+	__u32 nlink;
+};
+
+struct tlfs_changes_arg {
+	__u64 since;
+	__u64 after;
+	__u64 generation;
+	__u64 entries;
+	__u32 count;
+	__u32 done;
+};
+
 #define TLFS_SCRUB_BAD_MAX 32
 
 struct tlfs_scrub_bad {
@@ -454,6 +472,7 @@ struct tlfs_scrub_arg {
 #define TLFS_IOC_AUTO_NEXT	_IOWR('T', 0xf4, struct tlfs_auto_arg)
 #define TLFS_IOC_DEFRAG		_IO('T', 0xf5)
 #define TLFS_IOC_SCRUB		_IOR('T', 0xf6, struct tlfs_scrub_arg)
+#define TLFS_IOC_CHANGES	_IOWR('T', 0xf7, struct tlfs_changes_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

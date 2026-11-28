@@ -13,7 +13,8 @@
 #define TLFS_VERSION		1
 
 #define TLFS_FEATURE_COMPAT_POLICY	(1ULL << 0)
-#define TLFS_FEATURE_COMPAT_SUPP	TLFS_FEATURE_COMPAT_POLICY
+#define TLFS_FEATURE_COMPAT_TRANSID	(1ULL << 1)
+#define TLFS_FEATURE_COMPAT_SUPP	(TLFS_FEATURE_COMPAT_POLICY | TLFS_FEATURE_COMPAT_TRANSID)
 #define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
 #define TLFS_FEATURE_INCOMPAT_NAME_LOG	(1ULL << 0)
 #define TLFS_FEATURE_INCOMPAT_INLINE	(1ULL << 1)
@@ -241,7 +242,8 @@ struct tlfs_inode_item {
 	__le64 state;
 	__le64 changes;
 	__le64 policy;
-	__le64 reserved[2];
+	__le64 transid;
+	__le64 reserved;
 };
 
 #define TLFS_CSUM_PER_ITEM	64

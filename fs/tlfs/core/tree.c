@@ -897,8 +897,8 @@ static int visit_leaf(const void *block, unsigned int slot, tlfs_visit_fn visit,
 }
 
 static int scan_from(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsigned int level,
-		     const struct tlfs_key *want, bool ahead, tlfs_visit_fn visit, void *arg, struct tlfs_key *next,
-		     bool *more)
+		     const struct tlfs_key *want, u64 since, bool ahead, tlfs_visit_fn visit, void *arg,
+		     struct tlfs_key *next, bool *more)
 {
 	int err;
 
@@ -932,6 +932,10 @@ static int scan_from(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsig
 			tlfs_node_key(block, slot + 1, next);
 			*more = true;
 		}
+		if (since && tlfs_node_child_gen(block, slot) <= since) {
+			ops->put(ctx, handle);
+			break;
+		}
 		if (ahead && level == 1)
 			read_ahead(ops, ctx, block, slot + 1, n);
 		child = tlfs_node_child(block, slot);
@@ -948,6 +952,12 @@ static int scan_from(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsig
 int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		   const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)
 {
+	return tlfs_tree_scan_since(ops, ctx, root, level, after, 0, visit, arg);
+}
+
+int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+			 const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
+{
 	struct tlfs_key want = *after, next;
 	bool more, ahead = false;
 	int err;
@@ -956,7 +966,7 @@ int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 		return -EUCLEAN;
 	successor(&want);
 	for (;;) {
-		err = scan_from(ops, ctx, root, level, &want, ahead, visit, arg, &next, &more);
+		err = scan_from(ops, ctx, root, level, &want, since, ahead, visit, arg, &next, &more);
 		if (err)
 			return err < 0 ? err : 0;
 		if (!more)
