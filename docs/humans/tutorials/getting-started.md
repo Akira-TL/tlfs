@@ -19,10 +19,10 @@ TLFS_KBUILD=<内核构建目录> scripts/build.sh
 ## 3. 跑一组场景用例
 
 ```sh
-TLFS_KBUILD=<内核构建目录> scripts/test.sh -g lines
+TLFS_KBUILD=<内核构建目录> scripts/test.sh -g versions lines
 ```
 
-`-g` 取 `tests/groups/` 下的一组 (`lines`、`worktree`), 不给参数就跑 `tests/cases/` 全部. 默认分两台测试机并行, 输出里每个用例一行 `tlfstest: PASS` 或 `FAIL`, 结果目录在 `logs/test-*`.
+`-g` 后跟 `tests/cases/` 下的一个或几个领域目录 (如 `versions lines`、`worktree`), 不给参数就跑全部用例. 默认分两台测试机并行, 输出里每个用例一行 `tlfstest: PASS` 或 `FAIL`, 结果目录在 `logs/test-*`.
 
 ## 下一步
 

@@ -31,7 +31,7 @@ $(OUT)/test-tree: $(UNIT)/test-tree.c $(COMMON) | $(OUT)
 $(OUT)/test-fsck: $(UNIT)/test-fsck.c $(UNIT)/image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
-$(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
+$(OUT)/tlfs-test: ../tests/vm/tlfs-test.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)

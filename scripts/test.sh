@@ -6,11 +6,13 @@ kernel=${TLFS_KERNEL:-$kbuild/arch/x86/boot/bzImage}
 busybox=${BUSYBOX:-$(command -v busybox)}
 work="${TLFS_TEST_RUN:-$root/logs/test}"
 shards=${TLFS_TEST_SHARDS:-2}
-if [ "${1:-}" = "-g" ] && [ $# -eq 2 ]; then
-  mapfile -t all <"$root/tests/groups/$2"
+cases() { find "$@" -name '*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort; }
+if [ "${1:-}" = "-g" ]; then
+  shift
+  mapfile -t all < <(cases "${@/#/$root/tests/cases/}")
   set -- "${all[@]}"
 elif [ $# -eq 0 ]; then
-  mapfile -t all < <(ls "$root/tests/cases" | sed 's/\.sh$//')
+  mapfile -t all < <(cases "$root/tests/cases")
 fi
 if [ -n "${all+x}" ] && [ "$shards" -gt 1 ]; then
   for ((s = 0; s < shards; s++)); do
@@ -32,18 +34,18 @@ tools="$root/logs/build/tools"
 cp "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$tools/tlfs-test" "$tools/tlfs-debug" "$tools/tlfs" bin/
 cp "$root/fs/tlfs/tlfs.ko" tlfs.ko
 [ ! -f "$root/tests/tl-stub/tl_stub.ko" ] || cp "$root/tests/tl-stub/tl_stub.ko" tl_stub.ko
-cp "$root/tests/lib.sh" lib.sh
+cp "$root/tests/vm/lib.sh" lib.sh
 [ -n "${TLFS_EXTRA:-}" ] && cp -r "$TLFS_EXTRA"/. extra/
 if [ $# -gt 0 ]; then
   for name in "$@"; do
-    src="$root/tests/cases/$name.sh"
+    src=$(find "$root/tests/cases" -name "$name.sh")
     [ -f "$src" ] || src="$root/tests/bench/$name.sh"
     cp "$src" cases/
   done
 else
-  cp "$root"/tests/cases/*.sh cases/
+  find "$root/tests/cases" -name '*.sh' -exec cp {} cases/ \;
 fi
-cp "$root/tests/init.sh" init && chmod +x init
+cp "$root/tests/vm/init.sh" init && chmod +x init
 [ -z "${TLFS_IN_WORKTREE:-}" ] || touch worktree-mode
 find . | cpio -o -H newc --quiet | gzip -1 >"$work/initramfs.cpio.gz"
 cd "$work"

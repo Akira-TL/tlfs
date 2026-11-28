@@ -12,10 +12,10 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 
 | 组 | 从哪个里程碑起 | 内容 | 运行方式 |
 | --- | --- | --- | --- |
-| 行管理场景组 | 3 | `tests/groups/lines` 的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 [testing.md](testing.md)。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g lines`，2 台测试机 |
-| 工作树场景组 | 4 | `tests/groups/worktree` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge` | `scripts/test.sh -g worktree`，2 台测试机 |
-| 工作树里的行管理 | 4 | 行管理场景组整组放在系统工作树里再跑一遍（`TLFS_IN_WORKTREE=1`：先建工作树，用例的根目录换成工作树，计数类检查放宽到允许工作树自身的开销） | `scripts/test.sh -g lines`，2 台测试机 |
-| 通用能力场景组 | 5 | `tests/groups/general` 的 5 个用例：`acl`、`agent`、`crypt`、`verity`、`xattrs`（加密与完整性要求内核开启 `CONFIG_FS_ENCRYPTION`、`CONFIG_FS_VERITY`） | `scripts/test.sh -g general`，2 台测试机 |
+| 行管理场景组 | 3 | `tests/cases/versions/` 与 `tests/cases/lines/` 的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 [testing.md](testing.md)。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g versions lines`，2 台测试机 |
+| 工作树场景组 | 4 | `tests/cases/worktree/` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge` | `scripts/test.sh -g worktree`，2 台测试机 |
+| 工作树里的行管理 | 4 | 行管理场景组整组放在系统工作树里再跑一遍（`TLFS_IN_WORKTREE=1`：先建工作树，用例的根目录换成工作树，计数类检查放宽到允许工作树自身的开销） | `scripts/test.sh -g versions lines`，2 台测试机 |
+| 通用能力场景组 | 5 | `tests/cases/general/` 的 5 个用例：`acl`、`agent`、`crypt`、`verity`、`xattrs`（加密与完整性要求内核开启 `CONFIG_FS_ENCRYPTION`、`CONFIG_FS_VERITY`） | `scripts/test.sh -g general`，2 台测试机 |
 | xfstests | 3（5 起改为 auto 组） | auto 与 log 组（含加密、完整性、配额、权限）和 tlfs/001 至 tlfs/004（见 [xfstests.md](xfstests.md)「tlfs 自己的用例」），去掉 `tests/xfstests/slow.list` 里的慢用例；没有已知失败 | `scripts/xfstests.sh`，按记录的用时分片并行 |
 
 判定：场景组没有失败、没有内核告警；xfstests 除已知失败（`TLFS_KNOWN_FAILURES`，默认为空）外没有新失败，并且每个分片都给出了汇总（分片超时不算通过）。

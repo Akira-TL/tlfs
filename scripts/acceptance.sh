@@ -10,7 +10,7 @@ note() { echo "acceptance: $*" | tee -a "$out/summary.txt"; }
 scenarios() {
   local name=$1 group=$2 mode=$3 start
   start=$(date +%s)
-  if TLFS_IN_WORKTREE=$mode TLFS_TEST_RUN="$out/$name" bash "$root/scripts/test.sh" -g "$group" \
+  if TLFS_IN_WORKTREE=$mode TLFS_TEST_RUN="$out/$name" bash "$root/scripts/test.sh" -g $group \
     >"$out/$name.log" 2>&1; then
     note "$name scenarios PASS"
   else
@@ -21,9 +21,9 @@ scenarios() {
   note "$name scenarios took $(($(date +%s) - start)) s"
 }
 
-scenarios lines lines ""
+scenarios lines "versions lines" ""
 scenarios worktree worktree ""
-scenarios lines-in-worktree lines 1
+scenarios lines-in-worktree "versions lines" 1
 scenarios general general ""
 
 start=$(date +%s)
