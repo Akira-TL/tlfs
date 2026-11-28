@@ -64,6 +64,8 @@ static __maybe_unused int begin_enable(struct file *file)
 		return -EOPNOTSUPP;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)
+		err = tlfs_unline(inode);
+	if (!err)
 		err = drop_all(inode);
 	if (!err)
 		TLFS_I(inode)->verity_building = true;

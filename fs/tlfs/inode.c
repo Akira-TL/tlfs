@@ -34,6 +34,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
 	ti->encrypted = false;
+	ti->inlined = false;
 	ti->verity = false;
 	ti->verity_building = false;
 	atomic64_set(&ti->map_seq, 0);
@@ -169,6 +170,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
 	ti->encrypted = le64_to_cpu(it->state) & TLFS_INODE_ENCRYPTED;
 	ti->verity = le64_to_cpu(it->state) & TLFS_INODE_VERITY;
+	ti->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
 	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
@@ -191,7 +193,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->lineage = cpu_to_le64(ti->lineage);
 	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
 				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0) |
-				   (ti->verity ? TLFS_INODE_VERITY : 0));
+				   (ti->verity ? TLFS_INODE_VERITY : 0) | (ti->inlined ? TLFS_INODE_INLINE : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->mode = cpu_to_le32(inode->i_mode);
@@ -394,6 +396,7 @@ struct inode *tlfs_clone_inode(struct tlfs_branch *br, u64 ino, const struct tlf
 	ti->changes = 0;
 	ti->retired = false;
 	ti->worktree = false;
+	ti->inlined = false;
 	if (S_ISDIR(inode->i_mode)) {
 		inode->i_size = 0;
 		ti->dir_seq = 2;

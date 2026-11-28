@@ -457,6 +457,11 @@ static int read_acl(const struct view *v, u64 ino, struct source *s)
 	return err ? err : read_extra(v, ino, TLFS_CRYPT_KEY, s->ctx, sizeof(s->ctx), &s->ctx_len);
 }
 
+static int view_get(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return view_lookup(src, key, out, room, size);
+}
+
 static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *r)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
@@ -496,7 +501,7 @@ static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *
 						  le64_to_cpu(ext.flags) & TLFS_EXTENT_FLAG_MASK };
 	}
 	r->runs = runs;
-	return err;
+	return err || r->n ? err : tlfs_runs_inline(view_get, v, ino, r);
 }
 
 static int read_link(const struct view *v, u64 ino, u64 len, char **out)
@@ -785,6 +790,8 @@ static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
 	text = kvzalloc(r->size + 1, GFP_KERNEL);
 	if (!text)
 		return ERR_PTR(-ENOMEM);
+	if (r->inl)
+		memcpy(text, r->inl, min_t(u64, r->inl_len, r->size));
 	for (i = 0; i < r->n; i++) {
 		if (runs[i].flags & TLFS_EXTENT_UNWRITTEN)
 			continue;

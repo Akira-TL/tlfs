@@ -93,8 +93,10 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 	struct tlfs_fs *fs = op->fs;
 	u64 dropped = 0;
 	struct tlfs_ext x;
-	int err;
+	int err = first ? 0 : tlfs_op_clear_inline(op, inode);
 
+	if (err)
+		return err;
 	atomic64_inc(&TLFS_I(inode)->map_seq);
 	for (;;) {
 		u64 lo, hi;
@@ -185,6 +187,29 @@ static bool prealloc_in_place(struct inode *inode, const struct tlfs_ext *x, u64
 	       tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr + block - x->first, *end - block);
 }
 
+static int map_inline(struct inode *inode, struct iomap *iomap)
+{
+	void *buf = kzalloc(PAGE_SIZE, GFP_NOFS);
+	int len;
+
+	if (!buf)
+		return -ENOMEM;
+	iomap->validity_cookie = atomic64_read(&TLFS_I(inode)->map_seq);
+	len = tlfs_inline_load(TLFS_BR(inode), NULL, inode->i_ino, buf, NULL);
+	if (len < 0) {
+		kfree(buf);
+		return len == -ENOENT && !READ_ONCE(TLFS_I(inode)->inlined) ? -EAGAIN : len;
+	}
+	iomap->type = IOMAP_INLINE;
+	iomap->addr = IOMAP_NULL_ADDR;
+	iomap->bdev = inode->i_sb->s_bdev;
+	iomap->offset = 0;
+	iomap->length = TLFS_BLOCK_SIZE;
+	iomap->flags = 0;
+	iomap->inline_data = buf;
+	return 0;
+}
+
 static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
 			    struct iomap *iomap, struct iomap *srcmap)
 {
@@ -193,8 +218,14 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	struct iomap *map = write ? srcmap : iomap;
 	u64 seq = atomic64_read(&TLFS_I(inode)->map_seq);
 	struct tlfs_ext x;
-	int err = tlfs_file_extent(inode, block, &x);
+	int err;
 
+	if (!write && !block && READ_ONCE(TLFS_I(inode)->inlined)) {
+		err = map_inline(inode, iomap);
+		if (err != -EAGAIN)
+			return err;
+	}
+	err = tlfs_file_extent(inode, block, &x);
 	if (err && err != -ENOENT)
 		return err;
 	if ((flags & IOMAP_WRITE) && !(!err && x.first <= block && prealloc_in_place(inode, &x, block, &end))) {
@@ -233,8 +264,17 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	return 0;
 }
 
+static int tlfs_iomap_end(struct inode *inode, loff_t pos, loff_t length, ssize_t written, unsigned int flags,
+			  struct iomap *iomap)
+{
+	if (iomap->type == IOMAP_INLINE)
+		kfree(iomap->inline_data);
+	return 0;
+}
+
 const struct iomap_ops tlfs_iomap_ops = {
 	.iomap_begin = tlfs_iomap_begin,
+	.iomap_end = tlfs_iomap_end,
 };
 
 #define TLFS_ENDIO_BATCH 64
@@ -438,6 +478,11 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 
 	if (broken(inode))
 		return -EIO;
+	if (tlfs_may_inline(inode, pos, end_pos)) {
+		err = tlfs_writeback_inline(inode, folio, end_pos);
+		map->type = IOMAP_HOLE;
+		return err ? err : len;
+	}
 	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
 	    !map_in_place(inode, pos, map)) {
 		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
@@ -627,7 +672,26 @@ static bool map_valid(struct inode *inode, const struct iomap *iomap)
 	return iomap->validity_cookie == (u64)atomic64_read(&TLFS_I(inode)->map_seq);
 }
 
+static struct folio *get_folio(struct iomap_iter *iter, loff_t pos, unsigned int len)
+{
+	struct inode *inode = iter->inode;
+
+	for (;;) {
+		struct folio *folio = iomap_get_folio(iter, pos, len);
+
+		if (IS_ERR(folio) || folio->index || folio_test_uptodate(folio) || !READ_ONCE(TLFS_I(inode)->inlined))
+			return folio;
+		folio_unlock(folio);
+		folio_put(folio);
+		folio = read_mapping_folio(inode->i_mapping, 0, NULL);
+		if (IS_ERR(folio))
+			return folio;
+		folio_put(folio);
+	}
+}
+
 const struct iomap_write_ops tlfs_write_ops = {
+	.get_folio = get_folio,
 	.iomap_valid = map_valid,
 	.read_folio_range = write_read_range,
 };
@@ -693,6 +757,9 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	u64 keep;
 	int err;
 
+	err = size > TLFS_INLINE_MAX ? tlfs_unline(inode) : 0;
+	if (err)
+		return err;
 	if (size < inode->i_size)
 		err = iomap_truncate_page(inode, size, NULL, &tlfs_iomap_ops, &tlfs_write_ops, NULL);
 	else
@@ -702,13 +769,17 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 	if (err)
 		return err;
 	truncate_setsize(inode, size);
+	if (size <= TLFS_INLINE_MAX)
+		clear_bit(TLFS_NO_INLINE, &TLFS_I(inode)->state);
 	tlfs_mark_unsealed(inode);
 	keep = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
 	op.changed = true;
-	err = shrink ? tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0) : 0;
+	err = shrink ? tlfs_op_trim_inline(&op, inode, size) : 0;
+	if (!err && shrink)
+		err = tlfs_set_range(&op, inode, keep, U64_MAX, 0, 0);
 	if (shrink)
 		tlfs_unpend(inode, keep, U64_MAX);
 	TLFS_I(inode)->disk_size = size;
@@ -755,6 +826,8 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (ret > 0) {
 		int err = file_modified(file);
 
+		if (!err && iocb->ki_pos + ret > TLFS_INLINE_MAX)
+			err = tlfs_unline(inode);
 		if (!err && iocb->ki_pos > i_size_read(inode))
 			err = tlfs_zero_eof(inode, i_size_read(inode), iocb->ki_pos);
 		pos = iocb->ki_pos;

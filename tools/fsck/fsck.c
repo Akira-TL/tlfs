@@ -148,6 +148,9 @@ struct ns_inode {
 	u64 names;
 	u64 max_index;
 	u64 inline_bytes;
+	bool inline_born;
+	bool inlined;
+	bool block0;
 	u64 blocks;
 	u64 extent_blocks;
 	u64 extent_end;
@@ -289,6 +292,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->lineage = le64_to_cpu(it->lineage);
 	n->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 	n->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
+	n->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
 	n->changes = le64_to_cpu(it->changes);
 }
 
@@ -357,6 +361,8 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	}
 	if (key->offset + 1 - count < n->extent_end)
 		report_ino(ns->c, key->objectid, "overlapping extents");
+	if (key->offset + 1 == count)
+		n->block0 = true;
 	n->extent_end = key->offset + 1;
 	if (!(le64_to_cpu(ext->flags) & TLFS_EXTENT_UNWRITTEN)) {
 		n->written_end = key->offset + 1;
@@ -364,6 +370,25 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 		n->written_flags = le64_to_cpu(ext->flags);
 	}
 	n->extent_blocks += count;
+}
+
+static bool inline_item_ok(const struct tlfs_key *key, u16 size)
+{
+	if (key->offset == TLFS_INLINE_BORN)
+		return size == sizeof(__le64);
+	return size && size <= TLFS_INLINE_CHUNK && key->offset < TLFS_INLINE_MAX / TLFS_INLINE_CHUNK;
+}
+
+static void add_inline(struct ns *ns, const struct tlfs_key *key, u16 size)
+{
+	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
+
+	if ((n->mode & S_IFMT) == S_IFREG && !inline_item_ok(key, size))
+		report_ino(ns->c, key->objectid, "inline data item is malformed");
+	else if (key->offset == TLFS_INLINE_BORN)
+		n->inline_born = true;
+	else
+		n->inline_bytes += size;
 }
 
 static struct ns_lineage *lineage_of(struct ns *ns, u64 oid)
@@ -538,10 +563,22 @@ static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 	ns->graves[ns->ngraves++] = (struct ns_grave){ key->objectid, le64_to_cpu(g->ino) };
 }
 
+static void remember_loose(struct ns *ns, u64 oid)
+{
+	if (ns->nloose && ns->loose[ns->nloose - 1] == oid)
+		return;
+	ns->loose = grow(ns->loose, &ns->cap_loose, ns->nloose, sizeof(u64));
+	ns->loose[ns->nloose++] = oid;
+}
+
 static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_extent *ext = (const struct tlfs_extent *)data;
 
+	if (key->type == TLFS_INLINE_KEY && inline_item_ok(key, size)) {
+		remember_loose(ns, key->objectid);
+		return;
+	}
 	if (key->type != TLFS_EXTENT_KEY || size != sizeof(*ext) || !le64_to_cpu(ext->blocks) ||
 	    le64_to_cpu(ext->blocks) > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
 	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
@@ -549,10 +586,7 @@ static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 		return;
 	}
 	ns->history_sum += le64_to_cpu(ext->blocks);
-	if (ns->nloose && ns->loose[ns->nloose - 1] == key->objectid)
-		return;
-	ns->loose = grow(ns->loose, &ns->cap_loose, ns->nloose, sizeof(u64));
-	ns->loose[ns->nloose++] = key->objectid;
+	remember_loose(ns, key->objectid);
 }
 
 static void add_index(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -702,7 +736,7 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
 			add_dirlog(ns, &key, data, size);
 		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			ns->inodes[ns->ninodes - 1].inline_bytes += size;
+			add_inline(ns, &key, size);
 	}
 	if (err != -ENOENT)
 		report(ns->c, root, "cannot iterate the branch tree");
@@ -787,6 +821,16 @@ static void mark_orphans(struct ns *ns)
 	}
 }
 
+static void check_inline(struct ns *ns, const struct ns_inode *n)
+{
+	if (n->inlined != n->inline_born || (!n->inlined && n->inline_bytes))
+		report_ino(ns->c, n->ino, "inline data disagrees with the inode state");
+	else if (n->inlined && (n->inline_bytes > n->size || n->size > TLFS_INLINE_MAX))
+		report_ino(ns->c, n->ino, "inline data length disagrees with the file size");
+	else if (n->inlined && n->block0)
+		report_ino(ns->c, n->ino, "inline file also maps its first block");
+}
+
 static void check_inodes(struct ns *ns)
 {
 	char what[96];
@@ -847,6 +891,8 @@ static void check_inodes(struct ns *ns)
 		}
 		if ((n->mode & S_IFMT) == S_IFLNK && n->inline_bytes != n->size)
 			report_ino(ns->c, n->ino, "symbolic link target length disagrees with its size");
+		if ((n->mode & S_IFMT) == S_IFREG)
+			check_inline(ns, n);
 	}
 }
 
@@ -1019,6 +1065,8 @@ static bool record_ok(u16 type, const void *payload, u16 len)
 		return len == sizeof(struct tlfs_log_drop_items);
 	case TLFS_LOG_ITEM:
 		return len >= sizeof(struct tlfs_log_item) && len - sizeof(struct tlfs_log_item) <= TLFS_MAX_ITEM;
+	case TLFS_LOG_INLINE:
+		return !len || (len >= sizeof(__le64) && len - sizeof(__le64) <= TLFS_INLINE_MAX);
 	case TLFS_LOG_DIR_OP:
 		return len >= sizeof(struct tlfs_log_dir_op) &&
 		       len - sizeof(struct tlfs_log_dir_op) == le16_to_cpu(((const struct tlfs_log_dir_op *)payload)->len);

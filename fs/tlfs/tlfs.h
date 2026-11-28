@@ -26,6 +26,7 @@ struct file_kattr;
 #define TLFS_WRITE_CHUNK 256
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
+#define TLFS_NO_INLINE 2
 #define TLFS_SAVE_WINDOW (10 * HZ)
 #define TLFS_LINES_DELAY HZ
 #define TLFS_LACKS_EXTENTS 1
@@ -213,6 +214,7 @@ struct tlfs_inode {
 	struct tlfs_acl_mem __rcu *acl;
 	struct fscrypt_inode_info *crypt_info;
 	bool encrypted;
+	bool inlined;
 	bool verity;
 	bool verity_building;
 	struct rw_semaphore xattr_sem;
@@ -383,6 +385,23 @@ u64 tlfs_stamp(struct inode *inode, u64 flags);
 void tlfs_mark_unsealed(struct inode *inode);
 bool tlfs_kept(struct inode *inode, u64 flags);
 int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags);
+void tlfs_note_kept(struct tlfs_op *op, struct inode *inode, u64 blocks);
+typedef int (*tlfs_lookup_fn)(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_inline_read(tlfs_lookup_fn get, const void *src, u64 oid, void *buf, u64 *born);
+int tlfs_br_get(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+struct tlfs_runs;
+int tlfs_runs_inline(tlfs_lookup_fn get, const void *src, u64 oid, struct tlfs_runs *r);
+int tlfs_inline_load(struct tlfs_branch *br, struct tlfs_op *op, u64 oid, void *buf, u64 *born);
+int tlfs_op_put_inline(struct tlfs_op *op, u64 oid, const void *data, u16 len, u64 born);
+int tlfs_op_drop_inline(struct tlfs_op *op, u64 oid);
+int tlfs_op_set_inline(struct tlfs_op *op, struct inode *inode, const void *data, u16 len);
+int tlfs_op_clear_inline(struct tlfs_op *op, struct inode *inode);
+int tlfs_op_trim_inline(struct tlfs_op *op, struct inode *inode, u64 size);
+int tlfs_op_copy_inline(struct tlfs_op *op, u64 from, u64 to, u64 version);
+int tlfs_op_restamp_inline(struct tlfs_op *op, u64 oid, u64 born);
+bool tlfs_may_inline(struct inode *inode, u64 pos, u64 end_pos);
+int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size);
+int tlfs_unline(struct inode *inode);
 void tlfs_seal_later(struct inode *inode);
 void tlfs_seal_settle(struct inode *inode);
 void tlfs_seal_work(struct work_struct *work);
@@ -480,6 +499,8 @@ struct tlfs_runs {
 	void *runs;
 	u32 n;
 	u64 size;
+	char *inl;
+	u16 inl_len;
 };
 
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size);

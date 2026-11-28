@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/blkdev.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 
 #include "log.h"
@@ -216,6 +217,55 @@ static void drop_last_record(struct log_writer *w, u16 payload)
 	cur->used = cpu_to_le32(le32_to_cpu(cur->used) - sizeof(struct tlfs_log_record) - payload);
 }
 
+static int tree_get(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	const struct log_writer *w = src;
+
+	return tlfs_tree_lookup(&tlfs_bh_ops, w->br->fs, w->br->tree.root.bnr, w->br->tree.root.level, key, out,
+				room, size);
+}
+
+static int log_inline(struct tlfs_fs *fs, struct log_writer *w, u64 oid)
+{
+	u8 *buf;
+	u64 born;
+	int len;
+
+	if (!(le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_INLINE))
+		return 0;
+	buf = kmalloc(sizeof(__le64) + TLFS_INLINE_MAX, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	len = tlfs_inline_read(tree_get, w, oid, buf + sizeof(__le64), &born);
+	if (len >= 0) {
+		put_unaligned_le64(born, buf);
+		len += sizeof(__le64);
+	}
+	if (len == -ENOENT)
+		len = 0;
+	if (len >= 0) {
+		void *p = tlfs_log_add(w, TLFS_LOG_INLINE, oid, len);
+
+		if (p)
+			memcpy(p, buf, len);
+	}
+	kfree(buf);
+	return len < 0 ? len : w->err;
+}
+
+static int apply_inline(struct tlfs_op *op, u64 oid, const u8 *payload, u16 len)
+{
+	int err;
+
+	if (len && len < sizeof(__le64))
+		return -EUCLEAN;
+	err = tlfs_op_drop_inline(op, oid);
+	if (!err && len)
+		err = tlfs_op_put_inline(op, oid, payload + sizeof(__le64), len - sizeof(__le64),
+					 get_unaligned_le64(payload));
+	return err;
+}
+
 static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode, u64 from)
 {
 	u64 v, lineage = TLFS_I(inode)->lineage;
@@ -248,6 +298,8 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 			continue;
 		tlfs_log_add(w, TLFS_LOG_DROP_EXTENTS, history, 0);
 		err = w->err ?: tlfs_log_extents(fs, w, history);
+		if (!err)
+			err = log_inline(fs, w, history);
 	}
 	return err;
 }
@@ -263,7 +315,7 @@ int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode 
 		w->err = log_versions(fs, w, inode, xa_to_value(changed));
 	tlfs_log_add(w, TLFS_LOG_DROP_EXTENTS, inode->i_ino, 0);
 	if (!w->err && S_ISREG(inode->i_mode))
-		w->err = tlfs_log_extents(fs, w, inode->i_ino);
+		w->err = tlfs_log_extents(fs, w, inode->i_ino) ?: log_inline(fs, w, inode->i_ino);
 	return w->err;
 }
 
@@ -557,6 +609,8 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 		if (len % sizeof(struct tlfs_log_extent))
 			return -EUCLEAN;
 		return apply_extents(op, ino, payload, len / sizeof(struct tlfs_log_extent));
+	case TLFS_LOG_INLINE:
+		return apply_inline(op, ino, payload, len);
 	default:
 		return tlfs_namelog_apply(op, rec, r);
 	}

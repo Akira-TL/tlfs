@@ -334,6 +334,8 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	err = file_modified(file);
 	if (!err && !keep && offset + len > i_size_read(inode))
 		err = inode_newsize_ok(inode, offset + len);
+	if (!err)
+		err = tlfs_unline(inode);
 	if (err)
 		goto out;
 	filemap_invalidate_lock(inode->i_mapping);
