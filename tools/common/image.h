@@ -24,7 +24,7 @@ struct image {
 extern const struct tlfs_tx_ops image_tx_ops;
 extern const struct tlfs_block_ops image_block_ops;
 
-int image_open(struct image *img, const char *path);
+int image_open(struct image *img, const char *path, bool load_refcounts);
 int image_commit(struct image *img);
 void image_close(struct image *img);
 

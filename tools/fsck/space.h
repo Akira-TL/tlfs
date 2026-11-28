@@ -37,5 +37,6 @@ bool space_first_visit(struct space *s, u64 bnr);
 u64 space_compare(struct space *s, space_report report, void *ctx);
 int space_stored(struct space *s, u64 bnr, u32 *count);
 bool space_referenced(struct space *s, u64 bnr);
+void space_counts(struct space *s, u32 *out);
 
 #endif

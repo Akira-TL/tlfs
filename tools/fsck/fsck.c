@@ -8,7 +8,7 @@
 #include <tlfs/ioctl.h>
 
 #include "disk.h"
-#include "backrefs.h"
+#include "repair.h"
 
 struct checker {
 	int fd;
@@ -23,7 +23,11 @@ struct checker {
 	unsigned int fixed;
 	unsigned int node_blocks;
 	bool backrefs_on;
+	bool log_pending;
 	struct backrefs backrefs;
+	struct branch_counts *counts;
+	size_t ncounts;
+	size_t cap_counts;
 };
 
 static void report(struct checker *c, u64 bnr, const char *what)
@@ -1085,7 +1089,7 @@ static void check_snapshots(struct ns *ns)
 		}
 }
 
-static void check_namespace(struct checker *c, u64 root, unsigned int level, const struct counts *want)
+static void check_namespace(struct checker *c, u64 branch, u64 root, unsigned int level, const struct counts *want)
 {
 	struct ns ns = { .c = c };
 
@@ -1107,6 +1111,10 @@ static void check_namespace(struct checker *c, u64 root, unsigned int level, con
 	check_snapshots(&ns);
 	check_histories(&ns);
 	check_index(&ns, want);
+	if (ns.ninodes != want->inodes || ns.history_sum != want->history || ns.line_sum != want->lines) {
+		c->counts = grow(c->counts, &c->cap_counts, c->ncounts, sizeof(*c->counts));
+		c->counts[c->ncounts++] = (struct branch_counts){ branch, ns.ninodes, ns.history_sum, ns.line_sum };
+	}
 	free(ns.vrefs);
 	free(ns.irefs);
 	free(ns.lineages);
@@ -1154,7 +1162,7 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 		else
 			want = (struct counts){ le64_to_cpu(branch->inode_count), le64_to_cpu(branch->history_blocks),
 						le64_to_cpu(branch->line_bytes) };
-		check_namespace(c, le64_to_cpu(branch->root), branch->level, &want);
+		check_namespace(c, key.objectid, le64_to_cpu(branch->root), branch->level, &want);
 	}
 }
 
@@ -1322,13 +1330,76 @@ static void check_log(struct checker *c)
 			report(c, bnr, "log block is also in use");
 	}
 	printf("pending log: %llu block(s), %u record(s)\n", (unsigned long long)blocks, records);
+	c->log_pending = blocks;
+}
+
+static int check(struct checker *c, const char *path)
+{
+	c->fd = open(path, c->repair ? O_RDWR : O_RDONLY);
+	if (c->fd < 0) {
+		perror(path);
+		return 2;
+	}
+	if (pick_super(c)) {
+		printf("no valid superblock\n");
+		return 1;
+	}
+	if (tlfs_unknown_incompat(&c->sb) || tlfs_unknown_ro_compat(&c->sb)) {
+		printf("unknown features: incompatible 0x%llx, read-only compatible 0x%llx; cannot check this volume\n",
+		       (unsigned long long)tlfs_unknown_incompat(&c->sb),
+		       (unsigned long long)tlfs_unknown_ro_compat(&c->sb));
+		return 1;
+	}
+	if (tlfs_unknown_compat(&c->sb))
+		printf("unknown compatible features 0x%llx, checked as far as known\n",
+		       (unsigned long long)tlfs_unknown_compat(&c->sb));
+	c->total = le64_to_cpu(c->sb.total_blocks);
+	c->generation = le64_to_cpu(c->sb.generation);
+	c->data_start = TLFS_DATA_START(le64_to_cpu(c->sb.rc_pages));
+	c->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c->sb.feature_incompat));
+	c->backrefs_on = le64_to_cpu(c->sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
+	space_init(&c->sp, c->fd, &c->sb);
+	walk(c, le64_to_cpu(c->sb.root_tree), c->sb.root_level, NULL, NULL, branch_leaf);
+	if (c->check_data)
+		check_csum_owners(c);
+	if (c->backrefs_on)
+		backrefs_check(&c->backrefs, c->fd, &c->sb, report_cb, c);
+	compare_refcounts(c);
+	check_log(c);
+	printf("history: %llu block(s), %llu line byte(s)\n", (unsigned long long)le64_to_cpu(c->sb.history_blocks),
+	       (unsigned long long)le64_to_cpu(c->sb.line_bytes));
+	printf("%s: %u problem(s), %u repaired, generation %llu\n", path, c->problems, c->fixed,
+	       (unsigned long long)c->generation);
+	if (c->fixed)
+		fsync(c->fd);
+	return 0;
+}
+
+static void finish(struct checker *c)
+{
+	space_free(&c->sp);
+	backrefs_free(&c->backrefs);
+	free(c->counts);
+	if (c->fd >= 0)
+		close(c->fd);
+}
+
+static bool rebuild(struct checker *c, const char *path)
+{
+	if (!c->repair || c->problems == c->fixed)
+		return false;
+	if (c->log_pending) {
+		printf("mount the volume once to replay the pending log, then repair again\n");
+		return false;
+	}
+	return !repair_derived(path, &c->sp, &c->backrefs, c->counts, c->ncounts);
 }
 
 int main(int argc, char **argv)
 {
-	struct checker c = { 0 };
+	struct checker c = { .fd = -1 };
 	const char *path = NULL;
-	int devices = 0;
+	int devices = 0, rc;
 
 	for (int i = 1; i < argc; i++) {
 		if (argv[i][0] != '-') {
@@ -1344,43 +1415,16 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] [-y] <device>\n");
 		return 2;
 	}
-	c.fd = open(path, c.repair ? O_RDWR : O_RDONLY);
-	if (c.fd < 0) {
-		perror(path);
-		return 2;
+	rc = check(&c, path);
+	if (!rc && rebuild(&c, path)) {
+		struct checker again = { .fd = -1, .check_data = c.check_data };
+
+		finish(&c);
+		printf("checking again after the repair\n");
+		rc = check(&again, path);
+		finish(&again);
+		return rc ?: again.problems ? 4 : 1;
 	}
-	if (pick_super(&c)) {
-		printf("no valid superblock\n");
-		return 1;
-	}
-	if (tlfs_unknown_incompat(&c.sb) || tlfs_unknown_ro_compat(&c.sb)) {
-		printf("unknown features: incompatible 0x%llx, read-only compatible 0x%llx; cannot check this volume\n",
-		       (unsigned long long)tlfs_unknown_incompat(&c.sb), (unsigned long long)tlfs_unknown_ro_compat(&c.sb));
-		return 1;
-	}
-	if (tlfs_unknown_compat(&c.sb))
-		printf("unknown compatible features 0x%llx, checked as far as known\n",
-		       (unsigned long long)tlfs_unknown_compat(&c.sb));
-	c.total = le64_to_cpu(c.sb.total_blocks);
-	c.generation = le64_to_cpu(c.sb.generation);
-	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
-	c.node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c.sb.feature_incompat));
-	c.backrefs_on = le64_to_cpu(c.sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
-	space_init(&c.sp, c.fd, &c.sb);
-	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
-	if (c.check_data)
-		check_csum_owners(&c);
-	if (c.backrefs_on)
-		backrefs_check(&c.backrefs, c.fd, &c.sb, report_cb, &c);
-	backrefs_free(&c.backrefs);
-	compare_refcounts(&c);
-	check_log(&c);
-	space_free(&c.sp);
-	printf("history: %llu block(s), %llu line byte(s)\n", (unsigned long long)le64_to_cpu(c.sb.history_blocks),
-	       (unsigned long long)le64_to_cpu(c.sb.line_bytes));
-	printf("%s: %u problem(s), %u repaired, generation %llu\n", path, c.problems, c.fixed,
-	       (unsigned long long)c.generation);
-	if (c.repair && c.fixed)
-		fsync(c.fd);
-	return !c.problems ? 0 : c.repair && c.fixed < c.problems ? 4 : 1;
+	finish(&c);
+	return rc ?: !c.problems ? 0 : c.repair && c.fixed < c.problems ? 4 : 1;
 }

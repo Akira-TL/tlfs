@@ -151,5 +151,9 @@ int tlfs_holders_merge(struct tlfs_holders *dst, const struct tlfs_holders *src,
 int tlfs_holders_load(struct tlfs_holders *s, const struct tlfs_backref *e, unsigned int n);
 unsigned int tlfs_holders_store(const struct tlfs_holders *s, struct tlfs_backref *out);
 void tlfs_holders_free(struct tlfs_holders *s);
+int tlfs_backref_read(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level, u64 group,
+		      struct tlfs_holders *h, unsigned int *items);
+int tlfs_backref_write(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, u64 group,
+		       const struct tlfs_holders *h, unsigned int old);
 
 #endif

@@ -74,7 +74,7 @@ static void make_base(void)
 	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null", mkfs, base);
 	if (system(cmd))
 		die("mkfs");
-	if (image_open(&img, base))
+	if (image_open(&img, base, true))
 		die("open base image");
 	memset(data, 0x5a, sizeof(data));
 	for (u64 i = 0; i < 400; i++) {
@@ -110,7 +110,7 @@ static void main_root(const char *path, u64 *root, u64 *first_leaf)
 	const void *block;
 	void *handle;
 
-	if (image_open(&img, path))
+	if (image_open(&img, path, true))
 		die("open image");
 	*root = img.main.bnr;
 	if (image_block_ops.get(&img, *root, &block, &handle))
@@ -152,7 +152,7 @@ static void test_refcount(bool leak)
 	snprintf(path, sizeof(path), "%s/%s.img", dir, leak ? "leak" : "refcount");
 	copy_base(path);
 	main_root(path, &root, &leaf);
-	if (image_open(&img, path))
+	if (image_open(&img, path, true))
 		die("open image");
 	bnr = leak ? img.total - 1 : leaf;
 	img.rc[bnr]++;
@@ -195,7 +195,7 @@ static void edit_main(const char *path, int (*change)(struct image *img))
 {
 	struct image img;
 
-	if (image_open(&img, path))
+	if (image_open(&img, path, true))
 		die("open image");
 	if (change(&img) || image_commit(&img))
 		die("edit main tree");

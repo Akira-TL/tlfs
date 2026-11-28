@@ -4,8 +4,6 @@
 
 #include "tlfs.h"
 
-#define PER_ITEM (TLFS_MAX_ITEM / sizeof(struct tlfs_backref))
-
 struct pending {
 	struct tlfs_holders adds;
 	struct tlfs_holders drops;
@@ -57,64 +55,19 @@ int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void
 	return err;
 }
 
-static struct tlfs_key item_key(u64 group, unsigned int slot)
-{
-	return (struct tlfs_key){ TLFS_BACKREF_OBJECTID, TLFS_BACKREF_KEY,
-				  TLFS_BACKREF_OFFSET(group * TLFS_BACKREF_BLOCKS, slot) };
-}
-
 static int load_group(struct tlfs_fs *fs, u64 group, struct tlfs_holders *h, unsigned int *items)
 {
-	struct tlfs_backref *buf = kmalloc(TLFS_MAX_ITEM, GFP_NOFS);
-	int err = buf ? 0 : -ENOMEM;
-
-	for (*items = 0; !err; (*items)++) {
-		struct tlfs_key key = item_key(group, *items);
-		u16 size;
-
-		err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, buf,
-				       TLFS_MAX_ITEM, &size);
-		if (err == -ENOENT) {
-			err = 0;
-			break;
-		}
-		if (!err && size % sizeof(*buf))
-			err = -EUCLEAN;
-		if (!err)
-			err = tlfs_holders_load(h, buf, size / sizeof(*buf));
-	}
-	kfree(buf);
-	return err;
+	return tlfs_backref_read(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, group, h, items);
 }
 
 static int save_group(struct tlfs_fs *fs, u64 group, struct pending *p)
 {
 	struct tlfs_holders h = { 0 };
-	struct tlfs_backref *out = NULL;
-	unsigned int old, n = 0, slot;
+	unsigned int old;
 	int err = load_group(fs, group, &h, &old) ?: tlfs_holders_merge(&h, &p->adds, 1) ?:
-		  tlfs_holders_merge(&h, &p->drops, -1);
+		  tlfs_holders_merge(&h, &p->drops, -1) ?:
+		  tlfs_backref_write(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, group, &h, old);
 
-	if (!err)
-		n = tlfs_holders_store(&h, NULL);
-	if (!err && n) {
-		out = kvmalloc_array(n, sizeof(*out), GFP_NOFS);
-		err = out ? 0 : -ENOMEM;
-	}
-	if (out)
-		tlfs_holders_store(&h, out);
-	for (slot = 0; !err && slot * PER_ITEM < n; slot++) {
-		struct tlfs_key key = item_key(group, slot);
-
-		err = tlfs_tree_put(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key, out + slot * PER_ITEM,
-				    min_t(unsigned int, PER_ITEM, n - slot * PER_ITEM) * sizeof(*out), true);
-	}
-	for (; !err && slot < old; slot++) {
-		struct tlfs_key key = item_key(group, slot);
-
-		err = tlfs_tree_delete(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, &key);
-	}
-	kvfree(out);
 	tlfs_holders_free(&h);
 	return err;
 }

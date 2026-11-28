@@ -110,3 +110,57 @@ void tlfs_holders_free(struct tlfs_holders *s)
 	tlfs_free(s->h);
 	*s = (struct tlfs_holders){ 0 };
 }
+
+static struct tlfs_key backref_key(u64 group, unsigned int slot)
+{
+	return (struct tlfs_key){ TLFS_BACKREF_OBJECTID, TLFS_BACKREF_KEY,
+				  TLFS_BACKREF_OFFSET(group * TLFS_BACKREF_BLOCKS, slot) };
+}
+
+int tlfs_backref_read(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level, u64 group,
+		      struct tlfs_holders *h, unsigned int *items)
+{
+	struct tlfs_backref *buf = tlfs_malloc(TLFS_MAX_ITEM);
+	int err = buf ? 0 : -ENOMEM;
+
+	for (*items = 0; !err; (*items)++) {
+		struct tlfs_key key = backref_key(group, *items);
+		u16 size;
+
+		err = tlfs_tree_lookup(ops, ctx, root, level, &key, buf, TLFS_MAX_ITEM, &size);
+		if (err == -ENOENT) {
+			err = 0;
+			break;
+		}
+		if (!err && size % sizeof(*buf))
+			err = -EUCLEAN;
+		if (!err)
+			err = tlfs_holders_load(h, buf, size / sizeof(*buf));
+	}
+	tlfs_free(buf);
+	return err;
+}
+
+int tlfs_backref_write(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, u64 group,
+		       const struct tlfs_holders *h, unsigned int old)
+{
+	unsigned int per = TLFS_MAX_ITEM / sizeof(struct tlfs_backref), n = tlfs_holders_store(h, NULL), slot;
+	struct tlfs_backref *out = n ? tlfs_malloc(n * sizeof(*out)) : NULL;
+	int err = n && !out ? -ENOMEM : 0;
+
+	if (out)
+		tlfs_holders_store(h, out);
+	for (slot = 0; !err && slot * per < n; slot++) {
+		struct tlfs_key key = backref_key(group, slot);
+		unsigned int count = n - slot * per < per ? n - slot * per : per;
+
+		err = tlfs_tree_put(ops, ctx, generation, root, &key, out + slot * per, count * sizeof(*out), true);
+	}
+	for (; !err && slot < old; slot++) {
+		struct tlfs_key key = backref_key(group, slot);
+
+		err = tlfs_tree_delete(ops, ctx, generation, root, &key);
+	}
+	tlfs_free(out);
+	return err;
+}

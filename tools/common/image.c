@@ -143,16 +143,14 @@ static int load_page(struct image *img, u64 p)
 
 static int load_refcounts(struct image *img)
 {
-	for (u64 p = 0; p < le64_to_cpu(img->sb.rc_pages); p++) {
-		int err = load_page(img, p);
+	int err = 0;
 
-		if (err)
-			return err;
-	}
-	return 0;
+	for (u64 p = 0; p < le64_to_cpu(img->sb.rc_pages); p++)
+		err = load_page(img, p) ?: err;
+	return err;
 }
 
-int image_open(struct image *img, const char *path)
+int image_open(struct image *img, const char *path, bool trust_refcounts)
 {
 	u8 block[TLFS_BLOCK_SIZE];
 	struct tlfs_key key = { TLFS_MAIN_BRANCH, TLFS_BRANCH_KEY, 0 };
@@ -188,7 +186,7 @@ int image_open(struct image *img, const char *path)
 	img->dirty = calloc(img->total, sizeof(u8 *));
 	if (!img->rc || !img->rc_slot || !img->fresh || !img->pinned || !img->dirty)
 		return -ENOMEM;
-	if (load_refcounts(img))
+	if (load_refcounts(img) && trust_refcounts)
 		return -EUCLEAN;
 	img->roots = (struct tlfs_root){ le64_to_cpu(img->sb.root_tree), img->sb.root_level, TLFS_ROOT_TREE };
 	if (tlfs_tree_lookup(&image_block_ops, img, img->roots.bnr, img->roots.level, &key, &branch,

@@ -236,3 +236,12 @@ u64 space_compare(struct space *s, space_report report, void *ctx)
 	free(buf);
 	return free_blocks;
 }
+
+void space_counts(struct space *s, u32 *out)
+{
+	for (u64 b = 0; b < s->total; b++)
+		out[b] = b < s->data_start;
+	for (size_t i = 0; i < s->nrefs; i++)
+		for (u64 b = s->refs[i].start; b < s->refs[i].start + s->refs[i].count; b++)
+			out[b]++;
+}
