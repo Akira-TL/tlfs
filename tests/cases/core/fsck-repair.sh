@@ -45,5 +45,8 @@ while [ $seed -le 20 ]; do
 	[ -n "$blocks" ] || fail "seed $seed damaged nothing"
 	fsck.tlfs -y /dev/vda >/tmp/fsck.out
 	fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after repair"; }
+	mount -t tlfs /dev/vda "$MNT" && ls -R "$MNT" >/dev/null && echo "$seed" >"$MNT/after" && umount "$MNT" ||
+		fail "using the volume repaired from seed $seed failed"
+	fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after use"; }
 	seed=$((seed + 1))
 done
