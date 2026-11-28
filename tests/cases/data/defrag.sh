@@ -1,0 +1,56 @@
+. /lib.sh
+fresh
+extents() { tlfs-test where "$1" | wc -l; }
+used() { sync && df -k "$MNT" | awk 'NR == 2 { print $3 }'; }
+scatter() {
+	cp "$MNT/$1" "/tmp/${1##*/}" || fail "saving $1 failed"
+	i=0
+	while [ $i -lt "$2" ]; do
+		at=$((RANDOM % 4096))
+		dd if=/dev/urandom of=/tmp/blk bs=4k count=1 2>/dev/null
+		put() { dd if=/tmp/blk of="$1" bs=4k seek=$at conv=notrunc 2>/dev/null; }
+		put "$MNT/$1" && put "/tmp/${1##*/}" || fail "rewriting $1 failed"
+		i=$((i + 1))
+	done
+	sync
+}
+mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+mkdir "$MNT/nh" && tlfs policy no-history "$MNT/nh" || fail "setting no-history failed"
+for f in nh/auto nh/manual nh/shared full; do
+	dd if=/dev/urandom of="$MNT/$f" bs=1M count=16 2>/dev/null || fail "writing $f failed"
+done
+sync
+
+scatter nh/manual 60
+[ "$(extents "$MNT/nh/manual")" -gt 30 ] || fail "manual has only $(extents "$MNT/nh/manual") extents after rewriting"
+tlfs defrag -v "$MNT/nh/manual" >/dev/null || fail "manual defrag failed"
+[ "$(extents "$MNT/nh/manual")" -le 16 ] || fail "manual defrag left $(extents "$MNT/nh/manual") extents"
+cmp "$MNT/nh/manual" /tmp/manual || fail "manual changed after defrag"
+
+scatter nh/shared 60
+tlfs-test clone "$MNT/nh/shared" "$MNT/nh/copy" || fail "clone failed"
+n=$(extents "$MNT/nh/shared")
+before=$(used)
+tlfs defrag "$MNT/nh/shared" || fail "defrag of a cloned file failed"
+expect_eq "$(extents "$MNT/nh/shared")" "$n" "extents of a file whose blocks are shared"
+[ "$(used)" -le "$before" ] || fail "defrag split shared blocks"
+cmp "$MNT/nh/copy" /tmp/shared && cmp "$MNT/nh/shared" /tmp/shared || fail "content after defrag of shared blocks"
+
+cp "$MNT/full" /tmp/full1 || fail "saving the first version failed"
+scatter full 30
+versions=$(tlfs log "$MNT/full" | wc -l)
+before=$(used)
+tlfs defrag "$MNT/full" || fail "defrag of a file with versions failed"
+expect_eq "$(tlfs log "$MNT/full" | wc -l)" "$versions" "versions after defrag"
+[ "$(used)" -le "$before" ] || fail "defrag moved blocks kept by versions"
+cmp "$MNT/full" /tmp/full || fail "content of the file with versions after defrag"
+tlfs cat -v 1 "$MNT/full" | cmp - /tmp/full1 || fail "the first version after defrag"
+
+scatter nh/auto 300
+times=$(stat -c "%Y %Z" "$MNT/nh/auto")
+sleep 8
+sync
+[ "$(extents "$MNT/nh/auto")" -le 16 ] || fail "background defrag left $(extents "$MNT/nh/auto") extents"
+cmp "$MNT/nh/auto" /tmp/auto || fail "auto changed after background defrag"
+expect_eq "$(stat -c "%Y %Z" "$MNT/nh/auto")" "$times" "timestamps after background defrag"
+umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after defrag"; }

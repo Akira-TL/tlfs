@@ -354,7 +354,10 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	}
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
-		err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
+		if (tlfs_defrag_owns(inode, first, bytenr))
+			err = tlfs_op_relocate(op, inode, first, first + count, bytenr);
+		else
+			err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
 	} else if (count) {
 		err = mark_written(op, inode, first, first + count);
 	}
@@ -492,7 +495,7 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 		return err ? err : len;
 	}
 	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
-	    !map_in_place(inode, pos, map)) {
+	    !map_in_place(inode, pos, map) && !tlfs_defrag_map(inode, pos, map)) {
 		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
 		if (err)
 			return err;

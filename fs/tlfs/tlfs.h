@@ -20,6 +20,7 @@
 #include "core/core.h"
 
 struct iomap_ops;
+struct iomap;
 struct readahead_control;
 struct fiemap_extent_info;
 struct file_kattr;
@@ -118,6 +119,10 @@ struct tlfs_fs {
 	atomic_t policy_gen;
 	bool auto_policy;
 	bool advice_closed;
+	bool defrag_closed;
+	spinlock_t defrag_lock;
+	struct list_head defrag_list;
+	struct delayed_work defrag_work;
 	spinlock_t advice_lock;
 	struct list_head advice_list;
 	struct work_struct advice_work;
@@ -210,6 +215,10 @@ struct tlfs_inode {
 	u32 flags;
 	u32 policy;
 	u64 policy_cache;
+	struct list_head defrag_link;
+	u64 defrag_first;
+	u64 defrag_end;
+	u64 defrag_bnr;
 	u32 auto_seen;
 	u32 auto_hits;
 	unsigned long auto_since;
@@ -349,6 +358,7 @@ int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w);
 int tlfs_space_write(struct tlfs_fs *fs, struct tlfs_writeout *w);
 void tlfs_space_retire(struct tlfs_fs *fs);
 int tlfs_space_trim(struct tlfs_fs *fs, u64 first, u64 end, u64 minlen, u64 *trimmed);
+int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
@@ -444,6 +454,16 @@ int tlfs_op_restamp_inline(struct tlfs_op *op, u64 oid, u64 born);
 bool tlfs_may_inline(struct inode *inode, u64 pos, u64 end_pos);
 int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size);
 int tlfs_unline(struct inode *inode);
+int tlfs_defrag_file(struct inode *inode);
+void tlfs_defrag_queue(struct inode *inode);
+void tlfs_defrag_work(struct work_struct *work);
+void tlfs_defrag_init(struct tlfs_fs *fs);
+void tlfs_defrag_close(struct tlfs_fs *fs);
+long tlfs_defrag_ioctl(struct file *file);
+bool tlfs_defrag_map(struct inode *inode, u64 pos, struct iomap *map);
+void tlfs_defrag_forget(struct inode *inode);
+bool tlfs_defrag_owns(struct inode *inode, u64 first, u64 bytenr);
+int tlfs_op_relocate(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr);
 loff_t tlfs_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, loff_t len,
 			     unsigned int flags);
 void tlfs_seal_later(struct inode *inode);

@@ -1,3 +1,17 @@
+diff --git a/common/defrag b/common/defrag
+index baf05d9..29ec484 100644
+--- a/common/defrag
++++ b/common/defrag
+@@ -35,6 +35,9 @@ _require_defrag()
+     btrfs)
+ 	DEFRAG_PROG="$BTRFS_UTIL_PROG filesystem defragment"
+ 	;;
++    tlfs)
++	DEFRAG_PROG="$(type -P tlfs) defrag"
++	;;
+     *)
+         _notrun "defragmentation not supported for fstype \"$FSTYP\""
+ 	;;
 diff --git a/common/encrypt b/common/encrypt
 index c9e0853..fc83bd9 100644
 --- a/common/encrypt

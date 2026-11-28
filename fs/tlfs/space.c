@@ -336,6 +336,46 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 	return n ? 0 : (err ?: -ENOSPC);
 }
 
+#define RUN_SCAN_MAX (1ULL << 20)
+
+int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
+{
+	u64 span = min(fs->total_blocks - fs->data_start, RUN_SCAN_MAX), b, done, run = 0, at = 0, best = 0;
+	struct rc_page *rp;
+	int err = 0;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	b = fs->alloc_hint < fs->data_start || fs->alloc_hint >= fs->total_blocks ? fs->data_start : fs->alloc_hint;
+	for (done = 0; done < span && best < want; done++, b++) {
+		if (b >= fs->total_blocks) {
+			b = fs->data_start;
+			run = 0;
+		}
+		rp = page_of(fs, b, &i, &err);
+		if (!rp)
+			break;
+		run = usable(rp, i) ? run + 1 : 0;
+		if (run > best) {
+			best = run;
+			at = b + 1 - run;
+		}
+	}
+	best = min(best, want);
+	for (b = at; b < at + best; b++) {
+		rp = page_of(fs, b, &i, &err);
+		set_bit(i, rp->reserved);
+	}
+	fs->free_blocks -= best;
+	fs->reserved_count += best;
+	if (best)
+		fs->alloc_hint = at + best;
+	mutex_unlock(&fs->alloc_lock);
+	*start = at;
+	*got = best;
+	return best ? 0 : (err ?: -ENOSPC);
+}
+
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count)
 {
 	struct rc_page *rp;

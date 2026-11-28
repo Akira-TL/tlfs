@@ -33,6 +33,8 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->changes = 0;
 	ti->policy = 0;
 	ti->policy_cache = 0;
+	INIT_LIST_HEAD(&ti->defrag_link);
+	ti->defrag_end = 0;
 	ti->auto_seen = 0;
 	ti->auto_hits = 0;
 	ti->auto_since = 0;
@@ -594,6 +596,7 @@ static int delete_items(struct inode *inode)
 
 void tlfs_evict_inode(struct inode *inode)
 {
+	tlfs_defrag_forget(inode);
 	truncate_inode_pages_final(&inode->i_data);
 	tlfs_unpend(inode, 0, U64_MAX);
 	xa_destroy(&TLFS_I(inode)->pending);

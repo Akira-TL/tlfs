@@ -432,6 +432,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_GET_POLICY	_IOR('T', 0xf2, struct tlfs_policy_arg)
 #define TLFS_IOC_SET_POLICY	_IOW('T', 0xf3, struct tlfs_policy_arg)
 #define TLFS_IOC_AUTO_NEXT	_IOWR('T', 0xf4, struct tlfs_auto_arg)
+#define TLFS_IOC_DEFRAG		_IO('T', 0xf5)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

@@ -29,6 +29,7 @@ static int usage(void)
 			"       tlfs policy [[-R] [--in-place] full|no-history|volatile | inherit]\n"
 			"                   <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
+			"       tlfs defrag [-v] <file>\n"
 			"       tlfs memory [<empty directory> <limit such as 512M> | --off <directory>]\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
@@ -1002,6 +1003,23 @@ static int cmd_policy(const char *path, const char *tier, unsigned int flags)
 	return rc ? 1 : 0;
 }
 
+static int cmd_defrag(const char *path, bool verbose)
+{
+	int fd = open(path, O_RDWR), rc;
+
+	if (fd < 0)
+		fd = open_file(path);
+	if (fd < 0)
+		return 1;
+	rc = ioctl(fd, TLFS_IOC_DEFRAG);
+	if (rc)
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+	else if (verbose)
+		printf("%s: defragmented\n", path);
+	close(fd);
+	return rc ? 1 : 0;
+}
+
 static int policy_args(int argc, char **argv)
 {
 	unsigned int flags = 0;
@@ -1129,6 +1147,10 @@ int main(int argc, char **argv)
 	}
 	if (argc == 4 && !strcmp(argv[1], "policy") && !strcmp(argv[2], "--auto"))
 		return cmd_auto_list(argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "defrag"))
+		return cmd_defrag(argv[2], false);
+	if (argc == 4 && !strcmp(argv[1], "defrag") && !strcmp(argv[2], "-v"))
+		return cmd_defrag(argv[3], true);
 	if (argc >= 3 && !strcmp(argv[1], "policy"))
 		return policy_args(argc - 2, argv + 2);
 	return usage();

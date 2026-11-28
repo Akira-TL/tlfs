@@ -133,6 +133,7 @@ static void tlfs_kill_sb(struct super_block *sb)
 	if (fs) {
 		tlfs_seal_flush(fs);
 		tlfs_auto_close(fs);
+		tlfs_defrag_close(fs);
 		WRITE_ONCE(fs->stopping, true);
 		cancel_delayed_work_sync(&fs->lines_work);
 		tlfs_watch_detach(fs);
@@ -257,6 +258,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case TLFS_IOC_GET_POLICY:
 	case TLFS_IOC_SET_POLICY:
 		return tlfs_policy_ioctl(file, cmd, (struct tlfs_policy_arg __user *)arg);
+	case TLFS_IOC_DEFRAG:
+		return tlfs_defrag_ioctl(file);
 	case TLFS_IOC_AUTO_NEXT:
 		return tlfs_auto_ioctl(file, (struct tlfs_auto_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
@@ -414,6 +417,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	spin_lock_init(&fs->seal_lock);
 	INIT_LIST_HEAD(&fs->seal_list);
 	tlfs_auto_init(fs);
+	tlfs_defrag_init(fs);
 	atomic_set(&fs->policy_gen, 1);
 	err = tlfs_endio_init(fs);
 	if (err) {
