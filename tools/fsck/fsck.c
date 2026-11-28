@@ -19,6 +19,8 @@ struct checker {
 	struct space sp;
 	unsigned int problems;
 	bool check_data;
+	bool repair;
+	unsigned int fixed;
 	unsigned int node_blocks;
 	bool backrefs_on;
 	struct backrefs backrefs;
@@ -94,24 +96,81 @@ static const char *node_copy_problem(struct checker *c, u64 at, u64 bnr, int lev
 	return tlfs_node_problem(block, bnr, level);
 }
 
+static bool dirent_doubtful(const void *data, u16 size, u64 hash)
+{
+	const struct tlfs_dirent *de;
+	const char *name;
+	u16 pos = 0;
+	int more;
+
+	while ((more = tlfs_dirent_next(data, size, &pos, &de, &name)) == 1)
+		if (tlfs_name_hash(name, le16_to_cpu(de->name_len)) != hash)
+			return true;
+	return more < 0;
+}
+
+static unsigned int doubtful(const struct checker *c, const u8 *block)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
+		struct tlfs_key key;
+		const struct tlfs_extent *x;
+		u16 size;
+
+		if (tlfs_node_level(block)) {
+			u64 child = tlfs_node_child(block, i);
+
+			n += child < c->data_start || child >= c->total;
+			continue;
+		}
+		tlfs_node_key(block, i, &key);
+		x = tlfs_item_data(block, i, &size);
+		if (key.type == TLFS_INODE_KEY)
+			n += size != sizeof(struct tlfs_inode_item);
+		else if (key.type == TLFS_DIRENT_KEY)
+			n += dirent_doubtful(x, size, key.offset);
+		else if (key.type == TLFS_EXTENT_KEY)
+			n += size != sizeof(*x) || !x->blocks ||
+			     (x->bytenr && le64_to_cpu(x->bytenr) + le64_to_cpu(x->blocks) > c->total);
+	}
+	return n;
+}
+
+static void rewrite_copy(struct checker *c, u64 at, const u8 *block)
+{
+	if (!c->repair)
+		return;
+	if (write_block(c->fd, at, block)) {
+		printf("block %llu: cannot rewrite it\n", (unsigned long long)at);
+		return;
+	}
+	printf("block %llu: rewritten from the other copy\n", (unsigned long long)at);
+	c->fixed++;
+}
+
 static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
 {
 	const char *problem = node_copy_problem(c, bnr, bnr, level, block), *other;
 	u8 copy[TLFS_BLOCK_SIZE];
+	u64 bad;
 
 	if (c->node_blocks < 2)
 		return problem;
 	other = node_copy_problem(c, bnr + 1, bnr, level, copy);
-	if (problem && !other) {
-		report(c, bnr, problem);
-		memcpy(block, copy, sizeof(copy));
-		return NULL;
-	}
-	if (!problem && other)
-		report(c, bnr + 1, other);
-	else if (!problem && memcmp(block, copy, sizeof(copy)))
+	if ((problem && other) || (!problem && !other && !memcmp(block, copy, sizeof(copy))))
+		return problem;
+	if (!problem && !other) {
 		report(c, bnr + 1, "copy differs from its node");
-	return problem;
+		bad = doubtful(c, copy) < doubtful(c, block) ? bnr : bnr + 1;
+	} else {
+		report(c, problem ? bnr : bnr + 1, problem ?: other);
+		bad = problem ? bnr : bnr + 1;
+	}
+	if (bad == bnr)
+		memcpy(block, copy, sizeof(copy));
+	rewrite_copy(c, bad, block);
+	return NULL;
 }
 
 static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *lo, const struct tlfs_key *hi,
@@ -1277,13 +1336,15 @@ int main(int argc, char **argv)
 			devices++;
 		} else if (!strcmp(argv[i], "-c")) {
 			c.check_data = true;
+		} else if (!strcmp(argv[i], "-y")) {
+			c.repair = true;
 		}
 	}
 	if (devices != 1) {
-		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] <device>\n");
+		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] [-y] <device>\n");
 		return 2;
 	}
-	c.fd = open(path, O_RDONLY);
+	c.fd = open(path, c.repair ? O_RDWR : O_RDONLY);
 	if (c.fd < 0) {
 		perror(path);
 		return 2;
@@ -1317,6 +1378,9 @@ int main(int argc, char **argv)
 	space_free(&c.sp);
 	printf("history: %llu block(s), %llu line byte(s)\n", (unsigned long long)le64_to_cpu(c.sb.history_blocks),
 	       (unsigned long long)le64_to_cpu(c.sb.line_bytes));
-	printf("%s: %u problem(s), generation %llu\n", path, c.problems, (unsigned long long)c.generation);
-	return c.problems ? 1 : 0;
+	printf("%s: %u problem(s), %u repaired, generation %llu\n", path, c.problems, c.fixed,
+	       (unsigned long long)c.generation);
+	if (c.repair && c.fixed)
+		fsync(c.fd);
+	return !c.problems ? 0 : c.repair && c.fixed < c.problems ? 4 : 1;
 }
