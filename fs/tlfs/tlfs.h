@@ -61,6 +61,7 @@ struct tlfs_branch {
 	u64 inode_count;
 	u64 history_blocks;
 	u64 line_bytes;
+	u64 line_trims;
 	spinlock_t count_lock;
 	u64 fork_seq;
 	u64 inherited_inodes;

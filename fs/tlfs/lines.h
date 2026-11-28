@@ -40,6 +40,7 @@ struct tlfs_plan {
 	struct tlfs_order o;
 	struct tlfs_hunk *hunks;
 	u32 nhunks;
+	u64 trims;
 	bool text;
 	bool prev;
 };

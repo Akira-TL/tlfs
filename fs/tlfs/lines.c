@@ -718,12 +718,16 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct t
 	if (v < 2 || tlfs_lookup_version(TLFS_BR(inode), lineage, v - 1, &prev) ||
 	    !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES))
 		return 0;
+	p->trims = READ_ONCE(TLFS_BR(inode)->line_trims);
 	err = tlfs_load_order(TLFS_BR(inode), NULL, lineage, v - 1, &p->o);
 	if (!err)
 		err = tlfs_fill_lines(TLFS_BR(inode), lineage, &p->o);
 	if (!err)
 		err = diff(&p->o, &p->t, &p->hunks, &p->nhunks);
-	p->prev = !err;
+	if (err && READ_ONCE(TLFS_BR(inode)->line_trims) != p->trims)
+		err = 0;
+	else
+		p->prev = !err;
 	return err;
 }
 
@@ -782,11 +786,21 @@ static bool owns(struct tlfs_op *op, u64 lineage, u64 ino)
 	return !tlfs_op_lookup(op, &key, &li, sizeof(li), &size) && le64_to_cpu(li.owner) == ino;
 }
 
+static bool plan_stale(struct tlfs_op *op, u64 lineage, u64 v, const struct tlfs_plan *p)
+{
+	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v - 1 };
+	struct tlfs_version_item prev;
+	u16 size;
+
+	return READ_ONCE(op->br->line_trims) != p->trims || tlfs_op_lookup(op, &key, &prev, sizeof(prev), &size) ||
+	       !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES);
+}
+
 static int convert_one(struct inode *inode, u64 v)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage);
-	struct tlfs_version_item item, prev;
+	struct tlfs_version_item item;
 	struct tlfs_line_state st;
 	struct tlfs_op op;
 	struct tlfs_plan p;
@@ -810,10 +824,8 @@ static int convert_one(struct inode *inode, u64 v)
 			     &(u16){ 0 });
 	if (!err && (le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		goto out;
-	if (!err && p.prev && (tlfs_op_lookup(&op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, v - 1 }, &prev,
-					      sizeof(prev), &(u16){ 0 }) ||
-			       !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES)))
-		goto out;
+	if (!err && p.prev && plan_stale(&op, lineage, v, &p))
+		p.prev = false;
 	if (!err)
 		err = read_state(TLFS_BR(inode), &op, lineage, &st);
 	first_rec = le64_to_cpu(st.next_rec);
@@ -970,6 +982,7 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 			     &(u16){ 0 });
 	if (err || !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		return err == -ENOENT ? 0 : err;
+	WRITE_ONCE(op->br->line_trims, op->br->line_trims + 1);
 	err = tlfs_load_order(op->br, op, lineage, version, &old);
 	if (err)
 		return err;
