@@ -19,6 +19,7 @@
 
 #include "tlfs-lines.h"
 #include "tlfs-memory.h"
+#include "tlfs-scrub.h"
 
 #define BATCH 64
 #define CHUNK (1 << 20)
@@ -30,6 +31,7 @@ static int usage(void)
 			"                   <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
 			"       tlfs defrag [-v] <file>\n"
+			"       tlfs scrub <mount point>\n"
 			"       tlfs memory [<empty directory> <limit such as 512M> | --off <directory>]\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
@@ -1151,6 +1153,8 @@ int main(int argc, char **argv)
 		return cmd_defrag(argv[2], false);
 	if (argc == 4 && !strcmp(argv[1], "defrag") && !strcmp(argv[2], "-v"))
 		return cmd_defrag(argv[3], true);
+	if (argc == 3 && !strcmp(argv[1], "scrub"))
+		return cmd_scrub(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "policy"))
 		return policy_args(argc - 2, argv + 2);
 	return usage();

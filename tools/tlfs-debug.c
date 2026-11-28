@@ -198,6 +198,29 @@ static int main_root(int fd, u64 *bnr, unsigned int *level)
 	return 0;
 }
 
+static int list_nodes(int fd, u64 bnr)
+{
+	const void *block;
+	void *handle;
+	int err = file_block_ops.get(&fd, bnr, &block, &handle);
+
+	if (err)
+		return err;
+	printf("%llu %u\n", (unsigned long long)bnr, tlfs_node_level(block));
+	for (unsigned int i = 0; !err && tlfs_node_level(block) && i < tlfs_node_nritems(block); i++)
+		err = list_nodes(fd, tlfs_node_child(block, i));
+	file_block_ops.put(&fd, handle);
+	return err;
+}
+
+static int dump_nodes(int fd)
+{
+	unsigned int level;
+	u64 root;
+
+	return main_root(fd, &root, &level) || list_nodes(fd, root) ? 1 : 0;
+}
+
 static void show_item(const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	printf("(%llu %u %llu) size %u", (unsigned long long)key->objectid, key->type, (unsigned long long)key->offset,
@@ -320,6 +343,7 @@ static const struct command {
 	{ "dump-items", 1, false, "<device> <objectid>" },
 	{ "find-refs", 1, false, "<device> <objectid>" },
 	{ "set-feature", 2, true, "<device> compat|ro_compat|incompat <bit>" },
+	{ "nodes", 0, false, "<device>" },
 };
 
 static const struct command *find_command(int argc, char **argv)
@@ -348,6 +372,8 @@ int main(int argc, char **argv)
 		return dump_log(fd);
 	if (!strcmp(cmd->name, "dump-rc"))
 		return dump_rc(fd);
+	if (!strcmp(cmd->name, "nodes"))
+		return dump_nodes(fd);
 	if (!strcmp(cmd->name, "dump-items") || !strcmp(cmd->name, "find-refs"))
 		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(cmd->name, "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
 	if (!strcmp(cmd->name, "set-feature"))

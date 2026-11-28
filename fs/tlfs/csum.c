@@ -7,7 +7,7 @@
 #include "log.h"
 
 #define GROUP_MASK ((u64)TLFS_CSUM_PER_ITEM - 1)
-#define PRESENT (1UL << 32)
+#define PRESENT TLFS_CSUM_PRESENT
 #define CLEARED (1UL << 33)
 #define LOG_CSUMS                                                                                         \
 	((TLFS_BLOCK_SIZE - sizeof(struct tlfs_log_block) - sizeof(struct tlfs_log_record) -               \
@@ -150,6 +150,11 @@ u64 *tlfs_csum_fetch(struct tlfs_fs *fs, u64 bnr, unsigned int count)
 	if (err || !any)
 		kvfree(sums);
 	return err ? ERR_PTR(err) : any ? sums : NULL;
+}
+
+bool tlfs_csum_ok(u64 sum, const void *block)
+{
+	return !(sum & PRESENT) || crc32c(~0, block, TLFS_BLOCK_SIZE) == (u32)sum;
 }
 
 int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,

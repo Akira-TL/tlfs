@@ -118,6 +118,7 @@ struct tlfs_fs {
 	bool allow_in_place;
 	bool data_csum;
 	unsigned int node_blocks;
+	atomic64_t node_fixes;
 	struct xarray csums;
 	atomic_t policy_gen;
 	bool auto_policy;
@@ -468,7 +469,10 @@ int tlfs_defrag_file(struct inode *inode);
 void tlfs_csum_written(struct tlfs_fs *fs, struct bio *bio, u64 bnr, u64 count, bool keep);
 bool tlfs_csum_absent(struct tlfs_fs *fs, u64 bnr, u64 count);
 void tlfs_csum_forget(struct tlfs_fs *fs, u64 bnr);
+#define TLFS_CSUM_PRESENT (1ULL << 32)
 u64 *tlfs_csum_fetch(struct tlfs_fs *fs, u64 bnr, unsigned int count);
+bool tlfs_csum_ok(u64 sum, const void *block);
+long tlfs_scrub_ioctl(struct file *file, struct tlfs_scrub_arg __user *arg);
 int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,
 		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);

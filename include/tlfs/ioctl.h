@@ -413,6 +413,26 @@ struct tlfs_resolve_arg {
 #define TLFS_RESOLVE_OURS	1
 #define TLFS_RESOLVE_THEIRS	2
 
+#define TLFS_SCRUB_BAD_MAX 32
+
+struct tlfs_scrub_bad {
+	__u64 branch;
+	__u64 ino;
+	__u64 block;
+	__u64 bytenr;
+};
+
+struct tlfs_scrub_arg {
+	__u64 nodes;
+	__u64 node_repaired;
+	__u64 node_failed;
+	__u64 data_blocks;
+	__u64 data_errors;
+	__u32 nbad;
+	__u32 reserved;
+	struct tlfs_scrub_bad bad[TLFS_SCRUB_BAD_MAX];
+};
+
 #define TLFS_IOC_VERSIONS	_IOWR('T', 0xe0, struct tlfs_versions_arg)
 #define TLFS_IOC_READ_VERSION	_IOW('T', 0xe1, struct tlfs_read_version_arg)
 #define TLFS_IOC_LINES		_IOWR('T', 0xe4, struct tlfs_lines_arg)
@@ -433,6 +453,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_SET_POLICY	_IOW('T', 0xf3, struct tlfs_policy_arg)
 #define TLFS_IOC_AUTO_NEXT	_IOWR('T', 0xf4, struct tlfs_auto_arg)
 #define TLFS_IOC_DEFRAG		_IO('T', 0xf5)
+#define TLFS_IOC_SCRUB		_IOR('T', 0xf6, struct tlfs_scrub_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

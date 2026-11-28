@@ -25,8 +25,10 @@ static bool read_copy(struct tlfs_fs *fs, struct buffer_head *bh, u64 bnr)
 	if (fs->node_blocks < 2 || node_io(fs, bh, bnr + 1, REQ_OP_READ) || tlfs_node_read_problem(bh->b_data, bnr))
 		return false;
 	set_buffer_uptodate(bh);
-	if (!sb_rdonly(fs->sb) && !READ_ONCE(fs->shutdown) && node_io(fs, bh, bnr, REQ_OP_WRITE))
+	if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || node_io(fs, bh, bnr, REQ_OP_WRITE))
 		tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", bnr);
+	else
+		atomic64_inc(&fs->node_fixes);
 	return true;
 }
 

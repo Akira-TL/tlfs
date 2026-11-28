@@ -261,6 +261,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_policy_ioctl(file, cmd, (struct tlfs_policy_arg __user *)arg);
 	case TLFS_IOC_DEFRAG:
 		return tlfs_defrag_ioctl(file);
+	case TLFS_IOC_SCRUB:
+		return tlfs_scrub_ioctl(file, (struct tlfs_scrub_arg __user *)arg);
 	case TLFS_IOC_AUTO_NEXT:
 		return tlfs_auto_ioctl(file, (struct tlfs_auto_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
