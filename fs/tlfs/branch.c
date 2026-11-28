@@ -95,13 +95,13 @@ int tlfs_branches_load(struct tlfs_fs *fs)
 	int err;
 
 	while (!(err = tlfs_tree_next(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &after, &key,
-				      &it, sizeof(it), &size))) {
+				      &it, sizeof(it), &size)) || err == -EOVERFLOW) {
 		struct tlfs_branch *br = &fs->main;
 
 		after = key;
 		if (key.type != TLFS_BRANCH_KEY)
 			continue;
-		if (size != sizeof(it))
+		if (err || size != sizeof(it))
 			return -EUCLEAN;
 		if (key.objectid != TLFS_MAIN_BRANCH) {
 			br = kzalloc(sizeof(*br), GFP_KERNEL);

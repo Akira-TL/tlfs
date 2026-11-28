@@ -149,7 +149,8 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	memset(block, 0, sizeof(block));
 	sb->magic = cpu_to_le32(TLFS_SUPER_MAGIC);
 	sb->version = cpu_to_le32(TLFS_VERSION);
-	sb->feature_incompat = cpu_to_le64(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE);
+	sb->feature_incompat = cpu_to_le64(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE |
+					   TLFS_FEATURE_INCOMPAT_DATA_CSUM);
 	sb->block_size = cpu_to_le32(TLFS_BLOCK_SIZE);
 	sb->generation = cpu_to_le64(1);
 	sb->total_blocks = cpu_to_le64(l->total);

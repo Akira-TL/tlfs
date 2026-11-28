@@ -112,7 +112,8 @@ int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 		buf[n].bytenr = ext.bytenr;
 		buf[n].flags = ext.flags;
 		buf[n].first = cpu_to_le64(key.offset + 1 - le64_to_cpu(ext.blocks));
-		err = tlfs_mark_logged(fs, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
+		err = tlfs_mark_logged(fs, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks)) ?:
+		      tlfs_csum_log(fs, w, ino, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks));
 		if (err)
 			break;
 		if (++n == EXTENTS_PER_RECORD) {
@@ -611,6 +612,8 @@ static int apply_record(struct tlfs_op *op, const struct tlfs_log_record *rec, u
 		return apply_extents(op, ino, payload, len / sizeof(struct tlfs_log_extent));
 	case TLFS_LOG_INLINE:
 		return apply_inline(op, ino, payload, len);
+	case TLFS_LOG_CSUM:
+		return tlfs_csum_replay(op->fs, rec);
 	default:
 		return tlfs_namelog_apply(op, rec, r);
 	}

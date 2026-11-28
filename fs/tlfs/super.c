@@ -119,6 +119,7 @@ static void free_fs(struct tlfs_fs *fs)
 {
 	tlfs_moved_free(fs);
 	tlfs_auto_free(fs);
+	tlfs_csum_free(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	tlfs_node_locks_free(fs);
@@ -418,6 +419,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_LIST_HEAD(&fs->seal_list);
 	tlfs_auto_init(fs);
 	tlfs_defrag_init(fs);
+	xa_init(&fs->csums);
 	atomic_set(&fs->policy_gen, 1);
 	err = tlfs_endio_init(fs);
 	if (err) {
@@ -437,6 +439,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
 	err = read_super(sb, fs);
+	fs->data_csum = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_DATA_CSUM;
 	if (!err)
 		err = tlfs_tx_load(fs);
 	if (!err) {

@@ -352,6 +352,8 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 		tlfs_unreserve(op->fs, bytenr + count - cut, cut);
 		count -= cut;
 	}
+	if (count)
+		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_in_place(inode));
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
 		if (tlfs_defrag_owns(inode, first, bytenr))
@@ -458,7 +460,8 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	if (!(x.flags & TLFS_EXTENT_UNWRITTEN) &&
 	    (!tlfs_in_place(inode) || tlfs_kept(inode, x.flags)))
 		return false;
-	if (!tlfs_sole_owner(fs, x.bytenr + block - x.first, n))
+	if (!tlfs_sole_owner(fs, x.bytenr + block - x.first, n) ||
+	    !(x.flags & TLFS_EXTENT_UNWRITTEN || tlfs_csum_absent(fs, x.bytenr + block - x.first, n)))
 		return false;
 	map->type = IOMAP_MAPPED;
 	map->flags = IOMAP_F_SHARED;
@@ -545,6 +548,7 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 #if TLFS_NEW_IO
 struct read_bio {
 	struct work_struct work;
+	u64 bnr;
 	struct bio bio;
 };
 
@@ -553,14 +557,19 @@ static struct bio_set read_bioset;
 static void finish_read(struct bio *bio)
 {
 	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
+	u64 bnr = container_of(bio, struct read_bio, bio)->bnr;
 	struct folio_iter fi;
 	int err;
 
 	if (!bio->bi_status && IS_VERITY(inode))
 		fsverity_verify_bio(fsverity_get_info(inode), bio);
 	err = blk_status_to_errno(bio->bi_status);
-	bio_for_each_folio_all(fi, bio)
-		iomap_finish_folio_read(fi.folio, fi.offset, fi.length, err);
+	bio_for_each_folio_all(fi, bio) {
+		int bad = err ?: tlfs_csum_verify(TLFS_FS(inode->i_sb), fi.folio, fi.offset, fi.length, bnr);
+
+		iomap_finish_folio_read(fi.folio, fi.offset, fi.length, bad);
+		bnr += fi.length >> TLFS_BLOCK_SHIFT;
+	}
 	bio_put(bio);
 }
 
@@ -574,7 +583,7 @@ static void read_end_io(struct bio *bio)
 	struct read_bio *rb = container_of(bio, struct read_bio, bio);
 	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
 
-	if (!bio->bi_status && !IS_VERITY(inode)) {
+	if (!bio->bi_status && !IS_VERITY(inode) && !TLFS_FS(inode->i_sb)->data_csum) {
 		finish_read(bio);
 		return;
 	}
@@ -589,6 +598,7 @@ static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_c
 {
 	struct bio *bio = ctx->read_ctx;
 
+	container_of(bio, struct read_bio, bio)->bnr = bio->bi_iter.bi_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	bio->bi_end_io = read_end_io;
 	blk_crypto_submit_bio(bio);
 	ctx->read_ctx = NULL;
@@ -617,7 +627,9 @@ static const struct iomap_read_ops read_ops = {
 
 static const struct iomap_read_ops *read_ops_for(struct inode *inode)
 {
-	return IS_ENCRYPTED(inode) || IS_VERITY(inode) ? &read_ops : &iomap_bio_read_ops;
+	bool own = IS_ENCRYPTED(inode) || IS_VERITY(inode) || TLFS_FS(inode->i_sb)->data_csum;
+
+	return own ? &read_ops : &iomap_bio_read_ops;
 }
 
 int tlfs_read_init(void)
@@ -807,7 +819,7 @@ static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (gone(inode))
 		return -EIO;
-	if (IS_ENCRYPTED(inode) || IS_VERITY(inode))
+	if (IS_ENCRYPTED(inode) || IS_VERITY(inode) || TLFS_FS(inode->i_sb)->data_csum)
 		iocb->ki_flags &= ~IOCB_DIRECT;
 	if (!(iocb->ki_flags & IOCB_DIRECT))
 		return generic_file_read_iter(iocb, to);

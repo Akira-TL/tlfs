@@ -17,7 +17,9 @@
 #define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
 #define TLFS_FEATURE_INCOMPAT_NAME_LOG	(1ULL << 0)
 #define TLFS_FEATURE_INCOMPAT_INLINE	(1ULL << 1)
-#define TLFS_FEATURE_INCOMPAT_SUPP	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE)
+#define TLFS_FEATURE_INCOMPAT_DATA_CSUM	(1ULL << 2)
+#define TLFS_FEATURE_INCOMPAT_SUPP	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE | \
+				 TLFS_FEATURE_INCOMPAT_DATA_CSUM)
 
 #define TLFS_BLOCK_SHIFT	12
 #define TLFS_BLOCK_SIZE		(1U << TLFS_BLOCK_SHIFT)
@@ -42,6 +44,7 @@
 #define TLFS_SNAP_OBJECTID	5
 #define TLFS_WORKTREE_OBJECTID	6
 #define TLFS_AUTO_OBJECTID	7
+#define TLFS_CSUM_OBJECTID	8
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -75,6 +78,7 @@
 #define TLFS_VERITY_DESC_KEY	23
 #define TLFS_AUTO_KEY		24
 #define TLFS_AUTO_NAMES_KEY	25
+#define TLFS_CSUM_KEY		26
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -236,6 +240,13 @@ struct tlfs_inode_item {
 	__le64 changes;
 	__le64 policy;
 	__le64 reserved[2];
+};
+
+#define TLFS_CSUM_PER_ITEM	64
+
+struct tlfs_csum_item {
+	__le64 present;
+	__le32 crc[TLFS_CSUM_PER_ITEM];
 };
 
 struct tlfs_dirent {
@@ -485,12 +496,18 @@ struct tlfs_log_version {
 #define TLFS_LOG_ITEM		6
 #define TLFS_LOG_DIR_OP		7
 #define TLFS_LOG_INLINE		8
+#define TLFS_LOG_CSUM		9
 
 #define TLFS_DROP_KEEP_DIR	1
 
 struct tlfs_log_drop_items {
 	__le32 flags;
 	__le32 reserved;
+};
+
+struct tlfs_log_csum {
+	__le64 bytenr;
+	__le32 crc[];
 };
 
 struct tlfs_log_item {

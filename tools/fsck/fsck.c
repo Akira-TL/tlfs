@@ -18,6 +18,7 @@ struct checker {
 	u64 generation;
 	struct space sp;
 	unsigned int problems;
+	bool check_data;
 };
 
 static void report(struct checker *c, u64 bnr, const char *what)
@@ -350,6 +351,29 @@ static void add_index_item(struct ns *ns, const struct tlfs_key *key, const u8 *
 	add_entry(&ns->by_index, &ns->nindex, &ns->cap_index, key->objectid, de, name);
 }
 
+static void verify_data(struct checker *c, u64 bnr, u64 count, u64 flags)
+{
+	u8 block[TLFS_BLOCK_SIZE];
+
+	if (!c->check_data || (flags & TLFS_EXTENT_UNWRITTEN))
+		return;
+	for (u64 b = bnr; b < bnr + count; b++) {
+		struct tlfs_key key = { TLFS_CSUM_OBJECTID, TLFS_CSUM_KEY, b & ~(u64)(TLFS_CSUM_PER_ITEM - 1) };
+		unsigned int slot = b & (TLFS_CSUM_PER_ITEM - 1);
+		struct tlfs_csum_item it;
+		uint16_t size;
+
+		if (tlfs_tree_lookup(&file_block_ops, &c->fd, le64_to_cpu(c->sb.root_tree), c->sb.root_level, &key, &it,
+				     sizeof(it), &size) ||
+		    size != sizeof(it) || !(le64_to_cpu(it.present) & (1ULL << slot)))
+			continue;
+		if (pread(c->fd, block, sizeof(block), (off_t)b * TLFS_BLOCK_SIZE) != sizeof(block))
+			report(c, b, "cannot read data block");
+		else if (crc32c(~0U, block, sizeof(block)) != le32_to_cpu(it.crc[slot]))
+			report(c, b, "data checksum mismatch");
+	}
+}
+
 static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_extent *ext = (const struct tlfs_extent *)data;
@@ -368,6 +392,7 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 	}
 	if (key->offset + 1 - count < n->extent_end)
 		report_ino(ns->c, key->objectid, "overlapping extents");
+	verify_data(ns->c, le64_to_cpu(ext->bytenr), count, le64_to_cpu(ext->flags));
 	if (key->offset + 1 == count)
 		n->block0 = true;
 	n->extent_end = key->offset + 1;
@@ -593,6 +618,7 @@ static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 		return;
 	}
 	ns->history_sum += le64_to_cpu(ext->blocks);
+	verify_data(ns->c, le64_to_cpu(ext->bytenr), le64_to_cpu(ext->blocks), le64_to_cpu(ext->flags));
 	remember_loose(ns, key->objectid);
 }
 
@@ -1015,6 +1041,13 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 		u16 size;
 
 		tlfs_node_key(block, i, &key);
+		if (key.type == TLFS_CSUM_KEY) {
+			tlfs_item_data(block, i, &size);
+			if (key.objectid != TLFS_CSUM_OBJECTID || size != sizeof(struct tlfs_csum_item) ||
+			    key.offset % TLFS_CSUM_PER_ITEM)
+				report(c, bnr, "malformed checksum item");
+			continue;
+		}
 		if (key.type != TLFS_BRANCH_KEY)
 			continue;
 		branch = tlfs_item_data(block, i, &size);
@@ -1040,6 +1073,24 @@ static void branch_leaf(struct checker *c, u64 bnr, const void *block)
 static void report_cb(void *ctx, u64 bnr, const char *what)
 {
 	report(ctx, bnr, what);
+}
+
+static void check_csum_owners(struct checker *c)
+{
+	struct tlfs_key after = { TLFS_CSUM_OBJECTID, TLFS_CSUM_KEY - 1, ~0ULL }, key;
+	struct tlfs_csum_item it;
+	uint16_t size;
+	u32 count;
+
+	while (!tlfs_tree_next(&file_block_ops, &c->fd, le64_to_cpu(c->sb.root_tree), c->sb.root_level, &after, &key,
+			       &it, sizeof(it), &size) &&
+	       key.objectid == TLFS_CSUM_OBJECTID && key.type == TLFS_CSUM_KEY) {
+		after = key;
+		for (unsigned int i = 0; i < TLFS_CSUM_PER_ITEM; i++)
+			if ((le64_to_cpu(it.present) & (1ULL << i)) && !space_stored(&c->sp, key.offset + i, &count) &&
+			    !count)
+				report(c, key.offset + i, "checksum for a free block");
+	}
 }
 
 static void compare_refcounts(struct checker *c)
@@ -1072,6 +1123,9 @@ static bool record_ok(u16 type, const void *payload, u16 len)
 		return len == sizeof(struct tlfs_log_drop_items);
 	case TLFS_LOG_ITEM:
 		return len >= sizeof(struct tlfs_log_item) && len - sizeof(struct tlfs_log_item) <= TLFS_MAX_ITEM;
+	case TLFS_LOG_CSUM:
+		return len >= sizeof(struct tlfs_log_csum) &&
+		       (len - sizeof(struct tlfs_log_csum)) % sizeof(__le32) == 0;
 	case TLFS_LOG_INLINE:
 		return !len || (len >= sizeof(__le64) && len - sizeof(__le64) <= TLFS_INLINE_MAX);
 	case TLFS_LOG_DIR_OP:
@@ -1192,10 +1246,12 @@ int main(int argc, char **argv)
 		if (argv[i][0] != '-') {
 			path = argv[i];
 			devices++;
+		} else if (!strcmp(argv[i], "-c")) {
+			c.check_data = true;
 		}
 	}
 	if (devices != 1) {
-		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] <device>\n");
+		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] <device>\n");
 		return 2;
 	}
 	c.fd = open(path, O_RDONLY);
@@ -1220,6 +1276,8 @@ int main(int argc, char **argv)
 	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
 	space_init(&c.sp, c.fd, &c.sb);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
+	if (c.check_data)
+		check_csum_owners(&c);
 	compare_refcounts(&c);
 	check_log(&c);
 	space_free(&c.sp);

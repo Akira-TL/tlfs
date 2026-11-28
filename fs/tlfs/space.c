@@ -299,6 +299,7 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 			continue;
 		forget = count_down(fs, rp, i);
 		if (forget) {
+			tlfs_csum_forget(fs, b);
 			mutex_unlock(&fs->alloc_lock);
 			tlfs_forget_dirty(fs, b);
 			mutex_lock(&fs->alloc_lock);
@@ -621,6 +622,19 @@ static int prepare_pages(struct tlfs_fs *fs, struct tlfs_writeout *w)
 		xa_clear_mark(&fs->rc_cache, p, DIRTY);
 	}
 	return 0;
+}
+
+void tlfs_for_each_pinned(struct tlfs_fs *fs, void (*fn)(struct tlfs_fs *fs, u64 bnr))
+{
+	struct rc_page *rp;
+	unsigned long p;
+	unsigned int i;
+
+	mutex_lock(&fs->alloc_lock);
+	xa_for_each(&fs->rc_cache, p, rp)
+		for_each_set_bit(i, rp->pinned, PER)
+			fn(fs, (u64)p * PER + i);
+	mutex_unlock(&fs->alloc_lock);
 }
 
 int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)

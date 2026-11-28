@@ -466,7 +466,7 @@ static int freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 		return err;
 	}
 	w->generation = fs->generation;
-	err = tlfs_flush_all_delayed(fs) ?: tlfs_branches_save(fs);
+	err = tlfs_flush_all_delayed(fs) ?: tlfs_branches_save(fs) ?: tlfs_csum_save(fs);
 	if (!err)
 		err = freeze_nodes(fs, w) ?: prepare_super(fs, w) ?: tlfs_space_freeze(fs, w);
 	tlfs_log_new_tx(fs);
