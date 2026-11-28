@@ -49,4 +49,4 @@ tlfs gc -k 5 卷上任意路径               # 每个文件至少保留最近 5
 
 ## 对开发者的接口
 
-规则与实现见 [design.md](../../agents/design.md)「保留与回收」，[on-disk.md](../../agents/on-disk.md)「文件版本」（清理的保护规则、`TLFS_IOC_HISTORY`、空间的呈现）与「空间」。
+规则与实现见 [design.md](../../agents/design.md)「保留与回收」，[versions.md](../../agents/versions.md)「文件版本」（清理的保护规则、`TLFS_IOC_HISTORY`、空间的呈现）与「空间」。

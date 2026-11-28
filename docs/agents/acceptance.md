@@ -12,7 +12,7 @@ TLFS_KBUILD=<内核构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/a
 
 | 组 | 从哪个里程碑起 | 内容 | 运行方式 |
 | --- | --- | --- | --- |
-| 行管理场景组 | 3 | `tests/groups/lines` 的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 [on-disk.md](on-disk.md)「测试」。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g lines`，2 台测试机 |
+| 行管理场景组 | 3 | `tests/groups/lines` 的 12 个 busybox 用例：`versions`、`versions-off`、`save-patterns`、`lines`、`diff-blame`、`line-edit`、`merge`（合并十种情形）、`watch`、`revert`、`dir-versions`、`snapshots`、`history-gc`，各自覆盖的内容见 [testing.md](testing.md)。每个用例自己在结束前跑 `fsck.tlfs`，测试机入口在每个用例后检查内核日志里有没有警告、锁告警、内存错误 | `scripts/test.sh -g lines`，2 台测试机 |
 | 工作树场景组 | 4 | `tests/groups/worktree` 的 4 个用例：`branches`、`worktree`、`branch-history`、`branch-merge` | `scripts/test.sh -g worktree`，2 台测试机 |
 | 工作树里的行管理 | 4 | 行管理场景组整组放在系统工作树里再跑一遍（`TLFS_IN_WORKTREE=1`：先建工作树，用例的根目录换成工作树，计数类检查放宽到允许工作树自身的开销） | `scripts/test.sh -g lines`，2 台测试机 |
 | 通用能力场景组 | 5 | `tests/groups/general` 的 5 个用例：`acl`、`agent`、`crypt`、`verity`、`xattrs`（加密与完整性要求内核开启 `CONFIG_FS_ENCRYPTION`、`CONFIG_FS_VERITY`） | `scripts/test.sh -g general`，2 台测试机 |

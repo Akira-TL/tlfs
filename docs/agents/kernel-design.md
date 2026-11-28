@@ -59,7 +59,7 @@
 - 每个对象存属主（UID 或 AID）、访问控制列表、级别标签。保护级别五级：agent < user < admin < superagent < system；改级别标签至少要那一级；system 级对象 admin（含 UID 0）也改不动。
 - 越界时返回能与普通 `EACCES` 区分的拒绝，供 `sado` 的请求引用；批准后的授权记录由安全模块查询，tlfs 不自己保存。
 - 身份、上下级、Agent 组、保护级别、授权记录与特权都向 tlkernel 的安全模块查询；tlfs 保持树外模块，不依赖内核核心补丁。
-- 访问控制列表、级别与配额已实现，见 [on-disk.md](on-disk.md)「访问控制」「配额」。
+- 访问控制列表、级别与配额已实现，见 [files.md](files.md)「访问控制」「配额」。
 
 ## 支持的内核版本
 

@@ -64,4 +64,4 @@ tlfs revert -s 名字 文件或目录      # 按快照回退
 
 ## 对开发者的接口
 
-`ioctl` `TLFS_IOC_REVERT`、`TLFS_IOC_SNAPSHOT`、`TLFS_IOC_READ_AT`，细节见 [on-disk.md](../../agents/on-disk.md)「按行记录（文本文件）」中“回退”“命名快照”两条与「目录历史」。
+`ioctl` `TLFS_IOC_REVERT`、`TLFS_IOC_SNAPSHOT`、`TLFS_IOC_READ_AT`，细节见 [versions.md](../../agents/versions.md)「按行记录（文本文件）」中“回退”“命名快照”两条与「目录历史」。

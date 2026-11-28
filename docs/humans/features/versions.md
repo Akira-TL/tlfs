@@ -79,4 +79,4 @@ tlfs versions 路径        # 查看当前状态
 
 ## 对开发者的接口
 
-版本、保存方式识别、目录历史和关闭版本的实现见 [on-disk.md](../../agents/on-disk.md)「文件版本」「目录历史」「关闭版本」「保存方式识别」；设计依据见 [design.md](../../agents/design.md)「版本的开关」。
+版本、保存方式识别、目录历史和关闭版本的实现见 [versions.md](../../agents/versions.md)「文件版本」「目录历史」「关闭版本」「保存方式识别」；设计依据见 [design.md](../../agents/design.md)「版本的开关」。

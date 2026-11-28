@@ -71,7 +71,7 @@
 ## 别的工具
 
 - `mkfs.tlfs`、`fsck.tlfs`：见 [通用文件系统](filesystem.md)。
-- `tlfs-debug`：离线查看磁盘镜像（待回放的日志、引用计数页、某个对象的全部条目、谁引用了某个 inode），给开发和排错用，见 [on-disk.md](../../agents/on-disk.md)「测试」。
+- `tlfs-debug`：离线查看磁盘镜像（待回放的日志、引用计数页、某个对象的全部条目、谁引用了某个 inode），给开发和排错用，见 [testing.md](../../agents/testing.md)。
 
 ## 权限
 
