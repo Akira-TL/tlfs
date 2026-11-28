@@ -300,6 +300,19 @@ int tlfs_tx_begin(struct tlfs_fs *fs)
 	return 0;
 }
 
+int tlfs_tx_begin_settled(struct tlfs_fs *fs)
+{
+	int err;
+
+	for (;;) {
+		wait_event(fs->writeout_wait, !READ_ONCE(fs->writing));
+		err = tlfs_tx_begin(fs);
+		if (err || !READ_ONCE(fs->writing))
+			return err;
+		tlfs_tx_end(fs);
+	}
+}
+
 void tlfs_tx_end(struct tlfs_fs *fs)
 {
 	up_read(&fs->commit_lock);
@@ -337,7 +350,23 @@ int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n)
 	return tlfs_wait_bhs(bhs, n);
 }
 
-static int write_nodes(struct tlfs_fs *fs)
+static int freeze_nodes(struct tlfs_fs *fs, struct tlfs_writeout *w)
+{
+	struct buffer_head *bh;
+	unsigned long index;
+
+	xa_for_each(&fs->dirty, index, bh) {
+		set_buffer_tlfs_checked(bh);
+		xa_erase(&fs->dirty, index);
+		if (xa_err(xa_store(&w->nodes, index, bh, GFP_NOFS))) {
+			brelse(bh);
+			return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
+static int write_nodes(struct tlfs_writeout *w)
 {
 	struct buffer_head *bh;
 	struct blk_plug plug;
@@ -345,31 +374,31 @@ static int write_nodes(struct tlfs_fs *fs)
 	int err = 0;
 
 	blk_start_plug(&plug);
-	xa_for_each(&fs->dirty, index, bh) {
+	xa_for_each(&w->nodes, index, bh) {
 		lock_buffer(bh);
 		tlfs_block_seal(bh->b_data);
 		unlock_buffer(bh);
 		tlfs_submit_bhs(&bh, 1);
 	}
 	blk_finish_plug(&plug);
-	xa_for_each(&fs->dirty, index, bh)
+	xa_for_each(&w->nodes, index, bh)
 		err = tlfs_wait_bhs(&bh, 1) ?: err;
 	return err;
 }
 
-static int write_super(struct tlfs_fs *fs)
+static int prepare_super(struct tlfs_fs *fs, struct tlfs_writeout *w)
 {
-	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_SB_FIRST + fs->generation % TLFS_SB_SLOTS);
 	struct tlfs_super *sb;
 	unsigned int i;
-	int err;
 
-	if (!bh)
+	w->super = sb_getblk(fs->sb, TLFS_SB_FIRST + w->generation % TLFS_SB_SLOTS);
+	if (!w->super)
 		return -ENOMEM;
-	sb = (struct tlfs_super *)bh->b_data;
+	lock_buffer(w->super);
+	sb = (struct tlfs_super *)w->super->b_data;
 	memset(sb, 0, TLFS_BLOCK_SIZE);
 	*sb = fs->super;
-	sb->generation = cpu_to_le64(fs->generation);
+	sb->generation = cpu_to_le64(w->generation);
 	sb->root_tree = cpu_to_le64(fs->roots.root.bnr);
 	sb->root_level = fs->roots.root.level;
 	sb->next_ino = cpu_to_le64(fs->next_ino);
@@ -386,31 +415,26 @@ static int write_super(struct tlfs_fs *fs)
 	sb->next_seq = cpu_to_le64(fs->next_seq);
 	sb->free_blocks = cpu_to_le64(tlfs_space_disk_free(fs));
 	tlfs_block_seal(sb);
-	set_buffer_uptodate(bh);
-	mark_buffer_dirty(bh);
-	err = __sync_dirty_buffer(bh, REQ_SYNC | REQ_PREFLUSH | REQ_FUA);
-	if (!err)
-		fs->super = *sb;
-	brelse(bh);
-	return err;
+	set_buffer_uptodate(w->super);
+	unlock_buffer(w->super);
+	return 0;
 }
 
-static void finish_commit(struct tlfs_fs *fs)
+static void release_writeout(struct tlfs_writeout *w)
 {
 	struct buffer_head *bh;
 	unsigned long index;
+	unsigned int i;
 
-	tlfs_log_release(fs);
-	if (fs->discard)
-		tlfs_space_discard(fs);
-	xa_for_each(&fs->dirty, index, bh) {
-		xa_erase(&fs->dirty, index);
+	xa_for_each(&w->nodes, index, bh)
 		brelse(bh);
-	}
-	tlfs_space_finish(fs);
-	fs->committed = fs->generation;
-	fs->generation++;
-	fs->changed = false;
+	xa_destroy(&w->nodes);
+	for (i = 0; i < w->nintent; i++)
+		brelse(w->intent[i]);
+	for (i = 0; i < w->npages; i++)
+		brelse(w->pages[i]);
+	kfree(w->pages);
+	brelse(w->super);
 }
 
 bool tlfs_wait_merge(struct tlfs_fs *fs)
@@ -424,7 +448,7 @@ bool tlfs_wait_merge(struct tlfs_fs *fs)
 	return true;
 }
 
-static int commit(struct tlfs_fs *fs)
+static int freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 {
 	int err;
 
@@ -436,39 +460,71 @@ static int commit(struct tlfs_fs *fs)
 			break;
 		up_write(&fs->commit_lock);
 	}
-	if (READ_ONCE(fs->shutdown)) {
+	if (READ_ONCE(fs->shutdown) || fs->error || !fs->changed || READ_ONCE(fs->frozen)) {
+		err = READ_ONCE(fs->shutdown) ? -EIO : fs->error ? -EROFS : 0;
 		up_write(&fs->commit_lock);
-		return -EIO;
+		return err;
 	}
-	if (fs->error) {
-		up_write(&fs->commit_lock);
-		return -EROFS;
-	}
-	if (!fs->changed || READ_ONCE(fs->frozen)) {
-		up_write(&fs->commit_lock);
-		return 0;
-	}
-	err = tlfs_flush_all_delayed(fs);
+	w->generation = fs->generation;
+	err = tlfs_flush_all_delayed(fs) ?: tlfs_branches_save(fs);
 	if (!err)
-		err = tlfs_branches_save(fs);
-	if (!err)
-		err = sync_blockdev(fs->sb->s_bdev);
-	if (!err)
-		err = write_nodes(fs);
-	if (!err)
-		err = tlfs_space_write_intent(fs);
-	if (!err)
-		err = tlfs_space_write_pages(fs);
-	if (!err)
-		err = blkdev_issue_flush(fs->sb->s_bdev);
-	if (!err)
-		err = write_super(fs);
-	if (err)
-		tlfs_abort(fs, err);
-	else
-		finish_commit(fs);
+		err = freeze_nodes(fs, w) ?: prepare_super(fs, w) ?: tlfs_space_freeze(fs, w);
+	tlfs_log_new_tx(fs);
+	fs->generation++;
+	fs->changed = false;
+	WRITE_ONCE(fs->writing, true);
 	tlfs_node_locks_trim(fs);
 	up_write(&fs->commit_lock);
+	return err ?: 1;
+}
+
+static int write_out(struct tlfs_fs *fs, struct tlfs_writeout *w)
+{
+	int err = sync_blockdev(fs->sb->s_bdev);
+
+	if (!err)
+		err = write_nodes(w);
+	if (!err)
+		err = tlfs_space_write(fs, w);
+	if (!err)
+		err = blkdev_issue_flush(fs->sb->s_bdev);
+	if (!err) {
+		mark_buffer_dirty(w->super);
+		err = __sync_dirty_buffer(w->super, REQ_SYNC | REQ_PREFLUSH | REQ_FUA);
+	}
+	return err;
+}
+
+static void finish_writeout(struct tlfs_fs *fs, struct tlfs_writeout *w, int err)
+{
+	if (err) {
+		tlfs_abort(fs, err);
+	} else {
+		tlfs_log_release(fs);
+		tlfs_space_retire(fs);
+		fs->super = *(struct tlfs_super *)w->super->b_data;
+		fs->committed = w->generation;
+	}
+	release_writeout(w);
+	WRITE_ONCE(fs->writing, false);
+	wake_up_all(&fs->writeout_wait);
+}
+
+static int commit(struct tlfs_fs *fs)
+{
+	struct tlfs_writeout w = { 0 };
+	int err;
+
+	xa_init(&w.nodes);
+	mutex_lock(&fs->commit_mutex);
+	err = freeze(fs, &w);
+	if (err > 0)
+		err = write_out(fs, &w);
+	if (READ_ONCE(fs->writing))
+		finish_writeout(fs, &w, err);
+	else
+		release_writeout(&w);
+	mutex_unlock(&fs->commit_mutex);
 	return err;
 }
 

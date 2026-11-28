@@ -335,6 +335,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_LIST_HEAD(&fs->moved);
 	INIT_LIST_HEAD(&fs->watchers);
 	init_rwsem(&fs->commit_lock);
+	mutex_init(&fs->commit_mutex);
+	init_waitqueue_head(&fs->writeout_wait);
 	init_rwsem(&fs->roots.lock);
 	tlfs_branch_init(fs, &fs->main, TLFS_MAIN_BRANCH);
 	xa_init(&fs->branches);

@@ -270,7 +270,7 @@ static int log_inode(struct inode *inode)
 	if (w.br->fresh)
 		return tlfs_commit(fs);
 	tlfs_wait_merge(fs);
-	err = tlfs_tx_begin(fs);
+	err = tlfs_tx_begin_settled(fs);
 	if (err)
 		return err;
 	mutex_lock(&fs->log_lock);
@@ -333,6 +333,10 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	fs->log_seq = 0;
 	fs->log_head = 0;
 	tlfs_clear_logged(fs);
+}
+
+void tlfs_log_new_tx(struct tlfs_fs *fs)
+{
 	forget_changes(fs);
 	fs->names_lost = false;
 }

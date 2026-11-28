@@ -79,11 +79,24 @@ struct tlfs_branch {
 	struct xarray maps;
 };
 
+struct tlfs_writeout {
+	u64 generation;
+	struct xarray nodes;
+	struct buffer_head *intent[TLFS_INTENT_BLOCKS];
+	unsigned int nintent;
+	struct buffer_head **pages;
+	unsigned int npages;
+	struct buffer_head *super;
+};
+
 struct tlfs_fs {
 	struct super_block *sb;
 	struct tlfs_super super;
 
 	struct rw_semaphore commit_lock;
+	struct mutex commit_mutex;
+	bool writing;
+	wait_queue_head_t writeout_wait;
 	u64 committed;
 	u64 fsid;
 	u64 generation;
@@ -131,6 +144,7 @@ struct tlfs_fs {
 	u64 alloc_hint;
 	struct xarray rc_cache;
 	u64 pinned_count;
+	u64 retiring_count;
 	u64 reserved_count;
 	u64 rc_cached;
 
@@ -268,6 +282,7 @@ void tlfs_node_locks_init(struct tlfs_fs *fs);
 void tlfs_node_locks_trim(struct tlfs_fs *fs);
 void tlfs_node_locks_free(struct tlfs_fs *fs);
 int tlfs_tx_begin(struct tlfs_fs *fs);
+int tlfs_tx_begin_settled(struct tlfs_fs *fs);
 void tlfs_tx_end(struct tlfs_fs *fs);
 int tlfs_commit(struct tlfs_fs *fs);
 bool tlfs_wait_merge(struct tlfs_fs *fs);
@@ -284,10 +299,9 @@ void tlfs_forget_dirty(struct tlfs_fs *fs, u64 bnr);
 int tlfs_mark_logged(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_clear_logged(struct tlfs_fs *fs);
 u64 tlfs_space_disk_free(struct tlfs_fs *fs);
-int tlfs_space_write_intent(struct tlfs_fs *fs);
-int tlfs_space_write_pages(struct tlfs_fs *fs);
-void tlfs_space_discard(struct tlfs_fs *fs);
-void tlfs_space_finish(struct tlfs_fs *fs);
+int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w);
+int tlfs_space_write(struct tlfs_fs *fs, struct tlfs_writeout *w);
+void tlfs_space_retire(struct tlfs_fs *fs);
 int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
@@ -497,6 +511,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode);
 int tlfs_log_inode(struct inode *inode);
 int tlfs_log_replay(struct tlfs_fs *fs);
 void tlfs_log_release(struct tlfs_fs *fs);
+void tlfs_log_new_tx(struct tlfs_fs *fs);
 void tlfs_log_free(struct tlfs_fs *fs);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
