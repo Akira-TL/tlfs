@@ -35,6 +35,57 @@ static const struct attribute_group features_group = {
 	.is_visible = feature_visible,
 };
 
+static ssize_t auto_names_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return tlfs_auto_names_show(container_of(kobj, struct tlfs_fs, kobj), buf);
+}
+
+static ssize_t auto_names_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t len)
+{
+	return tlfs_auto_names_store(container_of(kobj, struct tlfs_fs, kobj), buf, len);
+}
+
+static struct kobj_attribute auto_names_attr = __ATTR(auto_names, 0644, auto_names_show, auto_names_store);
+
+static struct attribute *volume_attrs[] = {
+	&auto_names_attr.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(volume);
+
+static void volume_release(struct kobject *kobj)
+{
+	complete(&container_of(kobj, struct tlfs_fs, kobj)->kobj_done);
+}
+
+static const struct kobj_type volume_ktype = {
+	.default_groups = volume_groups,
+	.sysfs_ops = &kobj_sysfs_ops,
+	.release = volume_release,
+};
+
+int tlfs_sysfs_add(struct tlfs_fs *fs)
+{
+	int err;
+
+	init_completion(&fs->kobj_done);
+	err = kobject_init_and_add(&fs->kobj, &volume_ktype, tlfs_kobj, "%s", fs->sb->s_id);
+	if (err) {
+		kobject_put(&fs->kobj);
+		wait_for_completion(&fs->kobj_done);
+		memset(&fs->kobj, 0, sizeof(fs->kobj));
+	}
+	return err;
+}
+
+void tlfs_sysfs_del(struct tlfs_fs *fs)
+{
+	if (!fs->kobj.state_initialized)
+		return;
+	kobject_put(&fs->kobj);
+	wait_for_completion(&fs->kobj_done);
+}
+
 int tlfs_sysfs_init(void)
 {
 	int err;

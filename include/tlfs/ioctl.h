@@ -14,6 +14,19 @@
 #define TLFS_POLICY_IN_PLACE	2
 #define TLFS_POLICY_INACTIVE	4
 #define TLFS_POLICY_INHERIT	8
+#define TLFS_POLICY_AUTO_SET	16
+#define TLFS_POLICY_FLAG_REASON(flags)	((flags) >> 24)
+#define TLFS_AUTO_NAME_LIST	1
+#define TLFS_AUTO_SHORT_LIVED	2
+#define TLFS_AUTO_RANDOM_WRITES	3
+#define TLFS_AUTO_PATH_MAX	1024
+
+struct tlfs_auto_arg {
+	__u64 ino;
+	__u32 reason;
+	__u32 len;
+	char path[TLFS_AUTO_PATH_MAX];
+};
 
 struct tlfs_policy_arg {
 	__u32 tier;
@@ -413,6 +426,7 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_ACL		_IOWR('T', 0xf1, struct tlfs_acl_arg)
 #define TLFS_IOC_GET_POLICY	_IOR('T', 0xf2, struct tlfs_policy_arg)
 #define TLFS_IOC_SET_POLICY	_IOW('T', 0xf3, struct tlfs_policy_arg)
+#define TLFS_IOC_AUTO_NEXT	_IOWR('T', 0xf4, struct tlfs_auto_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

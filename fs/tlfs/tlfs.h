@@ -113,6 +113,14 @@ struct tlfs_fs {
 	bool frozen;
 	bool discard;
 	bool allow_volatile;
+	bool auto_policy;
+	bool advice_closed;
+	spinlock_t advice_lock;
+	struct list_head advice_list;
+	struct work_struct advice_work;
+	struct tlfs_names __rcu *auto_names;
+	struct kobject kobj;
+	struct completion kobj_done;
 	unsigned int commit_secs;
 	struct delayed_work commit_work;
 
@@ -197,7 +205,7 @@ struct tlfs_inode {
 	struct inode vfs;
 	struct tlfs_branch *br;
 	u32 flags;
-	u16 policy;
+	u32 policy;
 	u64 disk_size;
 	struct timespec64 btime;
 	u64 parent;
@@ -585,6 +593,21 @@ bool tlfs_acl_system(struct inode *inode);
 long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
 struct tlfs_policy_arg;
 long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_arg __user *uarg);
+struct tlfs_auto_arg;
+long tlfs_auto_ioctl(struct file *file, struct tlfs_auto_arg __user *uarg);
+void tlfs_auto_init(struct tlfs_fs *fs);
+int tlfs_auto_load(struct tlfs_fs *fs);
+void tlfs_auto_flush(struct tlfs_fs *fs);
+void tlfs_auto_close(struct tlfs_fs *fs);
+void tlfs_auto_free(struct tlfs_fs *fs);
+void tlfs_auto_work(struct work_struct *work);
+int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode);
+void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode);
+int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino);
+ssize_t tlfs_auto_names_show(struct tlfs_fs *fs, char *buf);
+ssize_t tlfs_auto_names_store(struct tlfs_fs *fs, const char *buf, size_t len);
+int tlfs_sysfs_add(struct tlfs_fs *fs);
+void tlfs_sysfs_del(struct tlfs_fs *fs);
 
 void tlfs_crypt_setup(struct super_block *sb);
 extern const struct inode_operations tlfs_crypt_symlink_inode_operations;

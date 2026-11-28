@@ -18,6 +18,7 @@
 struct tlfs_mount_opts {
 	bool discard;
 	bool allow_volatile;
+	bool auto_policy;
 	unsigned int commit_secs;
 	unsigned int quota;
 };
@@ -106,6 +107,7 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 static int tlfs_sync_fs(struct super_block *sb, int wait)
 {
 	tlfs_seal_flush(TLFS_FS(sb));
+	tlfs_auto_flush(TLFS_FS(sb));
 	if (sb_any_quota_loaded(sb))
 		dquot_writeback_dquots(sb, -1);
 	return tlfs_commit(TLFS_FS(sb));
@@ -114,6 +116,7 @@ static int tlfs_sync_fs(struct super_block *sb, int wait)
 static void free_fs(struct tlfs_fs *fs)
 {
 	tlfs_moved_free(fs);
+	tlfs_auto_free(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	tlfs_node_locks_free(fs);
@@ -127,9 +130,11 @@ static void tlfs_kill_sb(struct super_block *sb)
 
 	if (fs) {
 		tlfs_seal_flush(fs);
+		tlfs_auto_close(fs);
 		WRITE_ONCE(fs->stopping, true);
 		cancel_delayed_work_sync(&fs->lines_work);
 		tlfs_watch_detach(fs);
+		tlfs_sysfs_del(fs);
 	}
 	kill_block_super(sb);
 }
@@ -220,6 +225,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case TLFS_IOC_GET_POLICY:
 	case TLFS_IOC_SET_POLICY:
 		return tlfs_policy_ioctl(file, cmd, (struct tlfs_policy_arg __user *)arg);
+	case TLFS_IOC_AUTO_NEXT:
+		return tlfs_auto_ioctl(file, (struct tlfs_auto_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
 	case FS_IOC_GET_ENCRYPTION_POLICY:
 	case FS_IOC_GET_ENCRYPTION_POLICY_EX:
@@ -346,6 +353,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->sb = sb;
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
 	fs->allow_volatile = ((struct tlfs_mount_opts *)fc->fs_private)->allow_volatile;
+	fs->auto_policy = ((struct tlfs_mount_opts *)fc->fs_private)->auto_policy;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
 	spin_lock_init(&fs->moved_lock);
@@ -372,6 +380,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_WORK(&fs->seal_work, tlfs_seal_work);
 	spin_lock_init(&fs->seal_lock);
 	INIT_LIST_HEAD(&fs->seal_list);
+	tlfs_auto_init(fs);
 	err = tlfs_endio_init(fs);
 	if (err) {
 		free_fs(fs);
@@ -411,6 +420,9 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto fail;
 	}
+	err = tlfs_auto_load(fs);
+	if (err)
+		return err;
 	if (!sb_rdonly(sb)) {
 		struct tlfs_branch *br;
 		unsigned long id;
@@ -424,6 +436,8 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		}
 		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	}
+	if (tlfs_sysfs_add(fs))
+		tlfs_err(sb, "cannot add the volume to sysfs");
 	return 0;
 fail:
 	free_fs(fs);
@@ -436,7 +450,7 @@ static int tlfs_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, tlfs_fill_super);
 }
 
-enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA, OPT_VOLATILE };
+enum { OPT_DISCARD, OPT_NODISCARD, OPT_COMMIT, OPT_USRQUOTA, OPT_GRPQUOTA, OPT_PRJQUOTA, OPT_VOLATILE, OPT_AUTOPOLICY };
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("discard", OPT_DISCARD),
@@ -447,6 +461,7 @@ static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("grpquota", OPT_GRPQUOTA),
 	fsparam_flag("prjquota", OPT_PRJQUOTA),
 	fsparam_flag("volatile", OPT_VOLATILE),
+	fsparam_flag("autopolicy", OPT_AUTOPOLICY),
 	{}
 };
 
@@ -468,6 +483,8 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		opts->quota |= 1 << PRJQUOTA;
 	else if (opt == OPT_VOLATILE)
 		opts->allow_volatile = true;
+	else if (opt == OPT_AUTOPOLICY)
+		opts->auto_policy = true;
 	else
 		opts->discard = opt == OPT_DISCARD;
 	return 0;
@@ -499,6 +516,7 @@ static int tlfs_reconfigure(struct fs_context *fc)
 		fs->commit_secs = opts->commit_secs;
 	fs->discard = opts->discard;
 	WRITE_ONCE(fs->allow_volatile, opts->allow_volatile);
+	WRITE_ONCE(fs->auto_policy, opts->auto_policy);
 	return err;
 }
 

@@ -578,7 +578,8 @@ static int delete_items(struct inode *inode)
 
 	if (err)
 		return err;
-	return tlfs_op_end(&op, tlfs_op_delete_inode(&op, inode->i_ino, TLFS_I(inode)->lineage, false));
+	err = TLFS_I(inode)->policy & TLFS_POLICY_AUTO ? tlfs_op_drop_auto(&op, inode->i_ino) : 0;
+	return tlfs_op_end(&op, err ?: tlfs_op_delete_inode(&op, inode->i_ino, TLFS_I(inode)->lineage, false));
 }
 
 void tlfs_evict_inode(struct inode *inode)

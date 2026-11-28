@@ -41,6 +41,7 @@
 #define TLFS_GROUP_OBJECTID	4
 #define TLFS_SNAP_OBJECTID	5
 #define TLFS_WORKTREE_OBJECTID	6
+#define TLFS_AUTO_OBJECTID	7
 #define TLFS_HISTORY_PERCENT	10
 #define TLFS_MAX_LEVEL		8
 #define TLFS_NAME_LEN		255
@@ -72,6 +73,8 @@
 #define TLFS_CRYPT_KEY		21
 #define TLFS_VERITY_KEY		22
 #define TLFS_VERITY_DESC_KEY	23
+#define TLFS_AUTO_KEY		24
+#define TLFS_AUTO_NAMES_KEY	25
 #define TLFS_BRANCH_KEY		32
 
 struct tlfs_disk_key {
@@ -283,6 +286,9 @@ struct tlfs_history_item {
 #define TLFS_INODE_INLINE	32
 #define TLFS_POLICY_TIER	0xff
 #define TLFS_POLICY_LOCAL	0x100
+#define TLFS_POLICY_AUTO	0x200
+#define TLFS_POLICY_PINNED	0x400
+#define TLFS_POLICY_REASON_SHIFT	16
 #define TLFS_CRYPT_CONTEXT_MAX	40
 
 struct tlfs_lineage_item {

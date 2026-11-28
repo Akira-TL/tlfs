@@ -26,6 +26,7 @@ static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
 			"       tlfs policy [full|no-history|volatile|inherit] <file or directory>\n"
+			"       tlfs policy --auto <any path on the volume>\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
@@ -920,6 +921,12 @@ static int cmd_worktree(int argc, char **argv)
 }
 
 static const char *const tiers[] = { "full", "no-history", "volatile" };
+static const char *const reasons[] = { "unknown", "name-list", "short-lived", "random-writes" };
+
+static const char *reason_name(unsigned int reason)
+{
+	return reasons[reason < sizeof(reasons) / sizeof(*reasons) ? reason : 0];
+}
 
 static int tier_of(const char *name)
 {
@@ -927,6 +934,22 @@ static int tier_of(const char *name)
 		if (!strcmp(name, tiers[i]))
 			return i;
 	return -1;
+}
+
+static void show_policy(const struct tlfs_policy_arg *arg)
+{
+	bool automatic = arg->flags & TLFS_POLICY_AUTO_SET;
+
+	printf("%s", arg->tier < sizeof(tiers) / sizeof(*tiers) ? tiers[arg->tier] : "unknown");
+	if (automatic)
+		printf(" auto:%s", reason_name(TLFS_POLICY_FLAG_REASON(arg->flags)));
+	if ((arg->flags & TLFS_POLICY_SET_HERE) && !automatic)
+		printf(" set-here");
+	if (arg->flags & TLFS_POLICY_IN_PLACE)
+		printf(" in-place");
+	if (arg->flags & TLFS_POLICY_INACTIVE)
+		printf(" inactive");
+	printf("\n");
 }
 
 static int cmd_policy(const char *path, const char *tier)
@@ -943,15 +966,28 @@ static int cmd_policy(const char *path, const char *tier)
 	} else {
 		rc = ioctl(fd, TLFS_IOC_GET_POLICY, &arg);
 		if (!rc)
-			printf("%s%s%s%s\n", arg.tier < sizeof(tiers) / sizeof(*tiers) ? tiers[arg.tier] : "unknown",
-			       arg.flags & TLFS_POLICY_SET_HERE ? " set-here" : "",
-			       arg.flags & TLFS_POLICY_IN_PLACE ? " in-place" : "",
-			       arg.flags & TLFS_POLICY_INACTIVE ? " inactive" : "");
+			show_policy(&arg);
 	}
 	if (rc)
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 	close(fd);
 	return rc ? 1 : 0;
+}
+
+static int cmd_auto_list(const char *path)
+{
+	struct tlfs_auto_arg arg = { 0 };
+	int fd = open_file(path), rc = 0;
+
+	if (fd < 0)
+		return 1;
+	while (!(rc = ioctl(fd, TLFS_IOC_AUTO_NEXT, &arg)))
+		printf("%llu %s %.*s\n", (unsigned long long)arg.ino, reason_name(arg.reason), (int)arg.len, arg.path);
+	close(fd);
+	if (errno == ENOENT)
+		return 0;
+	fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+	return 1;
 }
 
 int main(int argc, char **argv)
@@ -1039,6 +1075,8 @@ int main(int argc, char **argv)
 		return cmd_snapshot(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-r"))
 		return cmd_cat_removed(argv[4], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "policy") && !strcmp(argv[2], "--auto"))
+		return cmd_auto_list(argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "policy"))
 		return cmd_policy(argv[2], NULL);
 	if (argc == 4 && !strcmp(argv[1], "policy") && (tier_of(argv[2]) >= 0 || !strcmp(argv[2], "inherit")))
