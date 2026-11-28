@@ -114,6 +114,7 @@ struct tlfs_fs {
 	bool discard;
 	bool allow_volatile;
 	bool norecovery;
+	bool allow_in_place;
 	atomic_t policy_gen;
 	bool auto_policy;
 	bool advice_closed;
@@ -288,10 +289,13 @@ u32 tlfs_policy_gen(struct tlfs_fs *fs);
 void tlfs_policy_changed(struct tlfs_fs *fs);
 u32 tlfs_effective_policy(struct inode *inode, struct tlfs_op *op);
 bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode);
+bool tlfs_in_place(struct inode *inode);
+bool tlfs_in_place_set(struct inode *inode);
+int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on);
 
 static inline bool tlfs_no_history(struct inode *inode)
 {
-	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_tier(inode) != TLFS_POLICY_FULL;
+	return tlfs_tier(inode) != TLFS_POLICY_FULL;
 }
 
 static inline bool tlfs_volatile(struct inode *inode)

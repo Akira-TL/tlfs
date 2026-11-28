@@ -143,7 +143,42 @@ u8 tlfs_tier(struct inode *inode)
 
 bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode)
 {
-	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || (resolve(inode, op, NULL) & TLFS_POLICY_TIER);
+	return resolve(inode, op, NULL) & TLFS_POLICY_TIER;
+}
+
+bool tlfs_in_place_set(struct inode *inode)
+{
+	return resolve(inode, NULL, NULL) & TLFS_POLICY_IN_PLACE_BIT;
+}
+
+bool tlfs_in_place(struct inode *inode)
+{
+	u32 policy = resolve(inode, NULL, NULL);
+
+	return (policy & TLFS_POLICY_IN_PLACE_BIT) && (policy & TLFS_POLICY_TIER) &&
+	       READ_ONCE(TLFS_FS(inode->i_sb)->allow_in_place);
+}
+
+int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	u32 own = ti->policy, effective = resolve(inode, op, NULL), tier;
+	int err = own & TLFS_POLICY_AUTO ? tlfs_op_drop_auto(op, inode->i_ino) : 0;
+
+	if (on) {
+		tier = (own & TLFS_POLICY_LOCAL ? own : effective) & TLFS_POLICY_TIER;
+		ti->policy = (tier ?: TLFS_POLICY_NO_HISTORY) | TLFS_POLICY_IN_PLACE_BIT | TLFS_POLICY_LOCAL |
+			     TLFS_POLICY_PINNED | (own & TLFS_POLICY_FORCE);
+	} else {
+		ti->policy = own & TLFS_POLICY_IN_PLACE_BIT ? TLFS_POLICY_PINNED : own;
+		tlfs_policy_changed(op->fs);
+		effective = resolve(inode, op, NULL);
+		if (effective & TLFS_POLICY_IN_PLACE_BIT)
+			ti->policy = (effective & TLFS_POLICY_TIER) | TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED;
+	}
+	tlfs_policy_changed(op->fs);
+	tlfs_set_feature(op->fs, &op->fs->super.feature_compat, TLFS_FEATURE_COMPAT_POLICY);
+	return err;
 }
 
 static int store(struct inode *inode, u32 policy)
@@ -174,11 +209,15 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 	struct inode *inode = file_inode(file);
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	bool inherit = arg->flags & TLFS_POLICY_INHERIT, forced = arg->flags & TLFS_POLICY_RECURSIVE;
+	bool in_place = arg->flags & TLFS_POLICY_SET_IN_PLACE;
 	int err;
 
-	if (arg->tier > TLFS_POLICY_VOLATILE || (arg->flags & ~(TLFS_POLICY_INHERIT | TLFS_POLICY_RECURSIVE)) ||
-	    (inherit && (arg->tier || forced)))
+	if (arg->tier > TLFS_POLICY_VOLATILE ||
+	    (arg->flags & ~(TLFS_POLICY_INHERIT | TLFS_POLICY_RECURSIVE | TLFS_POLICY_SET_IN_PLACE)) ||
+	    (inherit && (arg->tier || forced || in_place)) || (in_place && arg->tier == TLFS_POLICY_FULL))
 		return -EINVAL;
+	if (in_place && !READ_ONCE(fs->allow_in_place))
+		return -EOPNOTSUPP;
 	if (arg->tier == TLFS_POLICY_VOLATILE && !READ_ONCE(fs->allow_volatile))
 		return -EOPNOTSUPP;
 	if (!inode_owner_or_capable(file_mnt_idmap(file), inode))
@@ -188,7 +227,7 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 		return err;
 	tlfs_set_feature(fs, &fs->super.feature_compat, TLFS_FEATURE_COMPAT_POLICY);
 	err = store(inode, TLFS_POLICY_PINNED | (inherit ? 0 : arg->tier | TLFS_POLICY_LOCAL) |
-			   (forced ? TLFS_POLICY_FORCE : 0));
+			   (forced ? TLFS_POLICY_FORCE : 0) | (in_place ? TLFS_POLICY_IN_PLACE_BIT : 0));
 	mnt_drop_write_file(file);
 	return err;
 }
@@ -211,11 +250,12 @@ long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_a
 	policy = resolve(inode, NULL, &source);
 	tier = policy & TLFS_POLICY_TIER;
 	arg.source = source;
-	arg.tier = tier ?: tlfs_no_history(inode) ? TLFS_POLICY_NO_HISTORY : TLFS_POLICY_FULL;
+	arg.tier = tier;
 	arg.flags = (source == inode->i_ino ? TLFS_POLICY_SET_HERE : 0) |
 		    (policy & TLFS_POLICY_FORCE ? TLFS_POLICY_FORCED : 0) |
 		    (policy & TLFS_POLICY_AUTO ? TLFS_POLICY_AUTO_SET | reason_flag(policy) : 0) |
-		    (TLFS_I(inode)->flags & FS_NOCOW_FL ? TLFS_POLICY_IN_PLACE : 0) |
+		    (policy & TLFS_POLICY_IN_PLACE_BIT ? TLFS_POLICY_IN_PLACE : 0) |
+		    ((policy & TLFS_POLICY_IN_PLACE_BIT) && !tlfs_in_place(inode) ? TLFS_POLICY_IN_PLACE_INACTIVE : 0) |
 		    (tier == TLFS_POLICY_VOLATILE && !tlfs_volatile(inode) ? TLFS_POLICY_INACTIVE : 0);
 	return copy_to_user(uarg, &arg, sizeof(arg)) ? -EFAULT : 0;
 }

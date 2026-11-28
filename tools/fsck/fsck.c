@@ -297,8 +297,8 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
 	n->changes = le64_to_cpu(it->changes);
 	if ((le64_to_cpu(it->policy) &
-	     ~(u64)(TLFS_POLICY_TIER | TLFS_POLICY_LOCAL | TLFS_POLICY_AUTO | TLFS_POLICY_PINNED | TLFS_POLICY_FORCE |
-		    (0xffULL << TLFS_POLICY_REASON_SHIFT))) ||
+	     ~(u64)(TLFS_POLICY_TIER | TLFS_POLICY_LOCAL | TLFS_POLICY_AUTO | TLFS_POLICY_PINNED |
+		    TLFS_POLICY_FORCE | TLFS_POLICY_IN_PLACE_BIT | (0xffULL << TLFS_POLICY_REASON_SHIFT))) ||
 	    (le64_to_cpu(it->policy) & TLFS_POLICY_TIER) > TLFS_POLICY_VOLATILE)
 		report_ino(ns->c, ino, "unknown policy");
 }

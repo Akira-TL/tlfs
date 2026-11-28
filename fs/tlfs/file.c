@@ -453,7 +453,7 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 		return false;
 	n = min_t(u64, x.first + x.count - block, TLFS_WRITE_CHUNK);
 	if (!(x.flags & TLFS_EXTENT_UNWRITTEN) &&
-	    (!(TLFS_I(inode)->flags & FS_NOCOW_FL) || tlfs_kept(inode, x.flags)))
+	    (!tlfs_in_place(inode) || tlfs_kept(inode, x.flags)))
 		return false;
 	if (!tlfs_sole_owner(fs, x.bytenr + block - x.first, n))
 		return false;

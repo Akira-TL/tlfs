@@ -178,6 +178,11 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->verity = le64_to_cpu(it->state) & TLFS_INODE_VERITY;
 	ti->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
 	ti->policy = le64_to_cpu(it->policy);
+	if (ti->flags & FS_NOCOW_FL) {
+		ti->flags &= ~FS_NOCOW_FL;
+		ti->policy = ti->policy & TLFS_POLICY_LOCAL ? ti->policy | TLFS_POLICY_IN_PLACE_BIT :
+			     TLFS_POLICY_NO_HISTORY | TLFS_POLICY_IN_PLACE_BIT | TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED;
+	}
 	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
@@ -452,7 +457,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
 	ti->disk_size = 0;
-	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
+	ti->flags = 0;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	err = fscrypt_prepare_new_inode(dir, inode, &ti->encrypted);
 	if (err) {
@@ -730,7 +735,8 @@ int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 	struct inode *inode = d_inode(dentry);
 
 	fileattr_fill_flags(fa, TLFS_I(inode)->flags | (IS_ENCRYPTED(inode) ? FS_ENCRYPT_FL : 0) |
-				    (IS_VERITY(inode) ? FS_VERITY_FL : 0));
+				    (IS_VERITY(inode) ? FS_VERITY_FL : 0) |
+				    (tlfs_in_place_set(inode) ? FS_NOCOW_FL : 0));
 	fa->fsx_projid = TLFS_I(d_inode(dentry))->projid;
 	return 0;
 }
@@ -769,7 +775,11 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 		return err;
 	if (fa->fsx_valid)
 		TLFS_I(inode)->projid = fa->fsx_projid;
-	TLFS_I(inode)->flags = fa->flags;
+	if (!(fa->flags & FS_NOCOW_FL) != !tlfs_in_place_set(inode))
+		err = tlfs_op_set_nocow(&op, inode, fa->flags & FS_NOCOW_FL);
+	if (err)
+		return tlfs_op_end(&op, err);
+	TLFS_I(inode)->flags = fa->flags & ~FS_NOCOW_FL;
 	apply_flags(inode);
 	inode_set_ctime_current(inode);
 	return tlfs_op_end(&op, tlfs_op_write_inode(&op, inode, false));

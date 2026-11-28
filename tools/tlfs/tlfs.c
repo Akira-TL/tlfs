@@ -26,7 +26,8 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs policy [[-R] full|no-history|volatile | inherit] <file or directory>\n"
+			"       tlfs policy [[-R] [--in-place] full|no-history|volatile | inherit]\n"
+			"                   <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
 			"       tlfs memory [<empty directory> <limit such as 512M> | --off <directory>]\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
@@ -973,13 +974,13 @@ static void show_policy(const char *path, const struct tlfs_policy_arg *arg)
 	if (arg->flags & TLFS_POLICY_FORCED)
 		printf(" forced");
 	if (arg->flags & TLFS_POLICY_IN_PLACE)
-		printf(" in-place");
+		printf(" in-place%s", arg->flags & TLFS_POLICY_IN_PLACE_INACTIVE ? ":inactive" : "");
 	if (arg->flags & TLFS_POLICY_INACTIVE)
 		printf(" inactive");
 	printf("\n");
 }
 
-static int cmd_policy(const char *path, const char *tier, bool recursive)
+static int cmd_policy(const char *path, const char *tier, unsigned int flags)
 {
 	struct tlfs_policy_arg arg = { 0 };
 	int fd = open_file(path), rc = 0;
@@ -988,7 +989,7 @@ static int cmd_policy(const char *path, const char *tier, bool recursive)
 		return 1;
 	if (tier) {
 		arg.tier = tier_of(tier) < 0 ? 0 : tier_of(tier);
-		arg.flags = (tier_of(tier) < 0 ? TLFS_POLICY_INHERIT : 0) | (recursive ? TLFS_POLICY_RECURSIVE : 0);
+		arg.flags = (tier_of(tier) < 0 ? TLFS_POLICY_INHERIT : 0) | flags;
 		rc = ioctl(fd, TLFS_IOC_SET_POLICY, &arg);
 	} else {
 		rc = ioctl(fd, TLFS_IOC_GET_POLICY, &arg);
@@ -999,6 +1000,25 @@ static int cmd_policy(const char *path, const char *tier, bool recursive)
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 	close(fd);
 	return rc ? 1 : 0;
+}
+
+static int policy_args(int argc, char **argv)
+{
+	unsigned int flags = 0;
+
+	for (; argc > 1 && argv[0][0] == '-'; argc--, argv++) {
+		if (!strcmp(argv[0], "-R"))
+			flags |= TLFS_POLICY_RECURSIVE;
+		else if (!strcmp(argv[0], "--in-place"))
+			flags |= TLFS_POLICY_SET_IN_PLACE;
+		else
+			return usage();
+	}
+	if (argc == 1 && !flags)
+		return cmd_policy(argv[0], NULL, 0);
+	if (argc == 2 && (tier_of(argv[0]) >= 0 || (!strcmp(argv[0], "inherit") && !flags)))
+		return cmd_policy(argv[1], argv[0], flags);
+	return usage();
 }
 
 static int cmd_auto_list(const char *path)
@@ -1109,11 +1129,7 @@ int main(int argc, char **argv)
 	}
 	if (argc == 4 && !strcmp(argv[1], "policy") && !strcmp(argv[2], "--auto"))
 		return cmd_auto_list(argv[3]);
-	if (argc == 3 && !strcmp(argv[1], "policy"))
-		return cmd_policy(argv[2], NULL, false);
-	if (argc == 4 && !strcmp(argv[1], "policy") && (tier_of(argv[2]) >= 0 || !strcmp(argv[2], "inherit")))
-		return cmd_policy(argv[3], argv[2], false);
-	if (argc == 5 && !strcmp(argv[1], "policy") && !strcmp(argv[2], "-R") && tier_of(argv[3]) >= 0)
-		return cmd_policy(argv[4], argv[3], true);
+	if (argc >= 3 && !strcmp(argv[1], "policy"))
+		return policy_args(argc - 2, argv + 2);
 	return usage();
 }

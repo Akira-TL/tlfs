@@ -686,6 +686,21 @@ static int tmpfile_cmd(int argc, char **argv)
 	return 0;
 }
 
+static int clone_cmd(char **argv)
+{
+	int in = open(argv[2], O_RDONLY), out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (in < 0)
+		return fail("open %s", argv[2]);
+	if (out < 0)
+		return fail("open %s", argv[3]);
+	if (ioctl(out, FICLONE, in))
+		return fail("clone into %s", argv[3]);
+	close(in);
+	close(out);
+	return 0;
+}
+
 static int flags_cmd(int argc, char **argv)
 {
 	int fd = open(argv[2], O_RDONLY), flags;
@@ -958,6 +973,8 @@ int main(int argc, char **argv)
 		return where(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "bench"))
 		return bench(argc, argv);
+	if (argc == 4 && !strcmp(argv[1], "clone"))
+		return clone_cmd(argv);
 	if (argc >= 3 && !strcmp(argv[1], "flags"))
 		return flags_cmd(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "tmpfile"))

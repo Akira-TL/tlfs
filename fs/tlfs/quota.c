@@ -157,7 +157,9 @@ static int make_quota_inode(struct tlfs_fs *fs, int type)
 	ino = fs->next_ino++;
 	mutex_unlock(&fs->alloc_lock);
 	it.mode = cpu_to_le32(S_IFREG | 0600);
-	it.flags = cpu_to_le64(FS_NOCOW_FL | FS_IMMUTABLE_FL | FS_NODUMP_FL);
+	it.flags = cpu_to_le64(FS_IMMUTABLE_FL | FS_NODUMP_FL);
+	it.policy = cpu_to_le64(TLFS_POLICY_NO_HISTORY | TLFS_POLICY_IN_PLACE_BIT | TLFS_POLICY_LOCAL |
+				TLFS_POLICY_PINNED);
 	it.state = cpu_to_le64(TLFS_INODE_SYSTEM);
 	inode = tlfs_clone_inode(&fs->main, ino, &it, TLFS_ROOT_INO);
 	if (IS_ERR(inode))

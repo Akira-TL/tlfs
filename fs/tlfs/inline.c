@@ -198,7 +198,7 @@ bool tlfs_may_inline(struct inode *inode, u64 pos, u64 end_pos)
 	struct tlfs_inode *ti = TLFS_I(inode);
 
 	return !pos && end_pos <= TLFS_INLINE_MAX && S_ISREG(inode->i_mode) && !IS_ENCRYPTED(inode) &&
-	       !IS_VERITY(inode) && !(ti->flags & FS_NOCOW_FL) && !test_bit(TLFS_NO_INLINE, &ti->state);
+	       !IS_VERITY(inode) && !tlfs_in_place_set(inode) && !test_bit(TLFS_NO_INLINE, &ti->state);
 }
 
 int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size)

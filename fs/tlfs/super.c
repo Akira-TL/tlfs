@@ -20,6 +20,7 @@ struct tlfs_mount_opts {
 	bool allow_volatile;
 	bool auto_policy;
 	bool norecovery;
+	bool allow_in_place;
 	unsigned int commit_secs;
 	unsigned int quota;
 };
@@ -385,6 +386,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
 	fs->allow_volatile = ((struct tlfs_mount_opts *)fc->fs_private)->allow_volatile;
 	fs->auto_policy = ((struct tlfs_mount_opts *)fc->fs_private)->auto_policy;
+	fs->allow_in_place = ((struct tlfs_mount_opts *)fc->fs_private)->allow_in_place;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
 	mutex_init(&fs->log_lock);
 	spin_lock_init(&fs->moved_lock);
@@ -497,6 +499,7 @@ enum {
 	OPT_VOLATILE,
 	OPT_AUTOPOLICY,
 	OPT_NORECOVERY,
+	OPT_INPLACE,
 };
 
 static const struct fs_parameter_spec tlfs_param_spec[] = {
@@ -510,6 +513,7 @@ static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("volatile", OPT_VOLATILE),
 	fsparam_flag("autopolicy", OPT_AUTOPOLICY),
 	fsparam_flag("norecovery", OPT_NORECOVERY),
+	fsparam_flag("inplace", OPT_INPLACE),
 	{}
 };
 
@@ -535,6 +539,8 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		opts->auto_policy = true;
 	else if (opt == OPT_NORECOVERY)
 		opts->norecovery = true;
+	else if (opt == OPT_INPLACE)
+		opts->allow_in_place = true;
 	else
 		opts->discard = opt == OPT_DISCARD;
 	return 0;
@@ -567,6 +573,7 @@ static int tlfs_reconfigure(struct fs_context *fc)
 	fs->discard = opts->discard;
 	WRITE_ONCE(fs->allow_volatile, opts->allow_volatile);
 	WRITE_ONCE(fs->auto_policy, opts->auto_policy);
+	WRITE_ONCE(fs->allow_in_place, opts->allow_in_place);
 	return err;
 }
 

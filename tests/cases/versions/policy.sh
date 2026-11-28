@@ -1,7 +1,7 @@
 . /lib.sh
 DISK=/dev/vdb
 fresh
-mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+mount -t tlfs -o commit=600,inplace "$DISK" "$MNT" || fail "mount failed"
 cd "$MNT" || fail "cd failed"
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
 saves() { tlfs log "$1" | wc -l; }
@@ -60,7 +60,7 @@ tlfs policy inherit t/a/b || fail "clearing t/a/b again failed"
 check "switching a directory"
 
 mkdir raw && tlfs-test flags raw 0x00800000 || fail "setting no-copy-on-write on raw failed"
-expect_eq "$(tlfs policy raw)" "no-history in-place" "policy shown for a no-copy-on-write directory"
+expect_eq "$(tlfs policy raw)" "no-history set-here in-place" "policy shown for a no-copy-on-write directory"
 dd if=/dev/urandom of=raw/img bs=1M count=4 2>/dev/null && sync || fail "writing raw/img failed"
 before=$(tlfs-test where raw/img | tr '\n' ' ')
 overwrite() { dd if=/dev/urandom of="$1" bs=4k count=64 seek=100 conv=notrunc 2>/dev/null && sync; }
