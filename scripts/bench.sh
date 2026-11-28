@@ -26,7 +26,7 @@ grep -a "^tlfsxfs: bench " "$out/run.log" | awk '
     head = "| 项目（各轮中位数） |"; rule = "| --- |"
     for (f = 1; f <= nf; f++) { head = head " " fs[f] " |"; rule = rule " --- |" }
     for (f = 1; f <= nf; f++)
-      if (fs[f] ~ /^tlfs/) {
+      if (fs[f] ~ /^(tlfs|tmpfs)/) {
         head = head " " fs[f] " 相对 ext4 | " fs[f] " 相对 btrfs |"; rule = rule " --- | --- |"
       }
     print head; print rule
@@ -34,7 +34,7 @@ grep -a "^tlfsxfs: bench " "$out/run.log" | awk '
       m = order[i]; line = "| " m " |"
       for (f = 1; f <= nf; f++) line = line " " median(fs[f] SUBSEP m) " |"
       for (f = 1; f <= nf; f++)
-        if (fs[f] ~ /^tlfs/) {
+        if (fs[f] ~ /^(tlfs|tmpfs)/) {
           t = median(fs[f] SUBSEP m); e = median("ext4" SUBSEP m); b = median("btrfs" SUBSEP m)
           line = line sprintf(" %.0f%% | %.0f%% |", ratio(m, t, e), ratio(m, t, b))
         }

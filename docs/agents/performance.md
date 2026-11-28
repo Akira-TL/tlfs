@@ -7,7 +7,7 @@
 1. 编性能内核：`scripts/perf-kernel.sh <内核源码> <测试内核构建目录> <新构建目录>`，以测试内核的配置为底，关掉内存错误检测、锁与链表调试、故障注入等调试选项，打开 XFS 与 btrfs。性能数字只在这个内核上量，测试内核（带调试选项）上的用时不代表性能。
 2. 测试机根文件系统要有 `btrfs-progs`（[xfstests.md](xfstests.md) 的包列表已含；之前建的补装：有根目录时 `sudo chroot <根目录> apt-get install -y btrfs-progs` 后再跑一次 `scripts/xfstests.sh setup`；只有 `root.img` 时把它环回挂载，挂上 `proc`、换入宿主机的 `resolv.conf`，在里面同样 `apt-get install`，装完还原 `resolv.conf` 再卸载）。
 3. 用它编模块：`TLFS_KBUILD=<新构建目录> scripts/build.sh`。
-4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟。
+4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列与 tmpfs 另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟。
 5. 构建套件先要把工具链与项目放进测试根镜像：`tests/bench/prepare-build.sh`（宿主机要能联网、有 `rustc` 与 `cargo`）把宿主当前工具链里编译需要的部分（`rustc`、`cargo`、动态库与 x86_64 目标的标准库）和 ripgrep 14.1.1（`TLFS_BENCH_RIPGREP` 可改；依赖用 `cargo vendor` 离线备好）放进根目录的 `/opt/bench`，再 `scripts/xfstests.sh image` 只重建根镜像。
 
 测量项（`tests/bench/compare.sh`）：fio 顺序写与顺序读（1M 块、512M，写完 `fsync`；fio 写之前会先预分配文件）、4K 随机写（16 秒，结束时 `fsync`；覆盖三次以上 5 秒一次的后台提交，免得结果随提交落在窗口里的位置大幅波动）与随机读（8 秒，先清页缓存）、每次写都 `fsync` 的 4K 顺序写（8 秒，在刚格式化、刚挂载的卷上最先测：排在其他项之后时 ext4 的这一项会因前面留下的日志状态高出数倍，与单独测的结果对不上）；新建、遍历、删除 5 万个空文件（2 万个时遍历只需几十毫秒，计时与启动进程的误差就能让结果相差三成）；把 `/usr/include` 与 `/usr/share/perl` 打成的包解到卷上并读回。比例按“越大越好”换算：用时类为对方用时除以 tlfs 用时。btrfs 同样是写时复制的 B 树文件系统，与 tlfs 设计最接近，表中另列 tlfs 相对 btrfs 的比例，用来区分写时复制本身的代价与 tlfs 实现上的差距；完成标准仍按 ext4 算。
@@ -31,6 +31,8 @@
 | 删除文件（个/秒） | 29412 | 44444 | 45455 | 250000 | 86957 | 44444 | 45455 | 34% | 51% | 52% |
 
 “不记历史”档的全新构建与 ext4 持平（规格要求差距在 10% 以内）；完整档慢的部分来自每个输出文件保存时的封版与按行转换。删除小文件三档都只有 ext4 的一半左右。
+
+内存档（tmpfs，`tlfs memory`）相对 ext4：新建文件 6.0 倍、改名 4.3 倍、删除 2.9 倍，`cargo clean` 1.4 倍，增量构建 1.2 倍，全新构建持平（构建以编译为主）。
 
 对比套件：
 
