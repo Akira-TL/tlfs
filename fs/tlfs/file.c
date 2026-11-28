@@ -826,6 +826,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (ret > 0) {
 		int err = file_modified(file);
 
+		tlfs_auto_written(file, iocb->ki_pos, ret);
 		if (!err && iocb->ki_pos + ret > TLFS_INLINE_MAX)
 			err = tlfs_unline(inode);
 		if (!err && iocb->ki_pos > i_size_read(inode))

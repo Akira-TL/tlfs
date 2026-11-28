@@ -544,6 +544,8 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	tlfs_fname_free(n);
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
+	if (S_ISREG(mode))
+		tlfs_auto_created(dentry, dir);
 	return 0;
 fail:
 	put_source(src);
@@ -776,6 +778,7 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(dentry);
+	int err;
 
 	if (TLFS_BR(inode) != TLFS_BR(dir))
 		return -EBUSY;
@@ -783,7 +786,10 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 		return -EPERM;
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
 		tlfs_version_seal(inode);
-	return drop_entry(dir, dentry);
+	err = drop_entry(dir, dentry);
+	if (!err && S_ISREG(inode->i_mode) && !inode->i_nlink)
+		tlfs_auto_removed(dir, inode);
+	return err;
 }
 
 static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)

@@ -32,6 +32,10 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->reserved_quota = 0;
 	ti->changes = 0;
 	ti->policy = 0;
+	ti->auto_seen = 0;
+	ti->auto_hits = 0;
+	ti->auto_since = 0;
+	ti->auto_last_end = 0;
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
 	ti->encrypted = false;

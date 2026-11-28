@@ -37,3 +37,44 @@ rmdir "$MNT/p/out" && mkdir "$MNT/p/out" && tlfs policy inherit "$MNT/p/out" || 
 stat "$MNT/p/out" >/dev/null && sync
 expect_eq "$(tlfs policy "$MNT/p/out")" "full" "a directory cleared by a person is not switched again"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }
+
+DISK=/dev/vda
+fresh
+mount -t tlfs -o commit=600,autopolicy "$DISK" "$MNT" || fail "mounting the large disk failed"
+mkdir "$MNT/scratch" "$MNT/docs" || fail "mkdir failed"
+i=0
+while [ $i -lt 300 ]; do
+	echo "$i" >"$MNT/scratch/t$i" && rm "$MNT/scratch/t$i" || fail "creating and removing t$i failed"
+	echo "note $i" >"$MNT/docs/n$i" || fail "writing n$i failed"
+	i=$((i + 1))
+done
+sync
+expect_eq "$(tlfs policy "$MNT/scratch")" "no-history auto:short-lived" "a directory of short-lived small files"
+expect_eq "$(tlfs policy "$MNT/docs")" "full" "a directory of kept documents"
+dd if=/dev/urandom of="$MNT/docs/disk.img" bs=1M count=64 2>/dev/null || fail "writing disk.img failed"
+yes "a line of text" | head -c 67108864 >"$MNT/docs/log.txt" || fail "writing log.txt failed"
+echo "another line" >/tmp/line
+i=0
+while [ $i -lt 300 ]; do
+	at=$((RANDOM * 2 % 16000))
+	dd if=/dev/urandom of="$MNT/docs/disk.img" bs=4k count=1 seek=$at conv=notrunc 2>/dev/null &&
+		dd if=/tmp/line of="$MNT/docs/log.txt" bs=4k count=1 seek=$at conv=notrunc 2>/dev/null ||
+		fail "random write $i failed"
+	i=$((i + 1))
+done
+sync
+expect_eq "$(tlfs policy "$MNT/docs/disk.img")" "no-history auto:random-writes" "a large binary file rewritten in place"
+expect_eq "$(tlfs policy "$MNT/docs/log.txt")" "full" "a large text file rewritten in place"
+expect_eq "$(tlfs policy "$MNT/docs")" "full" "the directory of the rewritten files"
+expect_eq "$(auto)" "short-lived /scratch random-writes /docs/disk.img " "automatic choices listed"
+umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after the usage signals"; }
+mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mounting without autopolicy failed"
+mkdir "$MNT/s2" || fail "mkdir s2 failed"
+i=0
+while [ $i -lt 300 ]; do
+	echo "$i" >"$MNT/s2/t$i" && rm "$MNT/s2/t$i" || fail "churn without autopolicy failed"
+	i=$((i + 1))
+done
+sync
+expect_eq "$(tlfs policy "$MNT/s2")" "full" "no automatic choice without the mount option"
+umount "$MNT" || fail "final umount failed"

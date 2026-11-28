@@ -18,6 +18,14 @@ struct advice {
 };
 
 #define NAMES_ROOM 2048
+#define SHORT_SAMPLE 256
+#define SHORT_AGE_SECS 120
+#define SMALL_FILE (64 << 10)
+#define RANDOM_FILE_MIN (64ULL << 20)
+#define RANDOM_WRITE_MAX (64 << 10)
+#define RANDOM_WINDOW (60 * HZ)
+#define RANDOM_HITS 256
+#define TEXT_PROBE 4096
 #define NAMES_KEY ((struct tlfs_key){ TLFS_AUTO_OBJECTID, TLFS_AUTO_NAMES_KEY, 0 })
 
 static const char default_names[] = "target\nnode_modules\n__pycache__\nbuild";
@@ -93,12 +101,19 @@ int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino)
 	return err == -ENOENT ? 0 : err;
 }
 
+static bool watching(struct inode *inode)
+{
+	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
+	       !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
+	       tlfs_tier(inode) == TLFS_POLICY_FULL;
+}
+
 int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode)
 {
 	char *buf, *path;
 	int err;
 
-	if (!S_ISDIR(inode->i_mode) || !READ_ONCE(op->fs->auto_policy) || !listed(op->fs, &dentry->d_name))
+	if (!S_ISDIR(inode->i_mode) || !watching(inode) || !listed(op->fs, &dentry->d_name))
 		return 0;
 	buf = kmalloc(TLFS_AUTO_PATH_MAX, GFP_NOFS);
 	if (!buf)
@@ -141,10 +156,63 @@ static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 
 void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode)
 {
-	if (S_ISDIR(inode->i_mode) && READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
-	    !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
-	    listed(TLFS_FS(inode->i_sb), &dentry->d_name))
+	if (S_ISDIR(inode->i_mode) && watching(inode) && listed(TLFS_FS(inode->i_sb), &dentry->d_name))
 		suggest(dentry, inode, TLFS_AUTO_NAME_LIST);
+}
+
+void tlfs_auto_created(struct dentry *dentry, struct inode *dir)
+{
+	struct tlfs_inode *td = TLFS_I(dir);
+
+	if (!watching(dir) || ++td->auto_seen < SHORT_SAMPLE)
+		return;
+	if (td->auto_hits * 2 >= td->auto_seen)
+		suggest(dentry->d_parent, dir, TLFS_AUTO_SHORT_LIVED);
+	td->auto_seen = 0;
+	td->auto_hits = 0;
+}
+
+void tlfs_auto_removed(struct inode *dir, struct inode *inode)
+{
+	if (watching(dir) && i_size_read(inode) <= SMALL_FILE &&
+	    ktime_get_real_seconds() - TLFS_I(inode)->btime.tv_sec <= SHORT_AGE_SECS)
+		TLFS_I(dir)->auto_hits++;
+}
+
+void tlfs_auto_written(struct file *file, loff_t pos, size_t len)
+{
+	struct inode *inode = file_inode(file);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	bool scattered = pos != ti->auto_last_end && pos + len <= i_size_read(inode);
+
+	ti->auto_last_end = pos + len;
+	if (!scattered || len > RANDOM_WRITE_MAX || i_size_read(inode) < RANDOM_FILE_MIN || !watching(inode))
+		return;
+	if (time_after(jiffies, ti->auto_since + RANDOM_WINDOW)) {
+		ti->auto_since = jiffies;
+		ti->auto_hits = 0;
+	}
+	if (++ti->auto_hits < RANDOM_HITS)
+		return;
+	ti->auto_hits = 0;
+	suggest(file->f_path.dentry, inode, TLFS_AUTO_RANDOM_WRITES);
+}
+
+static bool looks_text(struct inode *inode)
+{
+	struct folio *folio = read_mapping_folio(inode->i_mapping, 0, NULL);
+	size_t n;
+	void *p;
+	bool text;
+
+	if (IS_ERR(folio))
+		return true;
+	n = min3((size_t)i_size_read(inode), folio_size(folio), (size_t)TEXT_PROBE);
+	p = kmap_local_folio(folio, 0);
+	text = !memchr(p, 0, n);
+	kunmap_local(p);
+	folio_put(folio);
+	return text;
 }
 
 static void apply(struct advice *a)
@@ -153,6 +221,8 @@ static void apply(struct advice *a)
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_op op;
 
+	if (a->reason == TLFS_AUTO_RANDOM_WRITES && looks_text(inode))
+		return;
 	inode_lock(inode);
 	if (inode->i_nlink && !(ti->policy & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) && !tlfs_version_seal(inode) &&
 	    !tlfs_op_begin(TLFS_BR(inode), &op)) {
