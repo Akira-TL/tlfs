@@ -335,7 +335,7 @@ static int plan_contents(struct tlfs_branch *br, struct plan_dir *p)
 		err = tlfs_version_seal(inode);
 		if (!err)
 			err = filemap_write_and_wait(inode->i_mapping);
-		if (!err && !(TLFS_I(inode)->flags & FS_NOCOW_FL) && TLFS_I(inode)->lineage)
+		if (!err && !tlfs_no_history(inode) && TLFS_I(inode)->lineage)
 			err = tlfs_version_before(br, TLFS_I(inode)->lineage, &p->at, &version, &item);
 		else
 			version = 0;

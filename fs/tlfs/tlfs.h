@@ -194,6 +194,7 @@ struct tlfs_inode {
 	struct inode vfs;
 	struct tlfs_branch *br;
 	u32 flags;
+	u16 policy;
 	u64 disk_size;
 	struct timespec64 btime;
 	u64 parent;
@@ -262,6 +263,11 @@ static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
 static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 {
 	return container_of(inode, struct tlfs_inode, vfs);
+}
+
+static inline bool tlfs_no_history(struct inode *inode)
+{
+	return (TLFS_I(inode)->flags & FS_NOCOW_FL) || (TLFS_I(inode)->policy & TLFS_POLICY_TIER);
 }
 
 static inline struct tlfs_branch *TLFS_BR(struct inode *inode)
@@ -566,6 +572,8 @@ int tlfs_op_acl_chmod(struct tlfs_op *op, struct inode *inode);
 int tlfs_inherit_acl(struct inode *dir, struct inode *inode);
 bool tlfs_acl_system(struct inode *inode);
 long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
+struct tlfs_policy_arg;
+long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_arg __user *uarg);
 
 void tlfs_crypt_setup(struct super_block *sb);
 extern const struct inode_operations tlfs_crypt_symlink_inode_operations;

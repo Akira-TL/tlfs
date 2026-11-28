@@ -12,7 +12,8 @@
 #define TLFS_INTENT_MAGIC	0x4e494c54
 #define TLFS_VERSION		1
 
-#define TLFS_FEATURE_COMPAT_SUPP	0ULL
+#define TLFS_FEATURE_COMPAT_POLICY	(1ULL << 0)
+#define TLFS_FEATURE_COMPAT_SUPP	TLFS_FEATURE_COMPAT_POLICY
 #define TLFS_FEATURE_RO_COMPAT_SUPP	0ULL
 #define TLFS_FEATURE_INCOMPAT_NAME_LOG	(1ULL << 0)
 #define TLFS_FEATURE_INCOMPAT_INLINE	(1ULL << 1)
@@ -230,7 +231,8 @@ struct tlfs_inode_item {
 	__le64 lineage;
 	__le64 state;
 	__le64 changes;
-	__le64 reserved[3];
+	__le64 policy;
+	__le64 reserved[2];
 };
 
 struct tlfs_dirent {
@@ -279,6 +281,8 @@ struct tlfs_history_item {
 #define TLFS_INODE_ENCRYPTED	8
 #define TLFS_INODE_VERITY	16
 #define TLFS_INODE_INLINE	32
+#define TLFS_POLICY_TIER	0xff
+#define TLFS_POLICY_LOCAL	0x100
 #define TLFS_CRYPT_CONTEXT_MAX	40
 
 struct tlfs_lineage_item {

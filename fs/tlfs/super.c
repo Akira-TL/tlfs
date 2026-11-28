@@ -216,6 +216,9 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_revert_ioctl(file, (struct tlfs_revert_arg __user *)arg);
 	case TLFS_IOC_ACL:
 		return tlfs_acl_ioctl(file, (struct tlfs_acl_arg __user *)arg);
+	case TLFS_IOC_GET_POLICY:
+	case TLFS_IOC_SET_POLICY:
+		return tlfs_policy_ioctl(file, cmd, (struct tlfs_policy_arg __user *)arg);
 	case FS_IOC_SET_ENCRYPTION_POLICY:
 	case FS_IOC_GET_ENCRYPTION_POLICY:
 	case FS_IOC_GET_ENCRYPTION_POLICY_EX:

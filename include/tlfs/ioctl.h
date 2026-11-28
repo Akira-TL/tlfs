@@ -7,6 +7,16 @@
 
 #define TLFS_COMM_LEN 16
 
+#define TLFS_POLICY_FULL	0
+#define TLFS_POLICY_NO_HISTORY	1
+#define TLFS_POLICY_SET_HERE	1
+#define TLFS_POLICY_IN_PLACE	2
+
+struct tlfs_policy_arg {
+	__u32 tier;
+	__u32 flags;
+};
+
 struct tlfs_version_info {
 	__u64 version;
 	__u64 size;
@@ -398,6 +408,8 @@ struct tlfs_resolve_arg {
 #define TLFS_IOC_WORKTREE	_IOWR('T', 0xef, struct tlfs_worktree_arg)
 #define TLFS_IOC_MERGE		_IOWR('T', 0xf0, struct tlfs_merge_arg)
 #define TLFS_IOC_ACL		_IOWR('T', 0xf1, struct tlfs_acl_arg)
+#define TLFS_IOC_GET_POLICY	_IOR('T', 0xf2, struct tlfs_policy_arg)
+#define TLFS_IOC_SET_POLICY	_IOW('T', 0xf3, struct tlfs_policy_arg)
 #define TLFS_IOC_DIR_CHANGES	_IOWR('T', 0xe2, struct tlfs_dir_changes_arg)
 #define TLFS_IOC_READ_REMOVED	_IOW('T', 0xe3, struct tlfs_read_removed_arg)
 

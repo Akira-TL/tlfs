@@ -31,6 +31,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	memset(ti->i_dquot, 0, sizeof(ti->i_dquot));
 	ti->reserved_quota = 0;
 	ti->changes = 0;
+	ti->policy = 0;
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
 	ti->encrypted = false;
@@ -171,6 +172,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->encrypted = le64_to_cpu(it->state) & TLFS_INODE_ENCRYPTED;
 	ti->verity = le64_to_cpu(it->state) & TLFS_INODE_VERITY;
 	ti->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
+	ti->policy = le64_to_cpu(it->policy);
 	ti->projid = le32_to_cpu(it->projid);
 	ti->changes = le64_to_cpu(it->changes);
 }
@@ -196,6 +198,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 				   (ti->verity ? TLFS_INODE_VERITY : 0) | (ti->inlined ? TLFS_INODE_INLINE : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
+	item->policy = cpu_to_le64(ti->policy);
 	item->mode = cpu_to_le32(inode->i_mode);
 	item->uid = cpu_to_le32(i_uid_read(inode));
 	item->gid = cpu_to_le32(i_gid_read(inode));
@@ -439,6 +442,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
 	ti->disk_size = 0;
 	ti->flags = TLFS_I(dir)->flags & FS_NOCOW_FL;
+	ti->policy = TLFS_I(dir)->policy & TLFS_POLICY_TIER;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
 	err = fscrypt_prepare_new_inode(dir, inode, &ti->encrypted);
 	if (err) {

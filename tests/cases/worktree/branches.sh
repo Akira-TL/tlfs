@@ -6,7 +6,8 @@ cd "$MNT" || fail "cd failed"
 check() { sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after $1"; }; }
 free_kib() { sync && tlfs df . | awk 'NR == 1 { print $5 }'; }
 
-mkdir d && tlfs versions off d && dd if=/dev/urandom of=d/big bs=1M count=8 2>/dev/null || fail "writing d/big failed"
+mkdir d && tlfs policy no-history d || fail "setting no-history on d failed"
+dd if=/dev/urandom of=d/big bs=1M count=8 2>/dev/null || fail "writing d/big failed"
 seq 1 2000 >small && sync || fail "writing small failed"
 free0=$(free_kib)
 tlfs branch list . | awk '{ print $3 }' >/tmp/names0

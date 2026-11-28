@@ -41,7 +41,7 @@
 ### 版本的开关
 
 - 普通文件默认每次保存都成为一个新版本 (写句柄关闭、`fsync` 等保存时刻见 [versions.md](versions.md)「文件版本」), 不需要显式开启: `fs/tlfs/version.c` 的 `tlfs_version_seal` 对每个普通文件封版, 只跳过带“版本关闭”标志的文件.
-- `tlfs versions off <路径>` 关掉一个文件或目录的版本, `tlfs versions on` 打开 (inode 标志 `FS_NOCOW_FL`, `tools/tlfs/tlfs.c`); 新建的文件和目录继承父目录的这一项 (`fs/tlfs/inode.c`). 关掉后已有的版本保留, 之后的保存不再记版本, 也不再转按行记录.
+- `tlfs policy no-history <路径>` 把一个文件或目录设为“不记历史”, `tlfs policy full` 改回完整 (inode 条目的策略字段, `fs/tlfs/policy.c`); 新建的文件和目录继承父目录的档位, 设在目录上时一次性传给整棵子树, 直接设过的跳过 (见 [versions.md](versions.md)「目录策略」). 改档后已有的版本保留, 之后的保存不再记版本, 也不再转按行记录.
 - 文本文件在保存后由后台转成按行记录 (`fs/tlfs/lines.c` 的 `tlfs_lines_queue`), 保存本身不变慢; 不满足文本判定或上限的版本照旧按区段记录, 同一串版本里两种可以混排.
 
 ### 文本判定与上限

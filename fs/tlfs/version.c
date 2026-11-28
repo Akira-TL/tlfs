@@ -189,8 +189,7 @@ static int seal(struct inode *inode, const struct tlfs_author *by)
 	struct tlfs_op op;
 	int err;
 
-	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state) ||
-	    (ti->flags & FS_NOCOW_FL))
+	if (!S_ISREG(inode->i_mode) || !test_and_clear_bit(TLFS_UNSEALED, &ti->state) || tlfs_no_history(inode))
 		return 0;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)
@@ -228,7 +227,7 @@ void tlfs_seal_later(struct inode *inode)
 	struct tlfs_inode *ti = TLFS_I(inode);
 	bool queued;
 
-	if (!S_ISREG(inode->i_mode) || !test_bit(TLFS_UNSEALED, &ti->state) || (ti->flags & FS_NOCOW_FL))
+	if (!S_ISREG(inode->i_mode) || !test_bit(TLFS_UNSEALED, &ti->state) || tlfs_no_history(inode))
 		return;
 	mutex_lock(&ti->seal_mutex);
 	author_now(&ti->closer);

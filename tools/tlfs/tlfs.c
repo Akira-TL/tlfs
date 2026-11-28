@@ -25,7 +25,7 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs versions [on|off] <file or directory>\n"
+			"       tlfs policy [full|no-history] <file or directory>\n"
 			"       tlfs ls [-c change | -t seconds | -s snapshot] <directory>\n"
 			"       tlfs cat -s snapshot <path>\n"
 			"       tlfs snapshot create|delete <name> <directory>\n"
@@ -919,26 +919,27 @@ static int cmd_worktree(int argc, char **argv)
 	return usage();
 }
 
-static int cmd_versions(const char *path, const char *mode)
+static int cmd_policy(const char *path, const char *tier)
 {
-	int fd = open_file(path), flags = 0, rc = 0;
+	struct tlfs_policy_arg arg = { 0 };
+	int fd = open_file(path), rc = 0;
 
 	if (fd < 0)
 		return 1;
-	if (ioctl(fd, FS_IOC_GETFLAGS, &flags)) {
-		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
-		rc = 1;
-	} else if (!mode) {
-		printf("%s\n", flags & FS_NOCOW_FL ? "off" : "on");
+	if (tier) {
+		arg.tier = !strcmp(tier, "full") ? TLFS_POLICY_FULL : TLFS_POLICY_NO_HISTORY;
+		rc = ioctl(fd, TLFS_IOC_SET_POLICY, &arg);
 	} else {
-		flags = !strcmp(mode, "off") ? flags | FS_NOCOW_FL : flags & ~FS_NOCOW_FL;
-		if (ioctl(fd, FS_IOC_SETFLAGS, &flags)) {
-			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
-			rc = 1;
-		}
+		rc = ioctl(fd, TLFS_IOC_GET_POLICY, &arg);
+		if (!rc)
+			printf("%s%s%s\n", arg.tier == TLFS_POLICY_FULL ? "full" : "no-history",
+			       arg.flags & TLFS_POLICY_SET_HERE ? " set-here" : "",
+			       arg.flags & TLFS_POLICY_IN_PLACE ? " in-place" : "");
 	}
+	if (rc)
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 	close(fd);
-	return rc;
+	return rc ? 1 : 0;
 }
 
 int main(int argc, char **argv)
@@ -1026,9 +1027,9 @@ int main(int argc, char **argv)
 		return cmd_snapshot(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-r"))
 		return cmd_cat_removed(argv[4], argv[3]);
-	if (argc == 3 && !strcmp(argv[1], "versions"))
-		return cmd_versions(argv[2], NULL);
-	if (argc == 4 && !strcmp(argv[1], "versions") && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")))
-		return cmd_versions(argv[3], argv[2]);
+	if (argc == 3 && !strcmp(argv[1], "policy"))
+		return cmd_policy(argv[2], NULL);
+	if (argc == 4 && !strcmp(argv[1], "policy") && (!strcmp(argv[2], "full") || !strcmp(argv[2], "no-history")))
+		return cmd_policy(argv[3], argv[2]);
 	return usage();
 }

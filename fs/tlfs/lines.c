@@ -862,7 +862,7 @@ static int convert_inode(struct inode *inode)
 	struct tlfs_line_state st;
 	int err;
 
-	if (!lineage || (TLFS_I(inode)->flags & FS_NOCOW_FL) || IS_ENCRYPTED(inode))
+	if (!lineage || tlfs_no_history(inode) || IS_ENCRYPTED(inode))
 		return 0;
 	err = read_state(TLFS_BR(inode), NULL, lineage, &st);
 	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && converting(fs); v++)
@@ -875,8 +875,7 @@ void tlfs_lines_queue(struct inode *inode)
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 
 	if (!S_ISREG(inode->i_mode) || IS_ENCRYPTED(inode) || i_size_read(inode) > TLFS_LINES_FILE_MAX ||
-	    READ_ONCE(fs->stopping) ||
-	    (TLFS_I(inode)->flags & FS_NOCOW_FL))
+	    READ_ONCE(fs->stopping) || tlfs_no_history(inode))
 		return;
 	if (!xa_is_err(xa_store(&TLFS_BR(inode)->lines_pending, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
 		queue_delayed_work(system_unbound_wq, &fs->lines_work, TLFS_LINES_DELAY);
@@ -1417,7 +1416,7 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	struct tlfs_order old = { 0 };
 	int err;
 
-	if (ti->flags & FS_NOCOW_FL)
+	if (tlfs_no_history(inode))
 		return -EOPNOTSUPP;
 	err = tlfs_version_seal(inode);
 	if (!err)
@@ -1831,7 +1830,7 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 		return -EINVAL;
 	if (IS_VERITY(inode))
 		return -EPERM;
-	if (ti->flags & FS_NOCOW_FL)
+	if (tlfs_no_history(inode))
 		return -EOPNOTSUPP;
 	inode_lock(inode);
 	err = tlfs_version_seal(inode);

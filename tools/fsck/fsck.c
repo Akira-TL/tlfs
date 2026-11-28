@@ -5,6 +5,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <tlfs/ioctl.h>
+
 #include "disk.h"
 #include "space.h"
 
@@ -294,6 +296,9 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
 	n->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
 	n->changes = le64_to_cpu(it->changes);
+	if ((le64_to_cpu(it->policy) & ~(u64)(TLFS_POLICY_TIER | TLFS_POLICY_LOCAL)) ||
+	    (le64_to_cpu(it->policy) & TLFS_POLICY_TIER) > TLFS_POLICY_NO_HISTORY)
+		report_ino(ns->c, ino, "unknown policy");
 }
 
 static struct ns_entry *add_entry(struct ns_entry **array, size_t *n, size_t *cap, u64 dir,

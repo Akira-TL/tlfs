@@ -34,6 +34,8 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	u16 size;
 	int err;
 
+	if (tlfs_no_history(dir))
+		return 0;
 	c = kzalloc(CHANGE_ROOM, GFP_NOFS);
 	if (!c)
 		return -ENOMEM;
