@@ -850,6 +850,11 @@ out:
 	return err;
 }
 
+static bool converting(struct tlfs_fs *fs)
+{
+	return !READ_ONCE(fs->shutdown) && !READ_ONCE(fs->stopping);
+}
+
 static int convert_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
@@ -860,7 +865,7 @@ static int convert_inode(struct inode *inode)
 	if (!lineage || (TLFS_I(inode)->flags & FS_NOCOW_FL) || IS_ENCRYPTED(inode))
 		return 0;
 	err = read_state(TLFS_BR(inode), NULL, lineage, &st);
-	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && !READ_ONCE(fs->shutdown); v++)
+	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && converting(fs); v++)
 		err = convert_one(inode, v);
 	return err;
 }
@@ -911,7 +916,7 @@ void tlfs_lines_work(struct work_struct *work)
 	}
 	mutex_unlock(&fs->branch_lock);
 	for (i = 0; i < n; i++) {
-		err = READ_ONCE(fs->stopping) ? 0 : convert_inode(todo[i]);
+		err = convert_inode(todo[i]);
 		if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
 		    !READ_ONCE(fs->error))
 			tlfs_err(fs->sb, "inode %llu: line conversion failed (%d)", (u64)todo[i]->i_ino, err);
