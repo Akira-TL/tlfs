@@ -9,6 +9,7 @@ struct image {
 	struct tlfs_super sb;
 	u64 total;
 	u64 data_start;
+	unsigned int node_blocks;
 	u64 generation;
 	u64 fsid;
 	u32 *rc;

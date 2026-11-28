@@ -69,8 +69,8 @@ static int file_get(void *ctx, u64 bnr, const void **data, void **handle)
 	if (!buf)
 		return -ENOMEM;
 	err = read_block(*(int *)ctx, bnr, buf);
-	if (!err && tlfs_node_read_problem(buf, bnr))
-		err = -EUCLEAN;
+	if (err || tlfs_node_read_problem(buf, bnr))
+		err = read_block(*(int *)ctx, bnr + 1, buf) ?: (tlfs_node_read_problem(buf, bnr) ? -EUCLEAN : 0);
 	if (err) {
 		free(buf);
 		return err;

@@ -35,8 +35,9 @@ echo b >"$MNT/g" || fail "second save of g failed"
 tlfs-test fsync "$MNT/g" || fail "fsync failed"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
 rm -f "$MNT/f" "$MNT/big" "$MNT/g" && sync || fail "deleting failed"
-csum_leaves=2
-expect_near "$(($(stat -f -c %f "$MNT") + csum_leaves))" "$free0" "free blocks after deleting files with versions"
+free=$(stat -f -c %f "$MNT")
+[ $((free0 - free)) -le $((SLACK + 8)) ] && [ $((free - free0)) -le "$SLACK" ] ||
+	fail "free blocks after deleting files with versions: $free, $free0 before"
 umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after deleting"; }
 mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"

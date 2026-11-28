@@ -6,29 +6,68 @@
 #include "tlfs.h"
 #include "trace.h"
 
+static int node_io(struct tlfs_fs *fs, struct buffer_head *bh, u64 at, blk_opf_t op)
+{
+	struct bio_vec bv;
+	struct bio bio;
+	int err;
+
+	bio_init(&bio, fs->sb->s_bdev, &bv, 1, op);
+	bio.bi_iter.bi_sector = at << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+	__bio_add_page(&bio, bh->b_page, bh->b_size, bh_offset(bh));
+	err = submit_bio_wait(&bio);
+	bio_uninit(&bio);
+	return err;
+}
+
+static bool read_copy(struct tlfs_fs *fs, struct buffer_head *bh, u64 bnr)
+{
+	if (fs->node_blocks < 2 || node_io(fs, bh, bnr + 1, REQ_OP_READ) || tlfs_node_read_problem(bh->b_data, bnr))
+		return false;
+	set_buffer_uptodate(bh);
+	if (!sb_rdonly(fs->sb) && !READ_ONCE(fs->shutdown) && node_io(fs, bh, bnr, REQ_OP_WRITE))
+		tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", bnr);
+	return true;
+}
+
+static const char *check_node(struct tlfs_fs *fs, struct buffer_head *bh, u64 bnr)
+{
+	const char *problem = NULL;
+
+	lock_buffer(bh);
+	if (!buffer_tlfs_checked(bh)) {
+		problem = buffer_uptodate(bh) ? tlfs_node_read_problem(bh->b_data, bnr) : "unreadable";
+		if (problem && read_copy(fs, bh, bnr)) {
+			tlfs_err(fs->sb, "block %llu: %s, repaired from its copy", bnr, problem);
+			problem = NULL;
+		}
+		if (!problem)
+			set_buffer_tlfs_checked(bh);
+	}
+	unlock_buffer(bh);
+	return problem;
+}
+
 static struct buffer_head *read_checked(struct tlfs_fs *fs, u64 bnr, int *err)
 {
 	struct buffer_head *bh = xa_load(&fs->dirty, bnr);
+	const char *problem;
 
 	if (bh) {
 		get_bh(bh);
 		return bh;
 	}
-	bh = sb_bread(fs->sb, bnr);
+	bh = sb_bread(fs->sb, bnr) ?: (fs->node_blocks > 1 ? sb_getblk(fs->sb, bnr) : NULL);
 	if (!bh) {
 		*err = -EIO;
 		return NULL;
 	}
-	if (!buffer_tlfs_checked(bh)) {
-		const char *problem = tlfs_node_read_problem(bh->b_data, bnr);
-
-		if (problem) {
-			tlfs_err(fs->sb, "block %llu: %s", bnr, problem);
-			brelse(bh);
-			*err = -EUCLEAN;
-			return NULL;
-		}
-		set_buffer_tlfs_checked(bh);
+	problem = buffer_tlfs_checked(bh) ? NULL : check_node(fs, bh, bnr);
+	if (problem) {
+		tlfs_err(fs->sb, "block %llu: %s", bnr, problem);
+		brelse(bh);
+		*err = -EUCLEAN;
+		return NULL;
 	}
 	return bh;
 }
@@ -129,7 +168,7 @@ static int bh_get(void *ctx, u64 bnr, const void **data, void **handle)
 	struct buffer_head *bh;
 	int err = 0;
 
-	if (bnr < fs->data_start || bnr >= fs->total_blocks) {
+	if (bnr < fs->data_start || bnr > fs->total_blocks - fs->node_blocks) {
 		tlfs_err(fs->sb, "tree pointer to block %llu outside the data area", bnr);
 		return -EUCLEAN;
 	}
@@ -226,7 +265,7 @@ void tlfs_forget_dirty(struct tlfs_fs *fs, u64 bnr)
 
 static int tx_ref(void *ctx, u64 bnr, int delta)
 {
-	return tlfs_ref_range(ctx, bnr, 1, delta);
+	return tlfs_ref_node(ctx, bnr, delta);
 }
 
 static int tx_item_refs(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
@@ -366,23 +405,52 @@ static int freeze_nodes(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	return 0;
 }
 
-static int write_nodes(struct tlfs_writeout *w)
+static struct buffer_head *copy_of(struct tlfs_fs *fs, struct buffer_head *bh)
 {
-	struct buffer_head *bh;
+	struct buffer_head *copy = sb_getblk(fs->sb, bh->b_blocknr + 1);
+
+	if (copy) {
+		lock_buffer(copy);
+		memcpy(copy->b_data, bh->b_data, TLFS_BLOCK_SIZE);
+		set_buffer_uptodate(copy);
+		unlock_buffer(copy);
+	}
+	return copy;
+}
+
+static int write_nodes(struct tlfs_fs *fs, struct tlfs_writeout *w)
+{
+	struct buffer_head *bh, *copy;
 	struct blk_plug plug;
+	struct xarray copies;
 	unsigned long index;
 	int err = 0;
 
+	xa_init(&copies);
 	blk_start_plug(&plug);
 	xa_for_each(&w->nodes, index, bh) {
 		lock_buffer(bh);
 		tlfs_block_seal(bh->b_data);
 		unlock_buffer(bh);
 		tlfs_submit_bhs(&bh, 1);
+		if (fs->node_blocks < 2)
+			continue;
+		copy = copy_of(fs, bh);
+		if (!copy || xa_err(xa_store(&copies, index, copy, GFP_NOFS))) {
+			brelse(copy);
+			err = -ENOMEM;
+			continue;
+		}
+		tlfs_submit_bhs(&copy, 1);
 	}
 	blk_finish_plug(&plug);
 	xa_for_each(&w->nodes, index, bh)
 		err = tlfs_wait_bhs(&bh, 1) ?: err;
+	xa_for_each(&copies, index, copy) {
+		err = tlfs_wait_bhs(&copy, 1) ?: err;
+		brelse(copy);
+	}
+	xa_destroy(&copies);
 	return err;
 }
 
@@ -483,7 +551,7 @@ static int write_out(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	int err = sync_blockdev(fs->sb->s_bdev);
 
 	if (!err)
-		err = write_nodes(w);
+		err = write_nodes(fs, w);
 	if (!err)
 		err = tlfs_space_write(fs, w);
 	if (!err)

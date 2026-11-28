@@ -764,7 +764,7 @@ static int advance_base(struct plan *p)
 	struct tlfs_branch *child = p->child;
 	struct tlfs_fs *fs = child->fs;
 	struct tlfs_root old = child->base;
-	int err = tlfs_ref_range(fs, p->merged.bnr, 1, 1);
+	int err = tlfs_ref_node(fs, p->merged.bnr, 1);
 
 	if (!err && old.bnr)
 		err = tlfs_tree_drop(&tlfs_tx_ops, fs, &old);

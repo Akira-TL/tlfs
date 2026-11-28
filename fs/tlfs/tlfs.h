@@ -117,6 +117,7 @@ struct tlfs_fs {
 	bool norecovery;
 	bool allow_in_place;
 	bool data_csum;
+	unsigned int node_blocks;
 	struct xarray csums;
 	atomic_t policy_gen;
 	bool auto_policy;
@@ -346,6 +347,12 @@ bool tlfs_wait_merge(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
 int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);
+
+static inline int tlfs_ref_node(struct tlfs_fs *fs, u64 bnr, int delta)
+{
+	return tlfs_ref_range(fs, bnr, fs->node_blocks, delta);
+}
+
 int tlfs_space_load(struct tlfs_fs *fs);
 void tlfs_space_free(struct tlfs_fs *fs);
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr);

@@ -207,9 +207,9 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 	err = tlfs_op_flush_delayed(&op);
 	bnr = parent->tree.root.bnr;
 	if (!err)
-		err = tlfs_ref_range(fs, bnr, 1, 1);
+		err = tlfs_ref_node(fs, bnr, 1);
 	if (!err)
-		err = tlfs_ref_range(fs, bnr, 1, 1);
+		err = tlfs_ref_node(fs, bnr, 1);
 	op.changed = true;
 	if (!err) {
 		br->tree.root = (struct tlfs_root){ bnr, parent->tree.root.level, br->id };

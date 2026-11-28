@@ -440,6 +440,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_time_gran = 1;
 	err = read_super(sb, fs);
 	fs->data_csum = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_DATA_CSUM;
+	fs->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(fs->super.feature_incompat));
 	if (!err)
 		err = tlfs_tx_load(fs);
 	if (!err) {

@@ -147,12 +147,13 @@ static bool usable(const struct rc_page *rp, u32 i)
 	return !rp->count[i] && !test_bit(i, rp->pinned) && !test_bit(i, rp->retiring) && !test_bit(i, rp->reserved);
 }
 
-static int find_usable(struct tlfs_fs *fs, u64 *out)
+static int find_usable(struct tlfs_fs *fs, u64 *out, unsigned int want)
 {
 	u64 span = fs->total_blocks - fs->data_start, done = 0, b;
+	unsigned int run;
 	int err = 0;
 
-	if (!fs->free_blocks)
+	if (fs->free_blocks < want)
 		return -ENOSPC;
 	b = fs->alloc_hint < fs->data_start || fs->alloc_hint >= fs->total_blocks ? fs->data_start : fs->alloc_hint;
 	while (done < span) {
@@ -161,11 +162,13 @@ static int find_usable(struct tlfs_fs *fs, u64 *out)
 
 		if (!rp)
 			return err;
-		for (; i < PER && b < fs->total_blocks && done < span; i++, b++, done++)
-			if (usable(rp, i)) {
-				*out = b;
+		for (run = 0; i < PER && b < fs->total_blocks && done < span; i++, b++, done++) {
+			run = usable(rp, i) ? run + 1 : 0;
+			if (run == want) {
+				*out = b + 1 - want;
 				return 0;
 			}
+		}
 		if (b >= fs->total_blocks)
 			b = fs->data_start;
 	}
@@ -175,18 +178,21 @@ static int find_usable(struct tlfs_fs *fs, u64 *out)
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 {
 	struct rc_page *rp;
+	unsigned int k;
 	int err;
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, bnr);
-	if (!err) {
-		rp = page_of(fs, *bnr, &i, &err);
+	err = find_usable(fs, bnr, fs->node_blocks);
+	for (k = 0; !err && k < fs->node_blocks; k++) {
+		rp = page_of(fs, *bnr + k, &i, &err);
 		rp->count[i] = 1;
 		set_bit(i, rp->fresh);
-		touch(fs, *bnr);
-		fs->free_blocks--;
-		fs->alloc_hint = *bnr + 1;
+		touch(fs, *bnr + k);
+	}
+	if (!err) {
+		fs->free_blocks -= fs->node_blocks;
+		fs->alloc_hint = *bnr + fs->node_blocks;
 	}
 	mutex_unlock(&fs->alloc_lock);
 	return err;
@@ -319,7 +325,7 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, &b);
+	err = find_usable(fs, &b, 1);
 	*start = b;
 	while (!err && n < want && b + n < fs->total_blocks) {
 		rp = page_of(fs, b + n, &i, &err);

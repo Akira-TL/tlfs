@@ -19,6 +19,7 @@ struct checker {
 	struct space sp;
 	unsigned int problems;
 	bool check_data;
+	unsigned int node_blocks;
 };
 
 static void report(struct checker *c, u64 bnr, const char *what)
@@ -80,6 +81,35 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 	}
 }
 
+static const char *node_copy_problem(struct checker *c, u64 at, u64 bnr, int level, u8 *block)
+{
+	if (read_block(c->fd, at, block))
+		return "unreadable";
+	if (!tlfs_block_csum_ok(block))
+		return "bad checksum";
+	return tlfs_node_problem(block, bnr, level);
+}
+
+static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
+{
+	const char *problem = node_copy_problem(c, bnr, bnr, level, block), *other;
+	u8 copy[TLFS_BLOCK_SIZE];
+
+	if (c->node_blocks < 2)
+		return problem;
+	other = node_copy_problem(c, bnr + 1, bnr, level, copy);
+	if (problem && !other) {
+		report(c, bnr, problem);
+		memcpy(block, copy, sizeof(copy));
+		return NULL;
+	}
+	if (!problem && other)
+		report(c, bnr + 1, other);
+	else if (!problem && memcmp(block, copy, sizeof(copy)))
+		report(c, bnr + 1, "copy differs from its node");
+	return problem;
+}
+
 static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *lo, const struct tlfs_key *hi,
 		 void (*leaf)(struct checker *, u64, const void *))
 {
@@ -87,25 +117,17 @@ static void walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 	const char *problem;
 	unsigned int n;
 
-	if (bnr < c->data_start || bnr >= c->total) {
+	if (bnr < c->data_start || bnr > c->total - c->node_blocks) {
 		report(c, bnr, "pointer outside the data area");
 		return;
 	}
-	space_add(&c->sp, bnr, 1);
+	space_add(&c->sp, bnr, c->node_blocks);
 	if (!space_first_visit(&c->sp, bnr))
 		return;
 	block = malloc(TLFS_BLOCK_SIZE);
 	if (!block)
 		return report(c, bnr, "out of memory");
-	if (read_block(c->fd, bnr, block)) {
-		report(c, bnr, "unreadable");
-		goto out;
-	}
-	if (!tlfs_block_csum_ok(block)) {
-		report(c, bnr, "bad checksum");
-		goto out;
-	}
-	problem = tlfs_node_problem(block, bnr, level);
+	problem = read_node(c, bnr, level, block);
 	if (problem) {
 		report(c, bnr, problem);
 		goto out;
@@ -1277,6 +1299,7 @@ int main(int argc, char **argv)
 	c.total = le64_to_cpu(c.sb.total_blocks);
 	c.generation = le64_to_cpu(c.sb.generation);
 	c.data_start = TLFS_DATA_START(le64_to_cpu(c.sb.rc_pages));
+	c.node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c.sb.feature_incompat));
 	space_init(&c.sp, c.fd, &c.sb);
 	walk(&c, le64_to_cpu(c.sb.root_tree), c.sb.root_level, NULL, NULL, branch_leaf);
 	if (c.check_data)

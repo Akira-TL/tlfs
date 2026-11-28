@@ -44,18 +44,28 @@ static void img_put(void *ctx, void *handle)
 	free(handle);
 }
 
+static bool usable(const struct image *img, u64 b)
+{
+	for (u64 copy = 0; copy < img->node_blocks; copy++)
+		if (img->rc[b + copy] || img->pinned[b + copy])
+			return false;
+	return true;
+}
+
 static int img_alloc(void *ctx, u64 *bnr, void **data, void **handle)
 {
 	struct image *img = ctx;
 
-	for (u64 b = img->data_start; b < img->total; b++) {
-		if (img->rc[b] || img->pinned[b])
+	for (u64 b = img->data_start; b + img->node_blocks <= img->total; b++) {
+		if (!usable(img, b))
 			continue;
 		img->dirty[b] = calloc(1, TLFS_BLOCK_SIZE);
 		if (!img->dirty[b])
 			return -ENOMEM;
-		img->rc[b] = 1;
-		img->fresh[b] = true;
+		for (u64 copy = 0; copy < img->node_blocks; copy++) {
+			img->rc[b + copy] = 1;
+			img->fresh[b + copy] = true;
+		}
 		*bnr = b;
 		*data = img->dirty[b];
 		*handle = NULL;
@@ -85,16 +95,18 @@ static int img_ref(void *ctx, u64 bnr, int delta)
 {
 	struct image *img = ctx;
 
-	if (bnr < img->data_start || bnr >= img->total || (int)img->rc[bnr] + delta < 0)
+	if (bnr < img->data_start || bnr + img->node_blocks > img->total || (int)img->rc[bnr] + delta < 0)
 		return -EUCLEAN;
-	img->rc[bnr] += delta;
-	if (!img->rc[bnr]) {
-		if (img->fresh[bnr]) {
-			img->fresh[bnr] = false;
-			free(img->dirty[bnr]);
-			img->dirty[bnr] = NULL;
+	for (u64 b = bnr; b < bnr + img->node_blocks; b++) {
+		img->rc[b] += delta;
+		if (img->rc[b])
+			continue;
+		if (img->fresh[b]) {
+			img->fresh[b] = false;
+			free(img->dirty[b]);
+			img->dirty[b] = NULL;
 		} else {
-			img->pinned[bnr] = true;
+			img->pinned[b] = true;
 		}
 	}
 	return 0;
@@ -165,6 +177,7 @@ int image_open(struct image *img, const char *path)
 	if (!found)
 		return -EUCLEAN;
 	img->total = le64_to_cpu(img->sb.total_blocks);
+	img->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(img->sb.feature_incompat));
 	img->generation = le64_to_cpu(img->sb.generation);
 	img->fsid = tlfs_fsid(&img->sb);
 	img->data_start = TLFS_DATA_START(le64_to_cpu(img->sb.rc_pages));
@@ -217,7 +230,8 @@ int image_commit(struct image *img)
 		if (!img->dirty[b])
 			continue;
 		tlfs_block_seal(img->dirty[b]);
-		err = write_block(img->fd, b, img->dirty[b]);
+		for (u64 copy = 0; !err && copy < img->node_blocks; copy++)
+			err = write_block(img->fd, b + copy, img->dirty[b]);
 		if (err)
 			return err;
 		free(img->dirty[b]);
