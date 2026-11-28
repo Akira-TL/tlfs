@@ -5,7 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../tools/disk.h"
+#include "disk.h"
 
 #define MAX_TARGETS 65536
 

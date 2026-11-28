@@ -1,10 +1,11 @@
 CC ?= gcc
 OUT ?= ../logs/build/tools
-CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include
+CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include -Icommon
 LDFLAGS += -static
 CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c
-COMMON := disk.c crc32c.c $(CORE)
-HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h *.h)
+COMMON := common/disk.c common/crc32c.c $(CORE)
+UNIT := ../tests/unit
+HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h */*.h $(UNIT)/*.h)
 
 all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck \
 	$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan
@@ -18,16 +19,16 @@ $(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck.tlfs: fsck.c space.c $(COMMON) | $(OUT)
+$(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/test-core: test-core.c $(COMMON) | $(OUT)
+$(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
-$(OUT)/test-tree: test-tree.c $(COMMON) | $(OUT)
+$(OUT)/test-tree: $(UNIT)/test-tree.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
-$(OUT)/test-fsck: test-fsck.c image.c $(COMMON) | $(OUT)
+$(OUT)/test-fsck: $(UNIT)/test-fsck.c $(UNIT)/image.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
 $(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
@@ -36,7 +37,7 @@ $(OUT)/tlfs-test: ../tests/tlfs-test.c | $(OUT)
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/tlfs: tlfs.c tlfs-lines.c tlfs-lines.h | $(OUT)
+$(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all
@@ -44,5 +45,5 @@ $(OUT)/tlfs: tlfs.c tlfs-lines.c tlfs-lines.h | $(OUT)
 $(OUT)/tlfs-fuzz: ../tests/fuzz/tlfs-fuzz.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/fsck-asan: fsck.c space.c $(COMMON) | $(OUT)
+$(OUT)/fsck-asan: fsck/fsck.c fsck/space.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
