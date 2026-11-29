@@ -56,4 +56,13 @@ done
 [ "$(extents "$MNT/nh/auto")" -le 64 ] || fail "background defrag left $(extents "$MNT/nh/auto") extents"
 cmp "$MNT/nh/auto" /tmp/auto || fail "auto changed after background defrag"
 expect_eq "$(stat -c "%Y %Z" "$MNT/nh/auto")" "$times" "timestamps after background defrag"
+
+dd if=/dev/urandom of="$MNT/nh/race" bs=1M count=16 2>/dev/null || fail "writing race failed"
+scatter nh/race 60 4
+tlfs-test mapwrite "$MNT/nh/race" 20 &
+writer=$!
+while kill -0 $writer 2>/dev/null; do
+	tlfs defrag "$MNT/nh/race" >/dev/null || fail "defrag while the file is written through a mapping failed"
+done
+wait $writer || fail "writing race through a mapping failed"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after defrag"; }

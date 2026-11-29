@@ -464,6 +464,29 @@ static int fsx(int argc, char **argv)
 	return err;
 }
 
+static int map_write(int argc, char **argv)
+{
+	int fd = open(argv[2], O_RDWR), secs = argc == 4 ? atoi(argv[3]) : 0;
+	unsigned int seed = 1;
+	time_t end = time(NULL) + secs;
+	struct stat st;
+
+	if (fd < 0 || fstat(fd, &st) || st.st_size < 4096 || secs <= 0)
+		return fail("open %s", argv[2]);
+	while (time(NULL) < end) {
+		char *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+
+		if (p == MAP_FAILED)
+			return fail("mmap %s", argv[2]);
+		for (int i = 0; i < 4; i++)
+			p[(rand_r(&seed) % (st.st_size / 4096)) * 4096]++;
+		sync_file_range(fd, 0, st.st_size, SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+		munmap(p, st.st_size);
+	}
+	close(fd);
+	return 0;
+}
+
 static int copy_direct(int argc, char **argv)
 {
 	int in, out;
@@ -999,9 +1022,12 @@ int main(int argc, char **argv)
 		return many(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "race"))
 		return race(argc, argv);
+	if (argc == 4 && !strcmp(argv[1], "mapwrite"))
+		return map_write(argc, argv);
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"
 			"       tlfs-test many DIR N\n"
 			"       tlfs-test race DIR N SECONDS\n"
+			"       tlfs-test mapwrite FILE SECONDS\n"
 			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
 			"       tlfs-test copy-direct SRC DST\n"
 			"       tlfs-test stress DIR PROCS SECONDS\n"

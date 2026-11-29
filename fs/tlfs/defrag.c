@@ -121,16 +121,12 @@ static int flush(struct inode *inode, struct run *r, u64 end)
 	return err;
 }
 
-int tlfs_defrag_file(struct inode *inode)
+static int scan(struct inode *inode)
 {
 	u64 b = 0, end = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
 	struct run r = { 0, 0, 0 };
-	int err = 0;
+	int err = filemap_write_and_wait(inode->i_mapping);
 
-	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || tlfs_in_place(inode) ||
-	    mapping_writably_mapped(inode->i_mapping))
-		return 0;
-	err = filemap_write_and_wait(inode->i_mapping);
 	while (!err && b < end) {
 		struct tlfs_ext x;
 		u64 stop;
@@ -159,6 +155,18 @@ int tlfs_defrag_file(struct inode *inode)
 			err = -EINTR;
 	}
 	return err ?: flush(inode, &r, min(b, end));
+}
+
+int tlfs_defrag_file(struct inode *inode)
+{
+	int err;
+
+	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || tlfs_in_place(inode))
+		return 0;
+	filemap_invalidate_lock(inode->i_mapping);
+	err = mapping_writably_mapped(inode->i_mapping) ? 0 : scan(inode);
+	filemap_invalidate_unlock(inode->i_mapping);
+	return err;
 }
 
 void tlfs_defrag_queue(struct inode *inode)
