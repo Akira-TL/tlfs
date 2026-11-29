@@ -81,7 +81,7 @@ u64 tlfs_new_oid(struct tlfs_fs *fs)
 	u64 oid;
 
 	mutex_lock(&fs->alloc_lock);
-	oid = fs->next_ino++;
+	oid = tlfs_take_id(fs, &fs->next_ino);
 	mutex_unlock(&fs->alloc_lock);
 	return oid;
 }
@@ -91,7 +91,7 @@ u64 tlfs_new_seq(struct tlfs_fs *fs)
 	u64 seq;
 
 	mutex_lock(&fs->alloc_lock);
-	seq = fs->next_seq++;
+	seq = tlfs_take_id(fs, &fs->next_seq);
 	mutex_unlock(&fs->alloc_lock);
 	return seq;
 }

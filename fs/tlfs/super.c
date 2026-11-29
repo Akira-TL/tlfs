@@ -379,6 +379,16 @@ int tlfs_sync_volume(struct super_block *sb)
 	return err;
 }
 
+u64 tlfs_take_id(struct tlfs_fs *fs, u64 *counter)
+{
+	u64 id;
+
+	spin_lock(&fs->id_lock);
+	id = (*counter)++;
+	spin_unlock(&fs->id_lock);
+	return id;
+}
+
 bool tlfs_set_feature(struct tlfs_fs *fs, __le64 *word, u64 bit)
 {
 	bool fresh;
@@ -441,6 +451,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->backrefs[0]);
 	xa_init(&fs->backrefs[1]);
 	mutex_init(&fs->backref_lock);
+	spin_lock_init(&fs->id_lock);
 	atomic_set(&fs->policy_gen, 1);
 	err = tlfs_endio_init(fs);
 	if (err) {

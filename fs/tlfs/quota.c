@@ -154,7 +154,7 @@ static int make_quota_inode(struct tlfs_fs *fs, int type)
 	int err;
 
 	mutex_lock(&fs->alloc_lock);
-	ino = fs->next_ino++;
+	ino = tlfs_take_id(fs, &fs->next_ino);
 	mutex_unlock(&fs->alloc_lock);
 	it.mode = cpu_to_le32(S_IFREG | 0600);
 	it.flags = cpu_to_le64(FS_IMMUTABLE_FL | FS_NODUMP_FL);

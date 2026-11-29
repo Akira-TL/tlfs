@@ -122,6 +122,7 @@ struct tlfs_fs {
 	unsigned int node_blocks;
 	atomic64_t node_fixes;
 	bool backrefs_on;
+	spinlock_t id_lock;
 	struct mutex backref_lock;
 	struct xarray backrefs[2];
 	unsigned int backref_cur;
@@ -486,6 +487,7 @@ void tlfs_backref_free(struct tlfs_fs *fs);
 long tlfs_owners_ioctl(struct file *file, struct tlfs_owners_arg __user *arg);
 bool tlfs_br_maps(struct tlfs_branch *br, u64 objectid, u64 block, u64 bnr);
 int tlfs_sync_volume(struct super_block *sb);
+u64 tlfs_take_id(struct tlfs_fs *fs, u64 *counter);
 int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, size_t offset, size_t length,
 		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);

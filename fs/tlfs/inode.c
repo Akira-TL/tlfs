@@ -450,7 +450,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->br = TLFS_BR(dir);
 	atomic_inc(&ti->br->inodes);
 	mutex_lock(&fs->alloc_lock);
-	inode->i_ino = fs->next_ino++;
+	inode->i_ino = tlfs_take_id(fs, &fs->next_ino);
 	mutex_unlock(&fs->alloc_lock);
 	inode_init_owner(idmap, inode, dir, mode);
 	inode_has_no_xattr(inode);
