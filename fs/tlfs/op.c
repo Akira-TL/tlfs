@@ -274,8 +274,7 @@ int tlfs_op_end(struct tlfs_op *op, int err)
 
 int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
-	struct tlfs_root *root = &op->br->tree.root;
-	int err = tlfs_tree_lookup(&tlfs_bh_ops, op->fs, root->bnr, root->level, key, out, room, size);
+	int err = tlfs_tree_lookup_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, key, out, room, size);
 
 	if (!err)
 		tlfs_delayed_fresh(op->br, key, out, *size);
@@ -285,8 +284,7 @@ int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u1
 int tlfs_op_next(struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
 		 u16 *size)
 {
-	struct tlfs_root *root = &op->br->tree.root;
-	int err = tlfs_tree_next(&tlfs_bh_ops, op->fs, root->bnr, root->level, after, key, out, room, size);
+	int err = tlfs_tree_next_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, after, key, out, room, size);
 
 	if (!err)
 		tlfs_delayed_fresh(op->br, key, out, *size);

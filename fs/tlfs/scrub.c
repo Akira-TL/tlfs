@@ -203,7 +203,7 @@ static int scan(struct scrub *s, struct rw_semaphore *lock, struct tlfs_root *ro
 	s->last = (struct tlfs_key){ 0, 0, 0 };
 	do {
 		down_read(lock);
-		err = tlfs_tree_scan(&scrub_ops, s, root->bnr, root->level, &s->last, gather, s);
+		err = tlfs_tree_scan_at(&scrub_ops, s, root, &s->last, 0, gather, s);
 		up_read(lock);
 		err = s->err ?: verify_spans(s) ?: err;
 		cond_resched();
