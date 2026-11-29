@@ -87,7 +87,7 @@ static int write_block(struct tlfs_op *op, struct inode *inode, u64 block, const
 		if (!old)
 			return -EIO;
 	}
-	err = tlfs_reserve(op->fs, 1, &start, &got);
+	err = tlfs_reserve(op->fs, 0, 1, &start, &got);
 	if (err) {
 		brelse(old);
 		return err;

@@ -180,6 +180,8 @@ struct tlfs_fs {
 	u64 trim_resume[2];
 	u64 reserve_blocks;
 	u64 alloc_hint;
+	struct xarray goals;
+	atomic_t dir_rotor;
 	struct xarray rc_cache;
 	u64 pinned_count;
 	u64 retiring_count;
@@ -240,6 +242,7 @@ struct tlfs_inode {
 	u64 disk_size;
 	struct timespec64 btime;
 	u64 parent;
+	u64 goal;
 	u64 dir_seq;
 	struct xarray pending;
 	atomic_long_t npending;
@@ -386,7 +389,9 @@ void tlfs_space_retire(struct tlfs_fs *fs);
 int tlfs_space_trim(struct tlfs_fs *fs, u64 first, u64 end, u64 minlen, u64 *trimmed);
 int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
 u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared);
-int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got);
+int tlfs_reserve(struct tlfs_fs *fs, u64 goal, u64 want, u64 *start, u64 *got);
+u64 tlfs_data_goal(struct inode *inode);
+void tlfs_data_placed(struct inode *inode, u64 end);
 void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);

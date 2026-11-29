@@ -503,9 +503,11 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 	}
 	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
 	    !map_in_place(inode, pos, map) && !tlfs_defrag_map(inode, pos, map)) {
-		err = tlfs_reserve(TLFS_FS(inode->i_sb), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE), &start, &got);
+		err = tlfs_reserve(TLFS_FS(inode->i_sb), tlfs_data_goal(inode), DIV_ROUND_UP(len, TLFS_BLOCK_SIZE),
+				   &start, &got);
 		if (err)
 			return err;
+		tlfs_data_placed(inode, start + got);
 		map->type = IOMAP_MAPPED;
 		map->flags = 0;
 		map->bdev = inode->i_sb->s_bdev;

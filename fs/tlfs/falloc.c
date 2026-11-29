@@ -37,10 +37,11 @@ static int fill_hole(struct tlfs_op *op, struct inode *inode, u64 first, u64 end
 {
 	while (first < end) {
 		u64 start, got;
-		int err = tlfs_reserve(op->fs, end - first, &start, &got);
+		int err = tlfs_reserve(op->fs, tlfs_data_goal(inode), end - first, &start, &got);
 
 		if (err)
 			return err;
+		tlfs_data_placed(inode, start + got);
 		tlfs_claim(op->fs, start, got);
 		err = tlfs_put_extent(op, inode->i_ino, first, got, start, tlfs_stamp(inode, TLFS_EXTENT_UNWRITTEN));
 		if (err)

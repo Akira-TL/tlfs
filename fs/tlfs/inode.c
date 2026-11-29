@@ -21,6 +21,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	atomic_long_set(&ti->npending, 0);
 	ti->br = NULL;
 	ti->state = 0;
+	ti->goal = 0;
 	ti->versions = 0;
 	ti->history = 0;
 	ti->lineage = 0;
@@ -615,6 +616,8 @@ void tlfs_evict_inode(struct inode *inode)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", (u64)inode->i_ino, err);
 	}
 	xa_erase(&TLFS_BR(inode)->bare, inode->i_ino);
+	if (S_ISDIR(inode->i_mode))
+		xa_erase(&TLFS_FS(inode->i_sb)->goals, inode->i_ino);
 	tlfs_extmap_forget(inode);
 	clear_inode(inode);
 	dquot_drop(inode);

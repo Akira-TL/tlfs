@@ -199,7 +199,7 @@ static bool usable(const struct rc_page *rp, u32 i)
 	return !rp->count[i] && !test_bit(i, rp->pinned) && !test_bit(i, rp->retiring) && !test_bit(i, rp->reserved);
 }
 
-static int find_usable(struct tlfs_fs *fs, u64 *out, unsigned int want)
+static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want)
 {
 	u64 span = fs->total_blocks - fs->data_start, done = 0, b;
 	unsigned int run;
@@ -207,7 +207,7 @@ static int find_usable(struct tlfs_fs *fs, u64 *out, unsigned int want)
 
 	if (fs->free_blocks < want)
 		return -ENOSPC;
-	b = fs->alloc_hint < fs->data_start || fs->alloc_hint >= fs->total_blocks ? fs->data_start : fs->alloc_hint;
+	b = from < fs->data_start || from >= fs->total_blocks ? fs->data_start : from;
 	while (done < span) {
 		u32 i;
 		struct rc_page *rp = page_of(fs, b, &i, &err);
@@ -235,7 +235,7 @@ int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, bnr, fs->node_blocks);
+	err = find_usable(fs, fs->alloc_hint, bnr, fs->node_blocks);
 	for (k = 0; !err && k < fs->node_blocks; k++) {
 		rp = page_of(fs, *bnr + k, &i, &err);
 		WRITE_ONCE(rp->count[i], 1);
@@ -381,7 +381,7 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 	return err;
 }
 
-int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
+int tlfs_reserve(struct tlfs_fs *fs, u64 goal, u64 want, u64 *start, u64 *got)
 {
 	struct rc_page *rp;
 	u64 b = 0, n = 0;
@@ -389,7 +389,7 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, &b, 1);
+	err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1);
 	*start = b;
 	while (!err && n < want && b + n < fs->total_blocks) {
 		rp = page_of(fs, b + n, &i, &err);
@@ -400,11 +400,37 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 	}
 	fs->free_blocks -= n;
 	fs->reserved_count += n;
-	if (n)
+	if (n && !goal)
 		fs->alloc_hint = b + n;
 	mutex_unlock(&fs->alloc_lock);
 	*got = n;
 	return n ? 0 : (err ?: -ENOSPC);
+}
+
+#define GOAL_ZONES 64
+
+u64 tlfs_data_goal(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	u64 goal = READ_ONCE(ti->goal);
+	void *v;
+
+	if (goal)
+		return goal;
+	v = xa_load(&fs->goals, ti->parent);
+	if (v)
+		return xa_to_value(v);
+	return fs->data_start +
+	       (atomic_inc_return(&fs->dir_rotor) % GOAL_ZONES) * ((fs->total_blocks - fs->data_start) / GOAL_ZONES);
+}
+
+void tlfs_data_placed(struct inode *inode, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	WRITE_ONCE(ti->goal, end);
+	xa_store(&TLFS_FS(inode->i_sb)->goals, ti->parent, xa_mk_value(end), GFP_NOFS);
 }
 
 #define RUN_SCAN_MAX (1ULL << 20)

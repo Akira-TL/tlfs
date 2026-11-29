@@ -1301,7 +1301,7 @@ static int edit_write(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	while (!err && done < need) {
 		u64 start, got;
 
-		err = tlfs_reserve(fs, need - done, &start, &got);
+		err = tlfs_reserve(fs, 0, need - done, &start, &got);
 		if (err)
 			break;
 		f->run_start[f->nruns] = start;

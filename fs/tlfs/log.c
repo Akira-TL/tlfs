@@ -154,7 +154,7 @@ static int write_log_blocks(struct tlfs_fs *fs, struct log_writer *w, u64 *head)
 	while (w->sent < w->n && !err) {
 		u64 start, got, j;
 
-		err = tlfs_reserve(fs, w->n - w->sent, &start, &got);
+		err = tlfs_reserve(fs, 0, w->n - w->sent, &start, &got);
 		if (err)
 			break;
 		err = remember_blocks(fs, start, got);
