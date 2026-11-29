@@ -7,12 +7,14 @@
 1. 编性能内核：`scripts/perf-kernel.sh <内核源码> <测试内核构建目录> <新构建目录>`，以测试内核的配置为底，关掉内存错误检测、锁与链表调试、故障注入等调试选项，打开 XFS 与 btrfs。性能数字只在这个内核上量，测试内核（带调试选项）上的用时不代表性能。
 2. 测试机根文件系统要有 `btrfs-progs`（[xfstests.md](xfstests.md) 的包列表已含；之前建的补装：有根目录时 `sudo chroot <根目录> apt-get install -y btrfs-progs` 后再跑一次 `scripts/xfstests.sh setup`；只有 `root.img` 时把它环回挂载，挂上 `proc`、换入宿主机的 `resolv.conf`，在里面同样 `apt-get install`，装完还原 `resolv.conf` 再卸载）。
 3. 用它编模块：`TLFS_KBUILD=<新构建目录> scripts/build.sh`。
-4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列与 tmpfs 另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟。
+4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build|parallel|profile]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列与 tmpfs 另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟。
 5. 构建套件先要把工具链与项目放进测试根镜像：`tests/bench/prepare-build.sh`（宿主机要能联网、有 `rustc` 与 `cargo`）把宿主当前工具链里编译需要的部分（`rustc`、`cargo`、动态库与 x86_64 目标的标准库）和 ripgrep 14.1.1（`TLFS_BENCH_RIPGREP` 可改；依赖用 `cargo vendor` 离线备好）放进根目录的 `/opt/bench`，再 `scripts/xfstests.sh image` 只重建根镜像。
 
 测量项（`tests/bench/compare.sh`）：fio 顺序写与顺序读（1M 块、512M，写完 `fsync`；fio 写之前会先预分配文件）、4K 随机写（16 秒，结束时 `fsync`；覆盖三次以上 5 秒一次的后台提交，免得结果随提交落在窗口里的位置大幅波动）与随机读（8 秒，先清页缓存）、每次写都 `fsync` 的 4K 顺序写（8 秒，在刚格式化、刚挂载的卷上最先测：排在其他项之后时 ext4 的这一项会因前面留下的日志状态高出数倍，与单独测的结果对不上）；新建、遍历、删除 5 万个空文件（2 万个时遍历只需几十毫秒，计时与启动进程的误差就能让结果相差三成）；把 `/usr/include` 与 `/usr/share/perl` 打成的包解到卷上并读回。比例按“越大越好”换算：用时类为对方用时除以 tlfs 用时。btrfs 同样是写时复制的 B 树文件系统，与 tlfs 设计最接近，表中另列 tlfs 相对 btrfs 的比例，用来区分写时复制本身的代价与 tlfs 实现上的差距；完成标准仍按 ext4 算。
 
 虚拟盘是宿主机上的稀疏文件、`cache=unsafe`，`fsync` 不落到宿主机物理盘，量的是文件系统自身的开销；四种文件系统条件相同，只看相对比例。
+
+多写者套件（`tests/bench/parallel.sh`）：8 个进程同时把同一个源码包（`/usr/include` 与 `/usr/share/perl`）解到各自的目录，`sync` 后清页缓存，再 8 个进程同时 `rm -rf` 各自的目录；tlfs 另打开 `tlfs_tree_wait` 跟踪点，报每个阶段等分支树锁的次数与总时长。对比 ext4 与 btrfs，3 轮取中位数，约 10 分钟。剖析套件（`tests/bench/profile.sh`）：只测 tlfs，解包后在删除阶段打开 `tlfs_tree_wait` 与内核的 `lock:contention_begin` 两个事件并带调用栈，在测试机里按调用栈前 6 层（去掉锁实现本身的函数）汇总次数与等树锁的时长，输出前 40 条（`PROF 次数 毫秒 事件 | 调用栈`）；性能内核没有直方图触发器，所以用调用栈选项加 `awk` 汇总。
 
 构建套件测量项（`tests/bench/build.sh`）：把 ripgrep 源码复制到被测卷后，全新调试构建（`cargo build -j4`，离线）、改 `crates/core/main.rs` 一行后的增量构建、无改动时再构建、`cargo clean`，以及新建、改名、删除 2 万个空文件（各自连 `sync` 一起计时）。被测对象是 tlfs 的“完整”“不记历史”“易失”三档（格式化后挂载时带 `volatile`，在卷根上设档位）、tmpfs（3G）、ext4、XFS 与 btrfs。
 
@@ -87,6 +89,21 @@
 | 解包源码树（秒） | 6.97 | 0.19 | 0.27 | 3% | 否 |
 | 读回源码树（秒） | 1.90 | 0.87 | 0.93 | 46% | 否 |
 
+多写者（2026-11-29，办公机 16 核，性能配置内核，测试机 4 核、8 个写进程，`parallel` 套件 3 轮中位数）。“全部独占”是把所有操作临时改为拿分支树写锁的对照，只用于测量：
+
+| 项目 | tlfs | tlfs 全部独占 | ext4 | btrfs |
+| --- | --- | --- | --- | --- |
+| 并发解包（秒） | 2.78 | 3.75 | 0.83 | 1.94 |
+| 解包时等树锁（次、毫秒） | 2881、1666 | 80502、9592 | | |
+| 并发删除（秒） | 3.20 | 4.00 | 0.14 | 1.76 |
+| 删除时等树锁（次、毫秒） | 7456、4207 | 45555、10190 | | |
+
+共享操作（回写完成、目录增删改名、封版本、内联回写、回收与保留已删文件）拿读锁后，解包快 26%、删除快 20%，等树锁的次数降到原来的 4% 与 16%。测试机只有 4 核，8 个写进程本身就要排队，绝对用时偏高，比例更可靠。
+
+删除阶段的剖析（`profile` 套件，同一机器）：争用最多的是根节点锁，`tlfs_root_enter` 在删除目录项、删除 inode 条目、查目录项、读墓碑、写目录改动等路径上的争用合计四万余次。原因是修改操作（`core/tree.c` 的 `run`）进树时对根节点拿写锁，并在向下写时复制的整个过程中持有，查找即使只拿读锁也要等它。其次是节点内的查找与扫描（`lookup_locked`、`scan`）。等分支树锁的约 4.2 秒里，主要是共享操作在等后台按行转换（`tlfs_lines_work` → `convert_one`，仍为独占操作，解出的头文件是文本）。分配锁 `alloc_lock`（写时复制路径上的 `tlfs_refcount`）约五千次。
+
+下一步可做的（参照 btrfs，未开工）：修改时只对可能被改动的几层拿写锁、上层拿读锁，发现需要分裂或写时复制更高层时再提高层数重来（`btrfs_search_slot` 的 `write_lock_level` 与 `unlock_up`），这样根节点在同一代里已经复制过之后，修改不再独占它；按行转换改为只锁该文件的共享操作；引用计数的更新按块组分锁或延迟到提交前批量处理（ext4 `ext4_lock_group`、btrfs 延迟引用）。
+
 ## 跟踪点
 
 查某条路径的次数与耗时用内核跟踪点（定义在 `fs/tlfs/trace.h`，做法同 ext4、btrfs 的跟踪事件），不临时加打印。每个事件在操作结束时触发一次，`ns` 字段是这次操作的耗时；只有打开该事件时才取时间戳，关闭时没有开销。
@@ -98,6 +115,7 @@
 | `tlfs:tlfs_log_inode` | 单文件 `fsync` 日志（退回完整提交时也计，耗时含那次提交） | inode 号、返回值、`ns` |
 | `tlfs:tlfs_endio_batch` | 回写完成后一批区段落树 | 分支、这一批的条数、`ns` |
 | `tlfs:tlfs_tx_wait` | 操作开始时等提交锁（只在真的要等时触发，次数就是等待次数） | `ns` 为等待时长 |
+| `tlfs:tlfs_tree_wait` | 操作进入分支时等分支树锁（只在真的要等时触发） | 分支、共享或独占、`ns` 为等待时长 |
 
 用法：
 
@@ -106,4 +124,3 @@
 - 嵌套的路径耗时会重复计入：回写完成批次与事务提交里都包含其中的树修改。
 
 示例（带内存错误检测的测试内核，解包 `/usr/include` 后 `fsync` 一个文件再 `sync`）：树修改 151251 次、平均 35 微秒；回写完成批次 1616 次、平均 3.3 毫秒；事务提交 5 次、平均 121 毫秒；单文件日志 1 次、117 毫秒。
-| `tlfs:tlfs_tree_wait` | 操作进入分支时等分支树锁（只在真的要等时触发） | 分支、共享或独占、`ns` 为等待时长 |

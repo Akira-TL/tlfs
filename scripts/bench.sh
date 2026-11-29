@@ -2,7 +2,7 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 suite=${1:-compare}
-[ -f "$root/tests/bench/$suite.sh" ] || { echo "usage: $0 [compare|build]"; exit 2; }
+[ -f "$root/tests/bench/$suite.sh" ] || { echo "usage: $0 [compare|build|parallel|profile]"; exit 2; }
 out=${TLFS_BENCH_DIR:-$root/logs/bench}/$suite
 mkdir -p "$out"
 TLFS_JOB="$root/tests/bench/$suite.sh" TLFS_FILES="$root/tests/bench/common.sh" TLFS_RUN="$out/run" \
