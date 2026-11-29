@@ -248,6 +248,8 @@ static int delete(struct tlfs_fs *fs, struct tlfs_branch *br)
 
 	if (br == &fs->main)
 		return -EINVAL;
+	if (atomic_read(&br->inodes))
+		shrink_dcache_sb(fs->sb);
 	if (atomic_read(&br->inodes) || tlfs_worktree_uses(fs, br->id))
 		return -EBUSY;
 	err = tlfs_quota_branch(br, false);
