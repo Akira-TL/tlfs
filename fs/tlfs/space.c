@@ -13,6 +13,7 @@ module_param(rc_cache_pages, uint, 0644);
 MODULE_PARM_DESC(rc_cache_pages, "refcount pages kept in memory before clean ones are evicted");
 
 struct rc_page {
+	struct rcu_head rcu;
 	u32 count[PER];
 	DECLARE_BITMAP(fresh, PER);
 	DECLARE_BITMAP(pinned, PER);
@@ -186,7 +187,7 @@ int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 	err = find_usable(fs, bnr, fs->node_blocks);
 	for (k = 0; !err && k < fs->node_blocks; k++) {
 		rp = page_of(fs, *bnr + k, &i, &err);
-		rp->count[i] = 1;
+		WRITE_ONCE(rp->count[i], 1);
 		set_bit(i, rp->fresh);
 		touch(fs, *bnr + k);
 	}
@@ -204,6 +205,13 @@ int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count)
 	int err = 0;
 	u32 i;
 
+	rcu_read_lock();
+	rp = xa_load(&fs->rc_cache, bnr / PER);
+	if (rp)
+		*count = READ_ONCE(rp->count[bnr % PER]);
+	rcu_read_unlock();
+	if (rp)
+		return 0;
 	mutex_lock(&fs->alloc_lock);
 	rp = page_of(fs, bnr, &i, &err);
 	if (rp)
@@ -250,9 +258,14 @@ u64 tlfs_shared_run(struct tlfs_fs *fs, u64 bnr, u64 count, bool *shared)
 
 bool tlfs_is_fresh(struct tlfs_fs *fs, u64 bnr)
 {
-	struct rc_page *rp = xa_load(&fs->rc_cache, bnr / PER);
+	struct rc_page *rp;
+	bool fresh;
 
-	return rp && test_bit(bnr % PER, rp->fresh);
+	rcu_read_lock();
+	rp = xa_load(&fs->rc_cache, bnr / PER);
+	fresh = rp && test_bit(bnr % PER, rp->fresh);
+	rcu_read_unlock();
+	return fresh;
 }
 
 static void count_up(struct tlfs_fs *fs, struct rc_page *rp, u32 i)
@@ -299,7 +312,7 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 		}
 		if (delta > 0)
 			count_up(fs, rp, i);
-		rp->count[i] += delta;
+		WRITE_ONCE(rp->count[i], rp->count[i] + delta);
 		touch(fs, b);
 		if (rp->count[i])
 			continue;
@@ -415,7 +428,7 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count)
 			continue;
 		if (test_and_clear_bit(i, rp->reserved))
 			fs->reserved_count--;
-		rp->count[i] = 1;
+		WRITE_ONCE(rp->count[i], 1);
 		set_bit(i, rp->fresh);
 		touch(fs, b);
 	}
@@ -784,7 +797,7 @@ static void evict_clean(struct tlfs_fs *fs)
 		if (xa_get_mark(&fs->rc_cache, p, DIRTY) || !idle(rp))
 			continue;
 		xa_erase(&fs->rc_cache, p);
-		kfree(rp);
+		kfree_rcu(rp, rcu);
 		fs->rc_cached--;
 	}
 }
