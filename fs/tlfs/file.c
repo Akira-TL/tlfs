@@ -375,11 +375,13 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 	struct tlfs_fs *fs = br->fs;
 	struct iomap_ioend *ioend, *next;
 	struct tlfs_op op;
-	int start_err = tlfs_op_begin(br, &op), err = start_err;
+	int start_err = tlfs_op_begin_shared(br, &op, NULL, NULL), err = start_err;
 
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
+			tlfs_op_hold(&op, ioend->io_inode, NULL);
 			err = apply_ioend(&op, ioend);
+			tlfs_op_unhold(&op);
 			tlfs_op_yield(&op);
 			ioend->io_error = err;
 		} else {

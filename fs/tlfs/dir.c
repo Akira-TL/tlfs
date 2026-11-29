@@ -534,7 +534,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	if (symname)
 		err = make_link(inode, symname, len, &link);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(dir), &op);
+		err = tlfs_op_begin_shared(TLFS_BR(dir), &op, src, NULL);
 	if (err)
 		goto fail;
 	err = tlfs_op_auto_create(&op, dentry, inode) ?: tlfs_op_write_inode(&op, inode, true);
@@ -612,7 +612,7 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
-	err = tlfs_op_begin(TLFS_BR(dir), &op);
+	err = tlfs_op_begin_shared(TLFS_BR(dir), &op, NULL, NULL);
 	if (err)
 		goto fail;
 	clear_nlink(inode);
@@ -659,7 +659,7 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 		kfree(buf);
 		return err;
 	}
-	err = taken(dir, &n->q, buf) ?: tlfs_op_begin(TLFS_BR(dir), &op);
+	err = taken(dir, &n->q, buf) ?: tlfs_op_begin_shared(TLFS_BR(dir), &op, inode, NULL);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_link_name(&op, dir, &n->q, inode, buf));
 	tlfs_fname_free(n);
@@ -787,7 +787,7 @@ static int drop_entry(struct inode *dir, struct dentry *dentry)
 		kfree(buf);
 		return err;
 	}
-	err = tlfs_op_begin(TLFS_BR(dir), &op);
+	err = tlfs_op_begin_shared(TLFS_BR(dir), &op, d_inode(dentry), NULL);
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_drop_name(&op, dir, &n->q, d_inode(dentry), buf));
 	tlfs_fname_free(n);
@@ -977,7 +977,7 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		tlfs_version_seal(new);
 	if (backup)
 		tlfs_version_seal(old);
-	err = tlfs_op_begin(TLFS_BR(old_dir), &op);
+	err = tlfs_op_begin_shared(TLFS_BR(old_dir), &op, old, new);
 	if (!err) {
 		err = do_rename(&op, old_dir, &n[0].q, old, new_dir, &n[1].q, new, flags, buf);
 		if (!err && plain)

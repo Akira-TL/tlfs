@@ -221,6 +221,7 @@ struct tlfs_extmap {
 };
 
 struct tlfs_inode {
+	struct mutex obj_lock;
 	struct inode vfs;
 	struct tlfs_branch *br;
 	u32 flags;
@@ -291,6 +292,9 @@ struct tlfs_op {
 	struct tlfs_branch *br;
 	u64 before;
 	bool changed;
+	bool shared;
+	unsigned int nheld;
+	struct inode *held[2];
 	struct list_head maps;
 };
 
@@ -388,6 +392,9 @@ int tlfs_meta_space(struct tlfs_fs *fs);
 bool tlfs_space_tight(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
+int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b);
+void tlfs_op_hold(struct tlfs_op *op, struct inode *a, struct inode *b);
+void tlfs_op_unhold(struct tlfs_op *op);
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_leave(struct tlfs_op *op, int err);
 void tlfs_op_publish(struct tlfs_op *op);

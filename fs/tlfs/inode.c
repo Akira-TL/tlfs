@@ -75,6 +75,7 @@ static void tlfs_inode_once(void *p)
 	init_rwsem(&ti->xattr_sem);
 	mutex_init(&ti->map.lock);
 	mutex_init(&ti->seal_mutex);
+	mutex_init(&ti->obj_lock);
 	INIT_LIST_HEAD(&ti->seal_link);
 }
 

@@ -165,11 +165,36 @@ void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 	op->br = br;
 	op->before = READ_ONCE(br->tree.root.bnr);
 	op->changed = false;
+	op->shared = false;
+	op->nheld = 0;
 	INIT_LIST_HEAD(&op->maps);
+}
+
+static void hold_one(struct tlfs_op *op, struct inode *inode)
+{
+	if (!inode || (op->nheld && op->held[0] == inode))
+		return;
+	mutex_lock_nested(&TLFS_I(inode)->obj_lock, op->nheld);
+	op->held[op->nheld++] = inode;
+}
+
+void tlfs_op_hold(struct tlfs_op *op, struct inode *a, struct inode *b)
+{
+	if (a && b && a->i_ino > b->i_ino)
+		swap(a, b);
+	hold_one(op, a ?: b);
+	hold_one(op, a ? b : NULL);
+}
+
+void tlfs_op_unhold(struct tlfs_op *op)
+{
+	while (op->nheld)
+		mutex_unlock(&TLFS_I(op->held[--op->nheld])->obj_lock);
 }
 
 int tlfs_op_leave(struct tlfs_op *op, int err)
 {
+	tlfs_op_unhold(op);
 	if (READ_ONCE(op->br->tree.root.bnr) != op->before)
 		WRITE_ONCE(op->br->tree.moved, true);
 	tlfs_op_publish(op);
@@ -195,6 +220,17 @@ int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
 
 	if (!err)
 		tlfs_op_enter(br, op);
+	return err;
+}
+
+int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b)
+{
+	int err = tlfs_op_begin(br, op);
+
+	if (!err) {
+		op->shared = true;
+		tlfs_op_hold(op, a, b);
+	}
 	return err;
 }
 
