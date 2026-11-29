@@ -302,6 +302,18 @@ static int list(struct tlfs_fs *fs, struct tlfs_branch_arg *arg)
 	return 0;
 }
 
+int tlfs_branch_drop(struct tlfs_fs *fs, u64 id)
+{
+	struct tlfs_branch *br;
+	int err;
+
+	mutex_lock(&fs->branch_lock);
+	br = xa_load(&fs->branches, id);
+	err = br ? delete(fs, br) : -ENOENT;
+	mutex_unlock(&fs->branch_lock);
+	return err ? err : tlfs_commit(fs);
+}
+
 static int change(struct file *file, struct tlfs_branch_arg *arg)
 {
 	struct tlfs_fs *fs = TLFS_FS(file_inode(file)->i_sb);

@@ -536,6 +536,7 @@ int tlfs_branches_save(struct tlfs_fs *fs);
 void tlfs_branches_free(struct tlfs_fs *fs);
 long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg);
 int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const char *name, u32 len, u64 *id);
+int tlfs_branch_drop(struct tlfs_fs *fs, u64 id);
 struct tlfs_worktree_arg;
 struct tlfs_merge_arg;
 int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *conflicts);

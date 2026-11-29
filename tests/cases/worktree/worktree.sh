@@ -54,3 +54,18 @@ tlfs worktree remove wt/nest || fail "removing the nested worktree failed"
 tlfs branch delete "$(name_of "$b2")" . || fail "deleting the branch of a removed worktree failed"
 expect_eq "$(tlfs worktree list . | wc -l)" "$((wt0 + 3))" "worktrees after removing one"
 check "removing a worktree"
+
+tlfs-test as 1000 tlfs worktree add src uwt >/tmp/uwt || fail "a user could not add a worktree"
+ub=$(branch_of /tmp/uwt)
+exec 4<uwt/a
+tlfs-test as 1000 tlfs worktree remove --delete-branch uwt 2>/dev/null && fail "a branch with an open file was deleted"
+[ -e uwt ] && fail "the worktree was kept when its branch was busy"
+[ -n "$(name_of "$ub")" ] || fail "the busy branch was deleted"
+exec 4<&-
+tlfs branch delete "$(name_of "$ub")" . || fail "deleting the kept branch failed"
+tlfs-test as 1000 tlfs worktree add src uwt >/tmp/uwt || fail "a user could not add a second worktree"
+ub=$(branch_of /tmp/uwt)
+tlfs-test as 1000 tlfs worktree remove --delete-branch uwt || fail "a user could not remove a worktree with its branch"
+[ -e uwt ] && fail "the worktree removed with its branch is still there"
+[ -z "$(name_of "$ub")" ] || fail "the branch of the removed worktree is still there"
+check "removing a worktree with its branch"

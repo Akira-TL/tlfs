@@ -163,11 +163,12 @@ static int remove(struct file *file, struct tlfs_worktree_arg *arg)
 	struct tlfs_key key;
 	struct tlfs_op op;
 	struct qstr q;
+	u64 ino, branch = 0;
+	u16 size;
 	u8 *buf;
-	u64 ino;
 	int err;
 
-	if (!arg->name_len || arg->name_len > TLFS_NAME_LEN)
+	if (!arg->name_len || arg->name_len > TLFS_NAME_LEN || (arg->flags & ~TLFS_WORKTREE_DELETE_BRANCH))
 		return -EINVAL;
 	if (copy_from_user(name, u64_to_user_ptr(arg->name), arg->name_len))
 		return -EFAULT;
@@ -188,7 +189,11 @@ static int remove(struct file *file, struct tlfs_worktree_arg *arg)
 		err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err) {
 		key = link_key(ino);
-		err = tlfs_op_delete(&op, &key);
+		err = tlfs_op_lookup(&op, &key, buf, TLFS_MAX_ITEM, &size);
+		if (!err && size >= sizeof(struct tlfs_worktree))
+			branch = le64_to_cpu(((struct tlfs_worktree *)buf)->branch);
+		if (!err)
+			err = tlfs_op_delete(&op, &key);
 		if (!err)
 			err = tlfs_op_drop_name(&op, dir, &q, link, buf);
 		err = tlfs_op_end(&op, err);
@@ -202,8 +207,11 @@ static int remove(struct file *file, struct tlfs_worktree_arg *arg)
 	if (!IS_ERR_OR_NULL(link))
 		iput(link);
 	kfree(buf);
+	err = err ?: tlfs_commit(fs);
+	if (!err && branch && (arg->flags & TLFS_WORKTREE_DELETE_BRANCH))
+		err = tlfs_branch_drop(fs, branch);
 	mnt_drop_write_file(file);
-	return err ? err : tlfs_commit(fs);
+	return err;
 }
 
 static int list(struct tlfs_fs *fs, struct tlfs_worktree_arg *arg)

@@ -48,7 +48,7 @@ static int usage(void)
 			"       tlfs branch delete <name> <any path on the volume>\n"
 			"       tlfs branch list <any path on the volume>\n"
 			"       tlfs worktree add [-b branch] <source directory> <new directory>\n"
-			"       tlfs worktree remove <worktree directory>\n"
+			"       tlfs worktree remove [--delete-branch] <worktree directory>\n"
 			"       tlfs worktree list <any path on the volume>\n"
 			"       tlfs worktree merge [-n] <from directory> <into directory>\n"
 			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
@@ -835,10 +835,10 @@ out:
 	return rc;
 }
 
-static int worktree_remove(const char *path)
+static int worktree_remove(bool branch, const char *path)
 {
 	char *dcopy = strdup(path), *bcopy = strdup(path), *base;
-	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_REMOVE };
+	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_REMOVE, .flags = branch ? TLFS_WORKTREE_DELETE_BRANCH : 0 };
 	int fd = -1, rc = 1;
 
 	if (!dcopy || !bcopy)
@@ -922,7 +922,9 @@ static int cmd_worktree(int argc, char **argv)
 	if (argc == 2 && !strcmp(argv[0], "list"))
 		return worktree_list(argv[1]);
 	if (argc == 2 && !strcmp(argv[0], "remove"))
-		return worktree_remove(argv[1]);
+		return worktree_remove(false, argv[1]);
+	if (argc == 3 && !strcmp(argv[0], "remove") && !strcmp(argv[1], "--delete-branch"))
+		return worktree_remove(true, argv[2]);
 	if (argc == 3 && !strcmp(argv[0], "add"))
 		return worktree_add(NULL, argv[1], argv[2]);
 	if (argc == 5 && !strcmp(argv[0], "add") && !strcmp(argv[1], "-b"))

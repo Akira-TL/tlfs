@@ -332,6 +332,7 @@ struct tlfs_branch_arg {
 #define TLFS_WORKTREE_REMOVE	2
 #define TLFS_WORKTREE_LIST	3
 #define TLFS_WORKTREE_GIT	1
+#define TLFS_WORKTREE_DELETE_BRANCH	2
 
 struct tlfs_worktree_info {
 	__u64 ino;
