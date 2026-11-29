@@ -396,12 +396,12 @@ static int plan_merge(struct plan *p)
 	int err;
 
 	down_read(&p->src.live->tree.lock);
-	p->src.root = p->src.live->tree.root;
+	p->src.root = tlfs_root_snapshot(&p->src.live->tree.root);
 	err = changes(&p->base, &(struct view){ p->src.fs, p->src.root }, &p->cs);
 	up_read(&p->src.live->tree.lock);
 	if (!err) {
 		down_read(&p->dst.live->tree.lock);
-		p->dst.root = p->dst.live->tree.root;
+		p->dst.root = tlfs_root_snapshot(&p->dst.live->tree.root);
 		err = changes(&p->base, &(struct view){ p->dst.fs, p->dst.root }, &p->ct);
 		up_read(&p->dst.live->tree.lock);
 	}
@@ -577,8 +577,8 @@ static int load_source(struct plan *p, struct source *src)
 	int err = 0;
 
 	down_read(&br->tree.lock);
-	raw = (struct view){ p->src.fs, br->tree.root };
-	p->merged = br->tree.root;
+	p->merged = tlfs_root_snapshot(&br->tree.root);
+	raw = (struct view){ p->src.fs, p->merged };
 	for (i = 0; !err && i < p->nacts; i++) {
 		const struct action *a = &p->acts[i];
 		struct source *s = &src[i];
@@ -772,7 +772,7 @@ static int advance_base(struct plan *p)
 		tlfs_abort(fs, err);
 		return err;
 	}
-	child->base = (struct tlfs_root){ p->merged.bnr, p->merged.level, child->id };
+	child->base = (struct tlfs_root){ .bnr = p->merged.bnr, .level = p->merged.level, .owner = child->id };
 	child->fresh = true;
 	fs->changed = true;
 	return 0;

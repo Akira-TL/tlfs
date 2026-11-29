@@ -188,11 +188,12 @@ int image_open(struct image *img, const char *path, bool trust_refcounts)
 		return -ENOMEM;
 	if (load_refcounts(img) && trust_refcounts)
 		return -EUCLEAN;
-	img->roots = (struct tlfs_root){ le64_to_cpu(img->sb.root_tree), img->sb.root_level, TLFS_ROOT_TREE };
+	img->roots = (struct tlfs_root){ .bnr = le64_to_cpu(img->sb.root_tree), .level = img->sb.root_level,
+					.owner = TLFS_ROOT_TREE };
 	if (tlfs_tree_lookup(&image_block_ops, img, img->roots.bnr, img->roots.level, &key, &branch,
 			     sizeof(branch), &size))
 		return -EUCLEAN;
-	img->main = (struct tlfs_root){ le64_to_cpu(branch.root), branch.level, TLFS_MAIN_BRANCH };
+	img->main = (struct tlfs_root){ .bnr = le64_to_cpu(branch.root), .level = branch.level, .owner = TLFS_MAIN_BRANCH };
 	img->generation++;
 	return 0;
 }

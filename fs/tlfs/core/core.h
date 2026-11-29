@@ -86,7 +86,20 @@ struct tlfs_root {
 	u64 bnr;
 	u8 level;
 	u64 owner;
+	u32 seq;
 };
+
+void tlfs_root_read(const struct tlfs_root *root, u64 *bnr, unsigned int *level);
+void tlfs_root_publish(struct tlfs_root *root, u64 bnr, unsigned int level);
+struct tlfs_root tlfs_root_snapshot(const struct tlfs_root *root);
+int tlfs_root_enter(const struct tlfs_lock_ops *l, void *ctx, const struct tlfs_root *root,
+		    enum tlfs_lock_mode mode, u64 *bnr, unsigned int *level);
+int tlfs_tree_lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+			const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		      const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg);
+int tlfs_tree_next_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		      const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size);
 
 struct tlfs_tx_ops {
 	int (*get)(void *ctx, u64 bnr, void **data, void **handle);

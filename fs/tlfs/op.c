@@ -93,7 +93,7 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 	down_read(&br->tree.lock);
 	mutex_lock(&m->lock);
 	if (!m->loaded) {
-		err = tlfs_tree_scan(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, load_extent,
+		err = tlfs_tree_scan_at(&tlfs_bh_ops, br->fs, &br->tree.root, &after, 0, load_extent,
 				     &l);
 		if (err == -ENOENT)
 			err = 0;
@@ -332,7 +332,7 @@ int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out
 	if (READ_ONCE(fs->shutdown))
 		return -EIO;
 	down_read(&br->tree.lock);
-	err = tlfs_tree_lookup(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, key, out, room, size);
+	err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &br->tree.root, key, out, room, size);
 	if (!err)
 		tlfs_delayed_fresh(br, key, out, *size);
 	up_read(&br->tree.lock);
@@ -348,7 +348,7 @@ int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tl
 	if (READ_ONCE(fs->shutdown))
 		return -EIO;
 	down_read(&br->tree.lock);
-	err = tlfs_tree_next(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, key, out, room,
+	err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &br->tree.root, after, key, out, room,
 			     size);
 	if (!err)
 		tlfs_delayed_fresh(br, key, out, *size);
@@ -364,7 +364,7 @@ bool tlfs_br_maps(struct tlfs_branch *br, u64 objectid, u64 block, u64 bnr)
 	u64 first;
 	u16 size;
 
-	if (tlfs_tree_next(&tlfs_bh_ops, br->fs, br->tree.root.bnr, br->tree.root.level, &after, &key, &x, sizeof(x),
+	if (tlfs_tree_next_at(&tlfs_bh_ops, br->fs, &br->tree.root, &after, &key, &x, sizeof(x),
 			   &size) || key.objectid != objectid || key.type != TLFS_EXTENT_KEY || size != sizeof(x))
 		return false;
 	first = key.offset + 1 - le64_to_cpu(x.blocks);
@@ -379,7 +379,7 @@ int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visi
 	if (READ_ONCE(fs->shutdown))
 		return -EIO;
 	down_read(&br->tree.lock);
-	err = tlfs_tree_scan(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, visit, arg);
+	err = tlfs_tree_scan_at(&tlfs_bh_ops, fs, &br->tree.root, after, 0, visit, arg);
 	up_read(&br->tree.lock);
 	return err;
 }
@@ -393,7 +393,7 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 	if (READ_ONCE(fs->shutdown))
 		return -EIO;
 	down_read_nested(&br->tree.lock, SINGLE_DEPTH_NESTING);
-	err = tlfs_tree_next(&tlfs_bh_ops, fs, br->tree.root.bnr, br->tree.root.level, after, key, out, room,
+	err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &br->tree.root, after, key, out, room,
 			     size);
 	if (!err)
 		tlfs_delayed_fresh(br, key, out, *size);

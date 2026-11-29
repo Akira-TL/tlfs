@@ -97,7 +97,7 @@ int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		err = tlfs_tree_next(&tlfs_bh_ops, fs, w->br->tree.root.bnr, w->br->tree.root.level, &after, &key, &ext,
+		err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &ext,
 				     sizeof(ext), &size);
 		if (past_extents(err, &key, ino)) {
 			err = 0;
@@ -222,7 +222,7 @@ static int tree_get(const void *src, const struct tlfs_key *key, void *out, u16 
 {
 	const struct log_writer *w = src;
 
-	return tlfs_tree_lookup(&tlfs_bh_ops, w->br->fs, w->br->tree.root.bnr, w->br->tree.root.level, key, out,
+	return tlfs_tree_lookup_at(&tlfs_bh_ops, w->br->fs, &w->br->tree.root, key, out,
 				room, size);
 }
 
@@ -282,7 +282,7 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 		if (!rec)
 			return w->err;
 		rec->version = cpu_to_le64(v);
-		err = tlfs_tree_lookup(&tlfs_bh_ops, fs, w->br->tree.root.bnr, w->br->tree.root.level, &key, &rec->item,
+		err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &w->br->tree.root, &key, &rec->item,
 				       sizeof(rec->item), &size);
 		if (err == -ENOENT) {
 			w->err = 0;

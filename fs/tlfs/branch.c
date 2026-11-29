@@ -46,8 +46,8 @@ static void branch_free(struct tlfs_branch *br)
 
 static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
 {
-	br->tree.root = (struct tlfs_root){ le64_to_cpu(it->root), it->level, br->id };
-	br->base = (struct tlfs_root){ le64_to_cpu(it->base_root), it->base_level, br->id };
+	br->tree.root = (struct tlfs_root){ .bnr = le64_to_cpu(it->root), .level = it->level, .owner = br->id };
+	br->base = (struct tlfs_root){ .bnr = le64_to_cpu(it->base_root), .level = it->base_level, .owner = br->id };
 	br->parent = le64_to_cpu(it->parent);
 	br->ctime.tv_sec = le64_to_cpu(it->ctime.sec);
 	br->ctime.tv_nsec = le32_to_cpu(it->ctime.nsec);
@@ -186,7 +186,7 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 {
 	struct tlfs_branch *br;
 	struct tlfs_op op;
-	u64 bnr;
+	struct tlfs_root snap;
 	int err;
 
 	if (by_name(fs, name, len))
@@ -205,14 +205,14 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 	}
 	tlfs_branch_init(fs, br, fs->next_branch);
 	err = tlfs_op_flush_delayed(&op);
-	bnr = parent->tree.root.bnr;
+	snap = tlfs_root_snapshot(&parent->tree.root);
 	if (!err)
-		err = tlfs_ref_node(fs, bnr, 1);
+		err = tlfs_ref_node(fs, snap.bnr, 1);
 	if (!err)
-		err = tlfs_ref_node(fs, bnr, 1);
+		err = tlfs_ref_node(fs, snap.bnr, 1);
 	op.changed = true;
 	if (!err) {
-		br->tree.root = (struct tlfs_root){ bnr, parent->tree.root.level, br->id };
+		br->tree.root = (struct tlfs_root){ .bnr = snap.bnr, .level = snap.level, .owner = br->id };
 		br->base = br->tree.root;
 		br->parent = parent->id;
 		ktime_get_real_ts64(&br->ctime);

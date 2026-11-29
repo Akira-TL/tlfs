@@ -9,6 +9,7 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/slab.h>
+#include <asm/barrier.h>
 #include <asm/byteorder.h>
 
 #define tlfs_malloc(n) kmalloc(n, GFP_NOFS)
@@ -39,6 +40,11 @@ typedef int64_t s64;
 #endif
 
 #include <stdlib.h>
+
+#define READ_ONCE(x) (*(const volatile __typeof__(x) *)&(x))
+#define WRITE_ONCE(x, v) (*(volatile __typeof__(x) *)&(x) = (v))
+#define smp_rmb() __atomic_thread_fence(__ATOMIC_ACQUIRE)
+#define smp_wmb() __atomic_thread_fence(__ATOMIC_RELEASE)
 
 #define tlfs_malloc(n) malloc(n)
 #define tlfs_free(p) free(p)

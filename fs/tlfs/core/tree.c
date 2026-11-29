@@ -213,17 +213,37 @@ static int cow(const struct tx *tx, u64 bnr, int level, u64 *out, void **data, v
 }
 
 
+static int cow_held(const struct tx *tx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode,
+		    struct tlfs_root *root, u64 *out, void **data, void **handle)
+{
+	int err = cow(tx, bnr, (int)level, out, data, handle);
+	unsigned int now_level;
+	u64 now;
+
+	if (!err && *out != bnr && root)
+		tlfs_root_publish(root, *out, level);
+	if (err || *out != bnr)
+		tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, mode);
+	if (err || *out == bnr)
+		return err;
+	tlfs_node_lock(tx->ops->locks, tx->ctx, *out, level, mode);
+	if (!root)
+		return 0;
+	tlfs_root_read(root, &now, &now_level);
+	if (now == *out && now_level == level)
+		return 0;
+	tx->ops->put(tx->ctx, *handle);
+	tlfs_node_unlock(tx->ops->locks, tx->ctx, *out, level, mode);
+	return -EAGAIN;
+}
+
 static int cow_locked(const struct tx *tx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode, u64 *out,
 		      void **data, void **handle)
 {
 	int err;
 
 	tlfs_node_lock(tx->ops->locks, tx->ctx, bnr, level, mode);
-	err = cow(tx, bnr, (int)level, out, data, handle);
-	if (err || *out != bnr)
-		tlfs_node_unlock(tx->ops->locks, tx->ctx, bnr, level, mode);
-	if (!err && *out != bnr)
-		tlfs_node_lock(tx->ops->locks, tx->ctx, *out, level, mode);
+	err = cow_held(tx, bnr, level, mode, NULL, out, data, handle);
 	return err;
 }
 
@@ -656,6 +676,62 @@ static int leaf_batch(const struct tx *tx, void *block, struct request *rq, cons
 	return err;
 }
 
+static int grow_root(const struct tx *tx, struct frame *me, struct change *out)
+{
+	struct ptr p[2] = { { out->first, out->bnr }, { out->right_first, out->right } };
+	void *block, *handle;
+	u64 bnr;
+	int err = new_node(tx, me->level + 1, &bnr, &block, &handle);
+
+	if (err)
+		return err;
+	inner_pack(block, p, 2, me->level + 1, tx->generation);
+	tx->ops->put(tx->ctx, handle);
+	tlfs_root_publish(tx->root, bnr, me->level + 1);
+	out->split = false;
+	return 0;
+}
+
+static int shrink_root(const struct tx *tx, struct frame *me, void **handle)
+{
+	while (me->level > 0 && tlfs_node_nritems(me->block) == 1) {
+		u64 child = tlfs_node_child(me->block, 0), old = me->bnr;
+		void *block, *h;
+		int err;
+
+		tlfs_node_lock(tx->ops->locks, tx->ctx, child, me->level - 1, TLFS_LOCK_WRITE);
+		err = read_node(tx, child, (int)me->level - 1, &block, &h);
+		if (err) {
+			tlfs_node_unlock(tx->ops->locks, tx->ctx, child, me->level - 1, TLFS_LOCK_WRITE);
+			return err;
+		}
+		tlfs_root_publish(tx->root, child, me->level - 1);
+		err = tx->ops->ref(tx->ctx, old, -1);
+		tx->ops->put(tx->ctx, *handle);
+		unlock_node(tx, old, me->level, TLFS_LOCK_WRITE);
+		*handle = h;
+		me->block = block;
+		me->bnr = child;
+		me->level--;
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+static int settle_root(const struct tx *tx, struct frame *me, void **handle, struct change *out)
+{
+	if (out->split)
+		return grow_root(tx, me, out);
+	if (me->level == 0 && out->empty) {
+		init_header(me->block, me->bnr, tx, 0);
+		tx->ops->dirty(tx->ctx, *handle);
+		out->empty = false;
+		return 0;
+	}
+	return shrink_root(tx, me, handle);
+}
+
 static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, struct request *rq,
 		 const struct tlfs_key *hi, struct change *out)
 {
@@ -665,15 +741,14 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 	void *handle;
 	int miss, err;
 
-	err = cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &me.block, &handle);
+	err = up ? cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &me.block, &handle) :
+		   cow_held(tx, bnr, level, TLFS_LOCK_WRITE, tx->root, &out->bnr, &me.block, &handle);
 	if (err)
 		return err;
 	me.bnr = out->bnr;
 	out->done = false;
 	if (up)
 		ptr_repoint(up->block, up->slot, me.bnr, tx->generation);
-	else
-		tx->root->bnr = me.bnr;
 	if (up && safe(me.block, level, rq))
 		release_up(tx, up);
 	if (level == 0) {
@@ -710,10 +785,12 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 	out->split = false;
 	first_key(me.block, &out->first);
 out:
+	if (!err && !up && me.locked)
+		err = settle_root(tx, &me, &handle, out);
 	out->done = !me.locked;
 	tx->ops->put(tx->ctx, handle);
 	if (me.locked)
-		unlock_node(tx, me.bnr, level, TLFS_LOCK_WRITE);
+		unlock_node(tx, me.bnr, me.level, TLFS_LOCK_WRITE);
 	return err;
 }
 
@@ -721,56 +798,17 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 {
 	struct tx tx = { ops, ctx, generation, root->owner, root };
 	struct change top;
-	void *block, *handle;
+	unsigned int level;
+	u64 bnr;
 	int err;
 
-	if (root->level >= TLFS_MAX_LEVEL)
-		return -EUCLEAN;
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
-	err = apply(&tx, NULL, root->bnr, root->level, rq, NULL, &top);
-	if (err || top.done)
-		return err;
-	if (top.split) {
-		struct ptr p[2] = { { top.first, top.bnr }, { top.right_first, top.right } };
-		u64 bnr;
-
-		err = new_node(&tx, root->level + 1, &bnr, &block, &handle);
-		if (err)
-			return err;
-		inner_pack(block, p, 2, root->level + 1, generation);
-		ops->put(ctx, handle);
-		root->bnr = bnr;
-		root->level++;
-		return 0;
-	}
-	while (root->level > 0) {
-		u64 only;
-
-		err = ops->get(ctx, root->bnr, &block, &handle);
-		if (err)
-			return err;
-		if (tlfs_node_nritems(block) != 1) {
-			ops->put(ctx, handle);
-			break;
-		}
-		only = tlfs_node_child(block, 0);
-		ops->put(ctx, handle);
-		err = ops->ref(ctx, root->bnr, -1);
-		if (err)
-			return err;
-		root->bnr = only;
-		root->level--;
-	}
-	if (root->level == 0 && top.empty) {
-		err = ops->get(ctx, root->bnr, &block, &handle);
-		if (err)
-			return err;
-		init_header(block, root->bnr, &tx, 0);
-		ops->dirty(ctx, handle);
-		ops->put(ctx, handle);
-	}
-	return 0;
+	do
+		err = tlfs_root_enter(ops->locks, ctx, root, TLFS_LOCK_WRITE, &bnr, &level) ?:
+		      apply(&tx, NULL, bnr, level, rq, NULL, &top);
+	while (err == -EAGAIN);
+	return err;
 }
 
 int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
@@ -905,14 +943,20 @@ static int visit_leaf(const void *block, unsigned int slot, tlfs_visit_fn visit,
 	return err;
 }
 
-static int scan_from(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsigned int level,
-		     const struct tlfs_key *want, u64 since, bool ahead, tlfs_visit_fn visit, void *arg,
-		     struct tlfs_key *next, bool *more)
+static int scan_from(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *at, u64 bnr,
+		     unsigned int level, const struct tlfs_key *want, u64 since, bool ahead, tlfs_visit_fn visit,
+		     void *arg, struct tlfs_key *next, bool *more)
 {
 	int err;
 
 	*more = false;
-	tlfs_node_lock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
+	if (at) {
+		err = tlfs_root_enter(ops->locks, ctx, at, TLFS_LOCK_READ, &bnr, &level);
+		if (err)
+			return err;
+	} else {
+		tlfs_node_lock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
+	}
 	for (;;) {
 		const void *block;
 		void *handle;
@@ -964,8 +1008,8 @@ int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 	return tlfs_tree_scan_since(ops, ctx, root, level, after, 0, visit, arg);
 }
 
-int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
-			 const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
+static int scan(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *at, u64 root,
+		unsigned int level, const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
 {
 	struct tlfs_key want = *after, next;
 	bool more, ahead = false;
@@ -975,7 +1019,7 @@ int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, 
 		return -EUCLEAN;
 	successor(&want);
 	for (;;) {
-		err = scan_from(ops, ctx, root, level, &want, since, ahead, visit, arg, &next, &more);
+		err = scan_from(ops, ctx, at, root, level, &want, since, ahead, visit, arg, &next, &more);
 		if (err)
 			return err < 0 ? err : 0;
 		if (!more)
@@ -1004,12 +1048,32 @@ static int take_first(void *arg, const struct tlfs_key *key, const void *data, u
 	return 1;
 }
 
+int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+			 const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
+{
+	return scan(ops, ctx, NULL, root, level, after, since, visit, arg);
+}
+
+int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		      const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
+{
+	return scan(ops, ctx, root, 0, 0, after, since, visit, arg);
+}
+
 int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 		   const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	struct first f = { key, out, room, size };
 
 	return tlfs_tree_scan(ops, ctx, root, level, after, take_first, &f);
+}
+
+int tlfs_tree_next_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		      const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	struct first f = { key, out, room, size };
+
+	return tlfs_tree_scan_at(ops, ctx, root, after, 0, take_first, &f);
 }
 
 struct diff {
