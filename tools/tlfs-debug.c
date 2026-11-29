@@ -42,16 +42,27 @@ static int write_intent(int fd, const struct tlfs_super *sb, u64 page)
 	return write_block(fd, TLFS_INTENT(le64_to_cpu(sb->rc_pages)), block);
 }
 
+static int load_map(int fd, struct tlfs_super *sb, struct tlfs_rc_map *map)
+{
+	return read_super(fd, sb) || tlfs_rc_map_load(read_raw, &fd, sb, tlfs_fsid(sb), map);
+}
+
 static int stale_refcount(int fd, u64 page)
 {
 	u8 slots[2 * TLFS_BLOCK_SIZE], block[TLFS_BLOCK_SIZE];
 	struct tlfs_rc_page *rp = (struct tlfs_rc_page *)block;
+	struct tlfs_rc_map map;
 	struct tlfs_super sb;
-	bool rewrite;
+	bool rewrite, read;
+	u64 target;
 	int best;
 
-	if (read_super(fd, &sb) || read_block(fd, TLFS_RC_START + 2 * page, slots) ||
-	    read_block(fd, TLFS_RC_START + 2 * page + 1, slots + TLFS_BLOCK_SIZE))
+	if (load_map(fd, &sb, &map))
+		return 1;
+	target = tlfs_rc_slot(&map, page, 0);
+	read = page < map.pages && !read_block(fd, target, slots) && !read_block(fd, target + 1, slots + TLFS_BLOCK_SIZE);
+	tlfs_rc_map_free(&map);
+	if (!read)
 		return 1;
 	best = tlfs_rc_choose(slots, slots + TLFS_BLOCK_SIZE, page, tlfs_fsid(&sb), le64_to_cpu(sb.generation),
 			      false, 0, &rewrite);
@@ -65,7 +76,7 @@ static int stale_refcount(int fd, u64 page)
 	rp->index = cpu_to_le64(page);
 	rp->fsid = cpu_to_le64(tlfs_fsid(&sb));
 	tlfs_block_seal(block);
-	return write_block(fd, TLFS_RC_START + 2 * page + (best == 0 ? 1 : 0), block) ? 1 : 0;
+	return write_block(fd, target + (best == 0 ? 1 : 0), block) ? 1 : 0;
 }
 
 static void dump_block(const u8 *block, u64 bnr)
@@ -143,10 +154,12 @@ static int dump_log(int fd)
 static int dump_rc(int fd)
 {
 	u8 block[TLFS_BLOCK_SIZE];
+	struct tlfs_rc_map map;
 	struct tlfs_super sb;
 	u64 pages, fsid;
+	int rc = 0;
 
-	if (read_super(fd, &sb))
+	if (load_map(fd, &sb, &map))
 		return 1;
 	pages = le64_to_cpu(sb.rc_pages);
 	fsid = tlfs_fsid(&sb);
@@ -164,21 +177,23 @@ static int dump_rc(int fd)
 			       (unsigned long long)le64_to_cpu(in->range[r].count));
 		printf("\n");
 	}
-	for (u64 p = 0; p < pages; p++) {
+	for (u64 p = 0; !rc && p < map.pages; p++) {
 		printf("page %llu:", (unsigned long long)p);
-		for (int s = 0; s < 2; s++) {
+		for (int s = 0; !rc && s < 2; s++) {
 			const struct tlfs_rc_page *rp = (const struct tlfs_rc_page *)block;
 			bool ours;
 
-			if (read_block(fd, TLFS_RC_START + 2 * p + s, block))
-				return 1;
+			rc = read_block(fd, tlfs_rc_slot(&map, p, s), block) ? 1 : 0;
+			if (rc)
+				break;
 			ours = le32_to_cpu(rp->magic) == TLFS_RC_MAGIC && le64_to_cpu(rp->fsid) == fsid;
 			printf(" slot%d %s gen %llu%s", s, ours ? "ours" : "empty",
 			       (unsigned long long)le64_to_cpu(rp->generation), tlfs_block_csum_ok(block) ? "" : " badsum");
 		}
 		printf("\n");
 	}
-	return 0;
+	tlfs_rc_map_free(&map);
+	return rc;
 }
 
 static int main_root(int fd, u64 *bnr, unsigned int *level)

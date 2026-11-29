@@ -25,8 +25,8 @@ struct rc_page {
 
 static struct rc_page *read_page(struct tlfs_fs *fs, u64 p, bool suspect, int *err)
 {
-	struct buffer_head *s0 = sb_bread(fs->sb, TLFS_RC_START + 2 * p);
-	struct buffer_head *s1 = sb_bread(fs->sb, TLFS_RC_START + 2 * p + 1);
+	struct buffer_head *s0 = sb_bread(fs->sb, tlfs_rc_slot(&fs->rc_map, p, 0));
+	struct buffer_head *s1 = sb_bread(fs->sb, tlfs_rc_slot(&fs->rc_map, p, 1));
 	struct rc_page *rp = NULL;
 	bool rewrite = false;
 	int best = -EIO;
@@ -69,10 +69,10 @@ static void read_ahead(struct tlfs_fs *fs, u64 p)
 {
 	u64 q;
 
-	for (q = p + 1; q <= p + READ_AHEAD && q < fs->rc_pages; q++)
+	for (q = p + 1; q <= p + READ_AHEAD && q < fs->rc_map.pages; q++)
 		if (!xa_load(&fs->rc_cache, q)) {
-			sb_breadahead(fs->sb, TLFS_RC_START + 2 * q);
-			sb_breadahead(fs->sb, TLFS_RC_START + 2 * q + 1);
+			sb_breadahead(fs->sb, tlfs_rc_slot(&fs->rc_map, q, 0));
+			sb_breadahead(fs->sb, tlfs_rc_slot(&fs->rc_map, q, 1));
 		}
 }
 
@@ -112,25 +112,75 @@ static int load_suspects(struct tlfs_fs *fs)
 			for (r = 0; r < le32_to_cpu(rec->nranges) && !err; r++) {
 				first = le64_to_cpu(rec->range[r].first);
 				count = le64_to_cpu(rec->range[r].count);
-				for (p = first; p < first + count && p < fs->rc_pages && !err; p++)
+				for (p = first; p < first + count && p < fs->rc_map.pages && !err; p++)
 					if (!xa_load(&fs->rc_cache, p))
 						read_page(fs, p, true, &err);
 			}
 		}
 		brelse(bh);
 	}
-	for (p = 0; all && p < fs->rc_pages && !err; p++)
+	for (p = 0; all && p < fs->rc_map.pages && !err; p++)
 		if (!xa_load(&fs->rc_cache, p))
 			read_page(fs, p, true, &err);
 	return err;
 }
 
+static void set_reserve(struct tlfs_fs *fs)
+{
+	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
+}
+
+static int read_raw(void *ctx, u64 bnr, void *buf)
+{
+	struct buffer_head *bh = sb_bread(((struct tlfs_fs *)ctx)->sb, bnr);
+
+	if (!bh)
+		return -EIO;
+	memcpy(buf, bh->b_data, TLFS_BLOCK_SIZE);
+	brelse(bh);
+	return 0;
+}
+
 int tlfs_space_load(struct tlfs_fs *fs)
 {
+	int err = tlfs_rc_map_load(read_raw, fs, &fs->super, fs->fsid, &fs->rc_map);
+
+	if (err) {
+		tlfs_err(fs->sb, "refcount regions: cannot load (%d)", err);
+		return err;
+	}
 	fs->free_blocks = le64_to_cpu(fs->super.free_blocks);
 	fs->alloc_hint = fs->data_start;
-	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
+	set_reserve(fs);
 	return load_suspects(fs);
+}
+
+int tlfs_space_grow(struct tlfs_fs *fs, u64 blocks, u64 at, u64 pages)
+{
+	u64 used = pages ? TLFS_REGION_BLOCKS(pages) : 0, b;
+	struct rc_page *rp;
+	int err = 0;
+	u32 i;
+
+	mutex_lock(&fs->alloc_lock);
+	if (pages)
+		err = tlfs_rc_map_add(&fs->rc_map, pages, at);
+	for (b = at; !err && b < at + used; b++) {
+		rp = page_of(fs, b, &i, &err);
+		if (rp) {
+			WRITE_ONCE(rp->count[i], 1);
+			touch(fs, b);
+		}
+	}
+	if (!err) {
+		fs->free_blocks += blocks - fs->total_blocks - used;
+		WRITE_ONCE(fs->total_blocks, blocks);
+		set_reserve(fs);
+	}
+	mutex_unlock(&fs->alloc_lock);
+	if (err)
+		tlfs_abort(fs, err);
+	return err;
 }
 
 void tlfs_space_free(struct tlfs_fs *fs)
@@ -141,6 +191,7 @@ void tlfs_space_free(struct tlfs_fs *fs)
 	xa_for_each(&fs->rc_cache, p, rp)
 		kfree(rp);
 	xa_destroy(&fs->rc_cache);
+	tlfs_rc_map_free(&fs->rc_map);
 }
 
 static bool usable(const struct rc_page *rp, u32 i)
@@ -600,7 +651,7 @@ static int prepare_intent(struct tlfs_fs *fs, struct tlfs_writeout *w)
 static struct buffer_head *page_block(struct tlfs_fs *fs, struct tlfs_writeout *w, unsigned long p,
 				      const struct rc_page *rp)
 {
-	struct buffer_head *bh = sb_getblk(fs->sb, TLFS_RC_START + 2 * p + !rp->slot);
+	struct buffer_head *bh = sb_getblk(fs->sb, tlfs_rc_slot(&fs->rc_map, p, !rp->slot));
 	struct tlfs_rc_page *page;
 	u32 i;
 

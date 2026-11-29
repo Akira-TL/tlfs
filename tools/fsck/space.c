@@ -45,7 +45,7 @@ static void load_intent(struct space *s)
 	sort_items(s->suspect, s->nsuspect, sizeof(*s->suspect), by_first);
 }
 
-void space_init(struct space *s, int fd, const struct tlfs_super *sb)
+int space_init(struct space *s, int fd, const struct tlfs_super *sb)
 {
 	memset(s, 0, sizeof(*s));
 	s->fd = fd;
@@ -55,6 +55,10 @@ void space_init(struct space *s, int fd, const struct tlfs_super *sb)
 	s->committed = le64_to_cpu(sb->generation);
 	s->fsid = tlfs_fsid(sb);
 	load_intent(s);
+	if (!tlfs_rc_map_load(read_raw, &s->fd, sb, s->fsid, &s->rc_map))
+		return 0;
+	s->rc_map.pages = s->rc_map.base;
+	return -EUCLEAN;
 }
 
 void space_free(struct space *s)
@@ -62,6 +66,7 @@ void space_free(struct space *s)
 	free(s->refs);
 	free(s->seen);
 	free(s->suspect);
+	tlfs_rc_map_free(&s->rc_map);
 }
 
 void space_add(struct space *s, u64 start, u64 count)
@@ -138,8 +143,8 @@ int space_stored(struct space *s, u64 bnr, u32 *count)
 	u64 page = bnr / TLFS_RC_PER_PAGE;
 	int r;
 
-	if (read_block(s->fd, TLFS_RC_START + 2 * page, slots) ||
-	    read_block(s->fd, TLFS_RC_START + 2 * page + 1, slots + TLFS_BLOCK_SIZE))
+	if (read_block(s->fd, tlfs_rc_slot(&s->rc_map, page, 0), slots) ||
+	    read_block(s->fd, tlfs_rc_slot(&s->rc_map, page, 1), slots + TLFS_BLOCK_SIZE))
 		return -EIO;
 	r = choose(s, slots, page);
 	if (r < 0)
@@ -170,7 +175,7 @@ static void expected(struct space *s, struct sweep *w, u64 first, u64 n, u32 *wa
 	size_t keep = 0;
 
 	for (u64 i = 0; i < n; i++)
-		want[i] = first + i < s->data_start ? 1 : 0;
+		want[i] = first + i < s->data_start || tlfs_rc_region_block(&s->rc_map, first + i) ? 1 : 0;
 	while (w->next < s->nrefs && s->refs[w->next].start < first + n) {
 		if (w->nactive == w->cap) {
 			w->cap = w->cap ? w->cap * 2 : 64;
@@ -200,11 +205,12 @@ u64 space_compare(struct space *s, space_report report, void *ctx)
 	u64 free_blocks = 0;
 
 	sort_refs(s);
-	for (u64 p0 = 0; p0 < s->rc_pages; p0 += CHUNK_PAGES) {
-		u64 pages = s->rc_pages - p0 < CHUNK_PAGES ? s->rc_pages - p0 : CHUNK_PAGES;
-		ssize_t bytes = (ssize_t)(pages * 2 * TLFS_BLOCK_SIZE);
+	for (u64 p0 = 0, pages; p0 < s->rc_map.pages; p0 += pages) {
+		ssize_t bytes;
 
-		if (pread(s->fd, buf, bytes, (off_t)(TLFS_RC_START + 2 * p0) * TLFS_BLOCK_SIZE) != bytes)
+		pages = tlfs_rc_run(&s->rc_map, p0) < CHUNK_PAGES ? tlfs_rc_run(&s->rc_map, p0) : CHUNK_PAGES;
+		bytes = (ssize_t)(pages * 2 * TLFS_BLOCK_SIZE);
+		if (pread(s->fd, buf, bytes, (off_t)tlfs_rc_slot(&s->rc_map, p0, 0) * TLFS_BLOCK_SIZE) != bytes)
 			memset(buf, 0, bytes);
 		for (u64 p = p0; p < p0 + pages; p++) {
 			const u8 *slots = buf + (p - p0) * 2 * TLFS_BLOCK_SIZE;
@@ -216,7 +222,7 @@ u64 space_compare(struct space *s, space_report report, void *ctx)
 
 			expected(s, &w, first, n, want);
 			if (r < 0) {
-				report(ctx, TLFS_RC_START + 2 * p, "no valid copy of refcount page");
+				report(ctx, tlfs_rc_slot(&s->rc_map, p, 0), "no valid copy of refcount page");
 				continue;
 			}
 			for (u64 i = 0; i < n; i++) {

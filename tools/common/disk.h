@@ -30,6 +30,7 @@ static inline void *find_item(const void *key, const void *base, size_t n, size_
 
 int read_block(int fd, u64 nr, void *buf);
 int write_block(int fd, u64 nr, const void *buf);
+int read_raw(void *ctx, u64 nr, void *buf);
 
 extern const struct tlfs_block_ops file_block_ops;
 

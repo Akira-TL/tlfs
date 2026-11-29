@@ -105,6 +105,7 @@ struct tlfs_fs {
 
 	struct rw_semaphore commit_lock;
 	struct mutex commit_mutex;
+	struct mutex grow_lock;
 	bool writing;
 	wait_queue_head_t writeout_wait;
 	u64 committed;
@@ -157,6 +158,7 @@ struct tlfs_fs {
 	u64 total_blocks;
 	u64 free_blocks;
 	u64 rc_pages;
+	struct tlfs_rc_map rc_map;
 	u64 data_start;
 	u64 next_ino;
 	atomic64_t next_name_op;
@@ -366,6 +368,8 @@ static inline int tlfs_ref_node(struct tlfs_fs *fs, u64 bnr, int delta)
 }
 
 int tlfs_space_load(struct tlfs_fs *fs);
+int tlfs_space_grow(struct tlfs_fs *fs, u64 blocks, u64 at, u64 pages);
+long tlfs_resize_ioctl(struct file *file, void __user *uarg);
 void tlfs_space_free(struct tlfs_fs *fs);
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr);
 int tlfs_refcount(struct tlfs_fs *fs, u64 bnr, u32 *count);

@@ -33,6 +33,7 @@ static int usage(void)
 			"                   <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
 			"       tlfs defrag [-v] <file>\n"
+			"       tlfs resize <any path on the volume> [blocks|max]\n"
 			"       tlfs scrub <mount point>\n"
 			"       tlfs changes <generation, 0 for every file> <any path on the volume>\n"
 			"       tlfs owners <block> <any path on the volume>\n"
@@ -1028,6 +1029,29 @@ static int cmd_defrag(const char *path, bool verbose)
 	return rc ? 1 : 0;
 }
 
+static int cmd_resize(const char *path, const char *size)
+{
+	struct tlfs_resize_arg arg = { 0 };
+	char *end = NULL;
+	int fd, rc;
+
+	if (size && strcmp(size, "max")) {
+		arg.blocks = strtoull(size, &end, 0);
+		if (!*size || *end || !arg.blocks)
+			return usage();
+	}
+	fd = open_file(path);
+	if (fd < 0)
+		return 1;
+	rc = ioctl(fd, TLFS_IOC_RESIZE, &arg);
+	if (rc)
+		fprintf(stderr, "tlfs: resize %s: %s\n", path, strerror(errno));
+	else
+		printf("%s: %llu blocks\n", path, (unsigned long long)arg.blocks);
+	close(fd);
+	return rc ? 1 : 0;
+}
+
 static int policy_args(int argc, char **argv)
 {
 	unsigned int flags = 0;
@@ -1161,6 +1185,8 @@ int main(int argc, char **argv)
 		return cmd_defrag(argv[3], true);
 	if (argc == 3 && !strcmp(argv[1], "scrub"))
 		return cmd_scrub(argv[2]);
+	if ((argc == 3 || argc == 4) && !strcmp(argv[1], "resize"))
+		return cmd_resize(argv[2], argc == 4 ? argv[3] : NULL);
 	if (argc == 4 && !strcmp(argv[1], "changes"))
 		return cmd_changes(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "owners"))

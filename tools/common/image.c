@@ -126,8 +126,8 @@ static int load_page(struct image *img, u64 p)
 	bool rewrite;
 	int best;
 
-	if (read_block(img->fd, TLFS_RC_START + 2 * p, slots) ||
-	    read_block(img->fd, TLFS_RC_START + 2 * p + 1, slots + TLFS_BLOCK_SIZE))
+	if (read_block(img->fd, tlfs_rc_slot(&img->rc_map, p, 0), slots) ||
+	    read_block(img->fd, tlfs_rc_slot(&img->rc_map, p, 1), slots + TLFS_BLOCK_SIZE))
 		return -EIO;
 	best = tlfs_rc_choose(slots, slots + TLFS_BLOCK_SIZE, p, img->fsid, img->generation, false, 0, &rewrite);
 	if (best < 0)
@@ -145,7 +145,7 @@ static int load_refcounts(struct image *img)
 {
 	int err = 0;
 
-	for (u64 p = 0; p < le64_to_cpu(img->sb.rc_pages); p++)
+	for (u64 p = 0; p < img->rc_map.pages; p++)
 		err = load_page(img, p) ?: err;
 	return err;
 }
@@ -179,8 +179,10 @@ int image_open(struct image *img, const char *path, bool trust_refcounts)
 	img->generation = le64_to_cpu(img->sb.generation);
 	img->fsid = tlfs_fsid(&img->sb);
 	img->data_start = TLFS_DATA_START(le64_to_cpu(img->sb.rc_pages));
+	if (tlfs_rc_map_load(read_raw, &img->fd, &img->sb, img->fsid, &img->rc_map))
+		return -EUCLEAN;
 	img->rc = calloc(img->total, sizeof(u32));
-	img->rc_slot = calloc(le64_to_cpu(img->sb.rc_pages), 1);
+	img->rc_slot = calloc(img->rc_map.pages, 1);
 	img->fresh = calloc(img->total, sizeof(bool));
 	img->pinned = calloc(img->total, sizeof(bool));
 	img->dirty = calloc(img->total, sizeof(u8 *));
@@ -211,7 +213,7 @@ int image_commit(struct image *img)
 {
 	struct tlfs_key key = { TLFS_MAIN_BRANCH, TLFS_BRANCH_KEY, 0 };
 	struct tlfs_branch_item branch;
-	u64 pages = le64_to_cpu(img->sb.rc_pages);
+	u64 pages = img->rc_map.pages;
 	u8 block[TLFS_BLOCK_SIZE];
 	u16 size;
 	int err;
@@ -247,7 +249,7 @@ int image_commit(struct image *img)
 		for (u64 i = 0; i < TLFS_RC_PER_PAGE && p * TLFS_RC_PER_PAGE + i < img->total; i++)
 			page->count[i] = cpu_to_le32(img->rc[p * TLFS_RC_PER_PAGE + i]);
 		tlfs_block_seal(block);
-		err = write_block(img->fd, TLFS_RC_START + 2 * p + !img->rc_slot[p], block);
+		err = write_block(img->fd, tlfs_rc_slot(&img->rc_map, p, !img->rc_slot[p]), block);
 		if (err)
 			return err;
 		img->rc_slot[p] = !img->rc_slot[p];
@@ -281,6 +283,7 @@ void image_close(struct image *img)
 	free(img->dirty);
 	free(img->rc);
 	free(img->rc_slot);
+	tlfs_rc_map_free(&img->rc_map);
 	free(img->fresh);
 	free(img->pinned);
 	if (img->fd > 0)

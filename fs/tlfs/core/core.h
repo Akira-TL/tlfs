@@ -43,6 +43,28 @@ void tlfs_key_to_disk(struct tlfs_disk_key *d, const struct tlfs_key *k);
 void tlfs_key_from_disk(struct tlfs_key *k, const struct tlfs_disk_key *d);
 
 u32 tlfs_block_csum(const void *block);
+struct tlfs_rc_span {
+	u64 first;
+	u64 pages;
+	u64 block;
+};
+
+struct tlfs_rc_map {
+	u64 base;
+	u64 pages;
+	unsigned int n;
+	unsigned int room;
+	struct tlfs_rc_span *spans;
+};
+
+typedef int (*tlfs_read_fn)(void *ctx, u64 bnr, void *buf);
+
+int tlfs_rc_map_load(tlfs_read_fn read, void *ctx, const struct tlfs_super *sb, u64 fsid, struct tlfs_rc_map *m);
+int tlfs_rc_map_add(struct tlfs_rc_map *m, u64 pages, u64 block);
+void tlfs_rc_map_free(struct tlfs_rc_map *m);
+u64 tlfs_rc_slot(const struct tlfs_rc_map *m, u64 page, unsigned int slot);
+u64 tlfs_rc_run(const struct tlfs_rc_map *m, u64 page);
+bool tlfs_rc_region_block(const struct tlfs_rc_map *m, u64 bnr);
 void tlfs_block_seal(void *block);
 bool tlfs_block_csum_ok(const void *block);
 

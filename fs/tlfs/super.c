@@ -263,6 +263,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_policy_ioctl(file, cmd, (struct tlfs_policy_arg __user *)arg);
 	case TLFS_IOC_DEFRAG:
 		return tlfs_defrag_ioctl(file);
+	case TLFS_IOC_RESIZE:
+		return tlfs_resize_ioctl(file, (void __user *)arg);
 	case TLFS_IOC_SCRUB:
 		return tlfs_scrub_ioctl(file, (struct tlfs_scrub_arg __user *)arg);
 	case TLFS_IOC_CHANGES:
@@ -426,6 +428,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	INIT_LIST_HEAD(&fs->watchers);
 	init_rwsem(&fs->commit_lock);
 	mutex_init(&fs->commit_mutex);
+	mutex_init(&fs->grow_lock);
 	init_waitqueue_head(&fs->writeout_wait);
 	init_rwsem(&fs->roots.lock);
 	tlfs_branch_init(fs, &fs->main, TLFS_MAIN_BRANCH);

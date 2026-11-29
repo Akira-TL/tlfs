@@ -54,6 +54,11 @@ int read_block(int fd, u64 nr, void *buf)
 	return n == TLFS_BLOCK_SIZE ? 0 : (n < 0 ? -errno : -EIO);
 }
 
+int read_raw(void *ctx, u64 nr, void *buf)
+{
+	return read_block(*(int *)ctx, nr, buf);
+}
+
 int write_block(int fd, u64 nr, const void *buf)
 {
 	ssize_t n = pwrite(fd, buf, TLFS_BLOCK_SIZE, (off_t)(nr * TLFS_BLOCK_SIZE));

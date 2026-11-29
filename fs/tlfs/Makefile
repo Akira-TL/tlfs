@@ -2,6 +2,6 @@
 obj-m += tlfs.o
 tlfs-y := super.o tx.o space.o op.o log.o inode.o dir.o file.o falloc.o export.o version.o save.o dirlog.o \
 	lines.o merge.o watch.o revert.o snap.o gc.o branch.o worktree.o bmerge.o xattr.o quota.o perm.o crypt.o verity.o \
-	sysfs.o namelog.o inline.o policy.o auto.o clone.o defrag.o csum.o scrub.o changes.o backref.o \
-	core/node.o core/tree.o core/dirent.o core/backref.o
+	sysfs.o namelog.o inline.o policy.o auto.o clone.o defrag.o csum.o scrub.o changes.o backref.o grow.o \
+	core/node.o core/tree.o core/dirent.o core/backref.o core/region.o
 ccflags-y += -I$(src)/../../include -I$(src)

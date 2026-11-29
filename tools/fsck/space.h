@@ -14,6 +14,7 @@ struct space {
 	u64 total;
 	u64 data_start;
 	u64 rc_pages;
+	struct tlfs_rc_map rc_map;
 	u64 committed;
 	u64 fsid;
 	struct space_ref *refs;
@@ -30,7 +31,7 @@ struct space {
 
 typedef void (*space_report)(void *ctx, u64 bnr, const char *what);
 
-void space_init(struct space *s, int fd, const struct tlfs_super *sb);
+int space_init(struct space *s, int fd, const struct tlfs_super *sb);
 void space_free(struct space *s);
 void space_add(struct space *s, u64 start, u64 count);
 bool space_first_visit(struct space *s, u64 bnr);

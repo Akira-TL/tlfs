@@ -10,6 +10,7 @@
 #define TLFS_ANCHOR_MAGIC	0x41474c54
 #define TLFS_LOG_MAGIC		0x474c4c54
 #define TLFS_INTENT_MAGIC	0x4e494c54
+#define TLFS_REGION_MAGIC	0x47524c54
 #define TLFS_VERSION		1
 
 #define TLFS_FEATURE_COMPAT_POLICY	(1ULL << 0)
@@ -21,8 +22,10 @@
 #define TLFS_FEATURE_INCOMPAT_INLINE	(1ULL << 1)
 #define TLFS_FEATURE_INCOMPAT_DATA_CSUM	(1ULL << 2)
 #define TLFS_FEATURE_INCOMPAT_DUP_META	(1ULL << 3)
+#define TLFS_FEATURE_INCOMPAT_GROWN	(1ULL << 4)
 #define TLFS_FEATURE_INCOMPAT_SUPP	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE | \
-				 TLFS_FEATURE_INCOMPAT_DATA_CSUM | TLFS_FEATURE_INCOMPAT_DUP_META)
+				 TLFS_FEATURE_INCOMPAT_DATA_CSUM | TLFS_FEATURE_INCOMPAT_DUP_META | \
+				 TLFS_FEATURE_INCOMPAT_GROWN)
 #define TLFS_NODE_BLOCKS(incompat)	((incompat) & TLFS_FEATURE_INCOMPAT_DUP_META ? 2 : 1)
 
 #define TLFS_BLOCK_SHIFT	12
@@ -37,6 +40,8 @@
 #define TLFS_INTENT_BLOCKS	16
 #define TLFS_INTENT(rc_pages)		(TLFS_LOG_ANCHOR(rc_pages) + TLFS_LOG_ANCHORS)
 #define TLFS_DATA_START(rc_pages)	(TLFS_INTENT(rc_pages) + TLFS_INTENT_BLOCKS)
+#define TLFS_RC_PAGES(total)		(((total) + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE)
+#define TLFS_REGION_BLOCKS(pages)	(1 + 2 * (pages))
 
 #define TLFS_ROOT_INO		256
 #define TLFS_FIRST_INO		257
@@ -128,7 +133,17 @@ struct tlfs_super {
 	__le64 quota_ino[3];
 	__le64 feature_compat;
 	__le64 feature_ro_compat;
-	__le64 reserved[18];
+	__le64 rc_ext;
+	__le64 reserved[17];
+};
+
+struct tlfs_rc_region {
+	__le32 csum;
+	__le32 magic;
+	__le64 fsid;
+	__le64 first_page;
+	__le64 pages;
+	__le64 prev;
 };
 
 struct tlfs_rc_page {

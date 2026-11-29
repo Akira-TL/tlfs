@@ -14,6 +14,7 @@ struct image {
 	u64 fsid;
 	u32 *rc;
 	u8 *rc_slot;
+	struct tlfs_rc_map rc_map;
 	bool *fresh;
 	bool *pinned;
 	u8 **dirty;

@@ -1501,7 +1501,8 @@ static int check(struct checker *c, const char *path)
 	c->data_start = TLFS_DATA_START(le64_to_cpu(c->sb.rc_pages));
 	c->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c->sb.feature_incompat));
 	c->backrefs_on = le64_to_cpu(c->sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
-	space_init(&c->sp, c->fd, &c->sb);
+	if (space_init(&c->sp, c->fd, &c->sb))
+		report(c, le64_to_cpu(c->sb.rc_ext), "refcount regions damaged, checked the base table only");
 	walk(c, le64_to_cpu(c->sb.root_tree), c->sb.root_level, NULL, NULL, branch_leaf);
 	if (c->check_data)
 		check_csum_owners(c);
