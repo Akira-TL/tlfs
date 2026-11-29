@@ -44,6 +44,7 @@ struct tx {
 	u64 generation;
 	u64 owner;
 	struct tlfs_root *root;
+	unsigned int *write_level;
 };
 
 static struct tlfs_node_header *hdr(void *block)
@@ -174,21 +175,30 @@ static int read_node(const struct tx *tx, u64 bnr, int level, void **data, void 
 	return 0;
 }
 
+static int writable(const struct tx *tx, u64 bnr, u32 *count, bool *yes)
+{
+	int err = tx->ops->refcount(tx->ctx, bnr, count);
+
+	*yes = !err && *count == 1 && tx->ops->fresh(tx->ctx, bnr);
+	return err;
+}
+
 static int cow(const struct tx *tx, u64 bnr, int level, u64 *out, void **data, void **handle)
 {
 	void *old, *old_handle;
+	bool in_place;
 	u32 count;
 	int err;
 
 	err = read_node(tx, bnr, level, &old, &old_handle);
 	if (err)
 		return err;
-	err = tx->ops->refcount(tx->ctx, bnr, &count);
+	err = writable(tx, bnr, &count, &in_place);
 	if (err) {
 		tx->ops->put(tx->ctx, old_handle);
 		return err;
 	}
-	if (count == 1 && tx->ops->fresh(tx->ctx, bnr)) {
+	if (in_place) {
 		tx->ops->dirty(tx->ctx, old_handle);
 		*out = bnr;
 		*data = old;
@@ -609,12 +619,13 @@ struct frame {
 	u64 bnr;
 	unsigned int level;
 	bool locked;
+	bool shared;
 };
 
 static void release_up(const struct tx *tx, struct frame *f)
 {
 	for (; f && f->locked; f = f->up) {
-		unlock_node(tx, f->bnr, f->level, TLFS_LOCK_WRITE);
+		unlock_node(tx, f->bnr, f->level, f->shared ? TLFS_LOCK_READ : TLFS_LOCK_WRITE);
 		f->locked = false;
 	}
 }
@@ -638,6 +649,31 @@ static bool safe(void *block, unsigned int level, const struct request *rq)
 	if (!tlfs_node_search(block, rq->key, &slot))
 		tlfs_item_data(block, slot, &size);
 	return node_fill(block) >= MERGE_BELOW + sizeof(struct tlfs_item) + size;
+}
+
+static int claim(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, const struct request *rq,
+		 void **data, void **handle)
+{
+	bool in_place;
+	u32 count;
+	int err;
+
+	tlfs_node_lock(tx->ops->locks, tx->ctx, bnr, level, TLFS_LOCK_WRITE);
+	err = read_node(tx, bnr, (int)level, data, handle);
+	if (!err) {
+		err = writable(tx, bnr, &count, &in_place);
+		if (!err && in_place && safe(*data, level, rq)) {
+			tx->ops->dirty(tx->ctx, *handle);
+			release_up(tx, up);
+			return 0;
+		}
+		tx->ops->put(tx->ctx, *handle);
+	}
+	unlock_node(tx, bnr, level, TLFS_LOCK_WRITE);
+	if (err)
+		return err;
+	*tx->write_level = level + 1;
+	return -EAGAIN;
 }
 
 static bool fits(void *block, const struct request *rq)
@@ -735,22 +771,29 @@ static int settle_root(const struct tx *tx, struct frame *me, void **handle, str
 static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int level, struct request *rq,
 		 const struct tlfs_key *hi, struct change *out)
 {
-	struct frame me = { up, NULL, 0, 0, level, true };
+	struct frame me = { up, NULL, 0, 0, level, true, false };
+	bool under_shared = up && up->shared;
 	struct tlfs_key next;
 	struct change child;
 	void *handle;
 	int miss, err;
 
-	err = up ? cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &me.block, &handle) :
-		   cow_held(tx, bnr, level, TLFS_LOCK_WRITE, tx->root, &out->bnr, &me.block, &handle);
+	out->bnr = bnr;
+	if (under_shared)
+		err = claim(tx, up, bnr, level, rq, &me.block, &handle);
+	else if (up)
+		err = cow_locked(tx, bnr, level, TLFS_LOCK_WRITE, &out->bnr, &me.block, &handle);
+	else
+		err = cow_held(tx, bnr, level, TLFS_LOCK_WRITE, tx->root, &out->bnr, &me.block, &handle);
 	if (err)
 		return err;
 	me.bnr = out->bnr;
 	out->done = false;
-	if (up)
+	if (up && !under_shared) {
 		ptr_repoint(up->block, up->slot, me.bnr, tx->generation);
-	if (up && safe(me.block, level, rq))
-		release_up(tx, up);
+		if (safe(me.block, level, rq))
+			release_up(tx, up);
+	}
 	if (level == 0) {
 		err = leaf_apply(tx, me.block, rq, out);
 		if (!err && !out->split)
@@ -794,19 +837,75 @@ out:
 	return err;
 }
 
-static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, struct request *rq)
+static int read_down(const struct tx *tx, u64 bnr, unsigned int level, struct request *rq, struct change *out)
 {
-	struct tx tx = { ops, ctx, generation, root->owner, root };
-	struct change top;
+	for (;;) {
+		struct frame me = { NULL, NULL, 0, bnr, level, true, true };
+		void *handle;
+		u32 count = 0;
+		u64 child;
+		int miss, err = read_node(tx, bnr, (int)level, &me.block, &handle);
+
+		if (!err) {
+			err = tx->ops->refcount(tx->ctx, bnr, &count);
+			if (err || count > 1)
+				tx->ops->put(tx->ctx, handle);
+		}
+		if (err || count > 1) {
+			unlock_node(tx, bnr, level, TLFS_LOCK_READ);
+			if (err)
+				return err;
+			*tx->write_level = level + 1;
+			return -EAGAIN;
+		}
+		miss = tlfs_node_search(me.block, rq->key, &me.slot);
+		if (miss && me.slot > 0)
+			me.slot--;
+		child = tlfs_node_child(me.block, me.slot);
+		if (level - 1 <= *tx->write_level) {
+			err = apply(tx, &me, child, level - 1, rq, NULL, out);
+			tx->ops->put(tx->ctx, handle);
+			if (me.locked)
+				unlock_node(tx, bnr, level, TLFS_LOCK_READ);
+			return err;
+		}
+		tlfs_node_lock(tx->ops->locks, tx->ctx, child, level - 1, TLFS_LOCK_READ);
+		tx->ops->put(tx->ctx, handle);
+		unlock_node(tx, bnr, level, TLFS_LOCK_READ);
+		bnr = child;
+		level--;
+	}
+}
+
+static int descend(const struct tx *tx, struct request *rq, struct change *out)
+{
+	enum tlfs_lock_mode mode;
 	unsigned int level;
 	u64 bnr;
+	int err;
+
+	tlfs_root_read(tx->root, &bnr, &level);
+	mode = level > *tx->write_level ? TLFS_LOCK_READ : TLFS_LOCK_WRITE;
+	err = tlfs_root_enter(tx->ops->locks, tx->ctx, tx->root, mode, &bnr, &level);
+	if (err || mode == TLFS_LOCK_WRITE)
+		return err ?: apply(tx, NULL, bnr, level, rq, NULL, out);
+	if (level > *tx->write_level)
+		return read_down(tx, bnr, level, rq, out);
+	unlock_node(tx, bnr, level, TLFS_LOCK_READ);
+	return -EAGAIN;
+}
+
+static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, struct request *rq)
+{
+	unsigned int write_level = rq->nrest ? TLFS_MAX_LEVEL : 0;
+	struct tx tx = { ops, ctx, generation, root->owner, root, &write_level };
+	struct change top;
 	int err;
 
 	if (rq->op != OP_DELETE && rq->size > TLFS_MAX_ITEM)
 		return -E2BIG;
 	do
-		err = tlfs_root_enter(ops->locks, ctx, root, TLFS_LOCK_WRITE, &bnr, &level) ?:
-		      apply(&tx, NULL, bnr, level, rq, NULL, &top);
+		err = descend(&tx, rq, &top);
 	while (err == -EAGAIN);
 	return err;
 }
@@ -814,7 +913,7 @@ static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct 
 int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
 		     struct tlfs_root *root)
 {
-	struct tx tx = { ops, ctx, generation, owner, NULL };
+	struct tx tx = { ops, ctx, generation, owner, NULL, NULL };
 	void *block, *handle;
 	int err = new_node(&tx, 0, &root->bnr, &block, &handle);
 
@@ -898,7 +997,7 @@ static int drop(const struct tx *tx, u64 bnr, int level)
 
 int tlfs_tree_drop(const struct tlfs_tx_ops *ops, void *ctx, const struct tlfs_root *root)
 {
-	struct tx tx = { ops, ctx, 0, root->owner, NULL };
+	struct tx tx = { ops, ctx, 0, root->owner, NULL, NULL };
 
 	return root->level < TLFS_MAX_LEVEL ? drop(&tx, root->bnr, root->level) : -EUCLEAN;
 }
