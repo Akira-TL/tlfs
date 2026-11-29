@@ -175,10 +175,15 @@ void tlfs_extmap_forget(struct inode *inode)
 
 static void enter(struct tlfs_branch *br, struct tlfs_op *op, bool shared)
 {
-	if (shared)
-		down_read(&br->tree.lock);
-	else
-		down_write(&br->tree.lock);
+	if (!(shared ? down_read_trylock(&br->tree.lock) : down_write_trylock(&br->tree.lock))) {
+		u64 start = TLFS_TRACE_START(tlfs_tree_wait);
+
+		if (shared)
+			down_read(&br->tree.lock);
+		else
+			down_write(&br->tree.lock);
+		trace_tlfs_tree_wait(br->fs->sb->s_dev, br->id, shared, start);
+	}
 	op->fs = br->fs;
 	op->br = br;
 	op->before = READ_ONCE(br->tree.root.bnr);
