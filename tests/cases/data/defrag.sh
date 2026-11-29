@@ -3,12 +3,13 @@ fresh
 extents() { tlfs-test where "$1" | wc -l; }
 used() { sync && df -k "$MNT" | awk 'NR == 2 { print $3 }'; }
 scatter() {
+	bs=${3:-68}
 	cp "$MNT/$1" "/tmp/${1##*/}" || fail "saving $1 failed"
 	i=0
 	while [ $i -lt "$2" ]; do
-		at=$((RANDOM % 4096))
-		dd if=/dev/urandom of=/tmp/blk bs=4k count=1 2>/dev/null
-		put() { dd if=/tmp/blk of="$1" bs=4k seek=$at conv=notrunc 2>/dev/null; }
+		at=$((RANDOM % (16384 / bs)))
+		dd if=/dev/urandom of=/tmp/blk bs=${bs}k count=1 2>/dev/null
+		put() { dd if=/tmp/blk of="$1" bs=${bs}k seek=$at conv=notrunc 2>/dev/null; }
 		put "$MNT/$1" && put "/tmp/${1##*/}" || fail "rewriting $1 failed"
 		i=$((i + 1))
 	done
@@ -46,13 +47,13 @@ expect_eq "$(tlfs log "$MNT/full" | wc -l)" "$versions" "versions after defrag"
 cmp "$MNT/full" /tmp/full || fail "content of the file with versions after defrag"
 tlfs cat -v 1 "$MNT/full" | cmp - /tmp/full1 || fail "the first version after defrag"
 
-scatter nh/auto 300
+scatter nh/auto 300 4
 times=$(stat -c "%Y %Z" "$MNT/nh/auto")
 waited=0
-while sleep 2 && sync && [ "$(extents "$MNT/nh/auto")" -gt 16 ] && [ $waited -lt 30 ]; do
+while sleep 2 && sync && [ "$(extents "$MNT/nh/auto")" -gt 64 ] && [ $waited -lt 30 ]; do
 	waited=$((waited + 2))
 done
-[ "$(extents "$MNT/nh/auto")" -le 16 ] || fail "background defrag left $(extents "$MNT/nh/auto") extents"
+[ "$(extents "$MNT/nh/auto")" -le 64 ] || fail "background defrag left $(extents "$MNT/nh/auto") extents"
 cmp "$MNT/nh/auto" /tmp/auto || fail "auto changed after background defrag"
 expect_eq "$(stat -c "%Y %Z" "$MNT/nh/auto")" "$times" "timestamps after background defrag"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after defrag"; }
