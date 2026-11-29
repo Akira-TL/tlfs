@@ -193,7 +193,7 @@ static int seal(struct inode *inode, const struct tlfs_author *by)
 		return 0;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 	if (err) {
 		tlfs_mark_unsealed(inode);
 		return err;

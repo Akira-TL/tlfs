@@ -588,7 +588,7 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 static int delete_items(struct inode *inode)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	int err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 
 	if (err)
 		return err;
