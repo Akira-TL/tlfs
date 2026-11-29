@@ -26,10 +26,12 @@ static void record(struct tlfs_op *op, struct name_op *n)
 {
 	struct tlfs_branch *br = op->br;
 
-	n->id = ++op->fs->next_name_op;
+	mutex_lock(&br->names_lock);
+	n->id = atomic64_inc_return(&op->fs->next_name_op);
 	list_add_tail(&n->link, &br->name_ops);
 	if (++br->nname_ops > NAME_OPS_MAX)
 		op->fs->names_lost = true;
+	mutex_unlock(&br->names_lock);
 }
 
 static struct name_op *new_op(struct tlfs_op *op, u8 kind, u64 dir, u16 len)
@@ -87,10 +89,12 @@ void tlfs_namelog_reset(struct tlfs_branch *br)
 {
 	struct name_op *n, *next;
 
+	mutex_lock(&br->names_lock);
 	list_for_each_entry_safe(n, next, &br->name_ops, link)
 		kfree(n);
 	INIT_LIST_HEAD(&br->name_ops);
 	br->nname_ops = 0;
+	mutex_unlock(&br->names_lock);
 }
 
 struct closure {
@@ -293,7 +297,9 @@ int tlfs_namelog_write(struct tlfs_fs *fs, struct log_writer *w, struct inode *i
 	xa_init(&c.inodes);
 	xa_init(&c.dirs);
 	xa_init(&c.ops);
+	mutex_lock(&w->br->names_lock);
 	err = close_over(w->br, &c, inode->i_ino);
+	mutex_unlock(&w->br->names_lock);
 
 	if (!err && c.nops && tlfs_set_feature(fs, &fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_NAME_LOG))
 		err = -EAGAIN;
@@ -564,6 +570,8 @@ void tlfs_namelog_logged(struct log_writer *w)
 {
 	unsigned int i;
 
+	mutex_lock(&w->br->names_lock);
 	for (i = 0; i < w->nops; i++)
 		((struct name_op *)w->ops[i])->logged = true;
+	mutex_unlock(&w->br->names_lock);
 }

@@ -163,15 +163,15 @@ void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 	down_write(&br->tree.lock);
 	op->fs = br->fs;
 	op->br = br;
-	op->before = br->tree.root.bnr;
+	op->before = READ_ONCE(br->tree.root.bnr);
 	op->changed = false;
 	INIT_LIST_HEAD(&op->maps);
 }
 
 int tlfs_op_leave(struct tlfs_op *op, int err)
 {
-	if (op->br->tree.root.bnr != op->before)
-		op->br->tree.moved = true;
+	if (READ_ONCE(op->br->tree.root.bnr) != op->before)
+		WRITE_ONCE(op->br->tree.moved, true);
 	tlfs_op_publish(op);
 	if (err && op->changed)
 		tlfs_abort(op->fs, err);

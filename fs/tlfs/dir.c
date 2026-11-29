@@ -78,7 +78,7 @@ static void forget_if_empty(struct tlfs_branch *br, u64 dir, struct pending_dir 
 	kfree(pd);
 }
 
-static int delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
+static int delay_index_locked(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
 {
 	struct tlfs_branch *br = op->br;
 	struct pending_dir *pd = xa_load(&br->dir_pending, dir);
@@ -111,6 +111,16 @@ static int delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u
 	return 0;
 }
 
+static int delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
+{
+	int err;
+
+	mutex_lock(&op->br->pending_lock);
+	err = delay_index_locked(op, dir, seq, dirent, len);
+	mutex_unlock(&op->br->pending_lock);
+	return err;
+}
+
 static void drop_pending(struct tlfs_branch *br, u64 dir, struct pending_dir *pd, u64 seq)
 {
 	kfree(xa_erase(&pd->entries, seq));
@@ -120,12 +130,16 @@ static void drop_pending(struct tlfs_branch *br, u64 dir, struct pending_dir *pd
 
 static bool cancel_index(struct tlfs_op *op, u64 dir, u64 seq)
 {
-	struct pending_dir *pd = xa_load(&op->br->dir_pending, dir);
+	struct pending_dir *pd;
+	bool found;
 
-	if (!pd || !xa_load(&pd->entries, seq))
-		return false;
-	drop_pending(op->br, dir, pd, seq);
-	return true;
+	mutex_lock(&op->br->pending_lock);
+	pd = xa_load(&op->br->dir_pending, dir);
+	found = pd && xa_load(&pd->entries, seq);
+	if (found)
+		drop_pending(op->br, dir, pd, seq);
+	mutex_unlock(&op->br->pending_lock);
+	return found;
 }
 
 static int flush_dir(struct tlfs_op *op, u64 dir, struct tlfs_batch_item *batch)
@@ -158,7 +172,11 @@ int tlfs_op_flush_dir_index(struct tlfs_op *op, u64 dir)
 	if (!xa_load(&op->br->dir_pending, dir))
 		return 0;
 	batch = kmalloc_array(PENDING_BATCH, sizeof(*batch), GFP_NOFS);
-	err = batch ? flush_dir(op, dir, batch) : -ENOMEM;
+	if (!batch)
+		return -ENOMEM;
+	mutex_lock(&op->br->pending_lock);
+	err = flush_dir(op, dir, batch);
+	mutex_unlock(&op->br->pending_lock);
 	kfree(batch);
 	return err;
 }
@@ -175,11 +193,13 @@ int tlfs_op_flush_all_dir_index(struct tlfs_op *op)
 	batch = kmalloc_array(PENDING_BATCH, sizeof(*batch), GFP_NOFS);
 	if (!batch)
 		return -ENOMEM;
+	mutex_lock(&op->br->pending_lock);
 	xa_for_each(&op->br->dir_pending, dir, pd) {
 		err = flush_dir(op, dir, batch);
 		if (err)
 			break;
 	}
+	mutex_unlock(&op->br->pending_lock);
 	kfree(batch);
 	return err;
 }

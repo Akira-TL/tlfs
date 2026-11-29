@@ -77,8 +77,10 @@ struct tlfs_branch {
 	struct xarray lines_pending;
 	struct xarray delayed;
 	struct xarray dir_pending;
+	struct mutex pending_lock;
 	unsigned int npending_dirents;
 	struct list_head name_ops;
+	struct mutex names_lock;
 	unsigned int nname_ops;
 	struct xarray orphans;
 	struct mutex delayed_lock;
@@ -156,7 +158,7 @@ struct tlfs_fs {
 	u64 rc_pages;
 	u64 data_start;
 	u64 next_ino;
-	u64 next_name_op;
+	atomic64_t next_name_op;
 	u64 next_group;
 	u64 next_conflict;
 	u64 next_snapshot;
