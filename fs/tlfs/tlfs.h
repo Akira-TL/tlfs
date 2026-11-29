@@ -395,6 +395,8 @@ int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b);
 void tlfs_op_hold(struct tlfs_op *op, struct inode *a, struct inode *b);
 void tlfs_op_unhold(struct tlfs_op *op);
+void tlfs_file_lock(struct inode *inode);
+void tlfs_file_unlock(struct inode *inode);
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_leave(struct tlfs_op *op, int err);
 void tlfs_op_publish(struct tlfs_op *op);

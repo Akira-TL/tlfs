@@ -81,6 +81,18 @@ static int load_extent(void *arg, const struct tlfs_key *key, const void *data, 
 	return tlfs_ext_decode(key, data, size, &x) ?: map_put(l->m, &x);
 }
 
+void tlfs_file_lock(struct inode *inode)
+{
+	down_read(&TLFS_BR(inode)->tree.lock);
+	mutex_lock(&TLFS_I(inode)->obj_lock);
+}
+
+void tlfs_file_unlock(struct inode *inode)
+{
+	mutex_unlock(&TLFS_I(inode)->obj_lock);
+	up_read(&TLFS_BR(inode)->tree.lock);
+}
+
 static int map_load(struct tlfs_branch *br, struct inode *inode)
 {
 	struct tlfs_extmap *m = &TLFS_I(inode)->map;
@@ -88,9 +100,6 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 	struct map_load l = { m, inode->i_ino };
 	int err = 0;
 
-	if (READ_ONCE(br->fs->shutdown))
-		return -EIO;
-	down_read(&br->tree.lock);
 	mutex_lock(&m->lock);
 	if (!m->loaded) {
 		err = tlfs_tree_scan_at(&tlfs_bh_ops, br->fs, &br->tree.root, &after, 0, load_extent,
@@ -105,7 +114,6 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 			m->loaded = true;
 	}
 	mutex_unlock(&m->lock);
-	up_read(&br->tree.lock);
 	return err;
 }
 
@@ -142,9 +150,16 @@ int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x)
 	if (tlfs_bare(br, inode->i_ino, TLFS_LACKS_EXTENTS))
 		return -ENOENT;
 	err = map_find(m, inode->i_ino, block, x);
-	if (err == -EAGAIN && !map_load(br, inode))
-		err = map_find(m, inode->i_ino, block, x);
-	return err == -EAGAIN ? tlfs_find_extent(br, NULL, inode->i_ino, block, x) : err;
+	if (err != -EAGAIN)
+		return err;
+	if (READ_ONCE(br->fs->shutdown))
+		return -EIO;
+	tlfs_file_lock(inode);
+	err = map_load(br, inode) ?: map_find(m, inode->i_ino, block, x);
+	if (err == -EAGAIN || (err && err != -ENOENT))
+		err = tlfs_find_extent(br, NULL, inode->i_ino, block, x);
+	tlfs_file_unlock(inode);
+	return err;
 }
 
 void tlfs_extmap_forget(struct inode *inode)
@@ -158,16 +173,24 @@ void tlfs_extmap_forget(struct inode *inode)
 	mtree_destroy(&m->tree);
 }
 
-void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
+static void enter(struct tlfs_branch *br, struct tlfs_op *op, bool shared)
 {
-	down_write(&br->tree.lock);
+	if (shared)
+		down_read(&br->tree.lock);
+	else
+		down_write(&br->tree.lock);
 	op->fs = br->fs;
 	op->br = br;
 	op->before = READ_ONCE(br->tree.root.bnr);
 	op->changed = false;
-	op->shared = false;
+	op->shared = shared;
 	op->nheld = 0;
 	INIT_LIST_HEAD(&op->maps);
+}
+
+void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
+{
+	enter(br, op, false);
 }
 
 static void hold_one(struct tlfs_op *op, struct inode *inode)
@@ -200,18 +223,24 @@ int tlfs_op_leave(struct tlfs_op *op, int err)
 	tlfs_op_publish(op);
 	if (err && op->changed)
 		tlfs_abort(op->fs, err);
-	up_write(&op->br->tree.lock);
+	if (op->shared)
+		up_read(&op->br->tree.lock);
+	else
+		up_write(&op->br->tree.lock);
 	return err;
 }
 
 void tlfs_op_yield(struct tlfs_op *op)
 {
+	bool shared;
+
 	tlfs_op_publish(op);
 	if (!rwsem_is_contended(&op->br->tree.lock))
 		return;
+	shared = op->shared;
 	tlfs_op_leave(op, 0);
 	cond_resched();
-	tlfs_op_enter(op->br, op);
+	enter(op->br, op, shared);
 }
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
@@ -225,10 +254,10 @@ int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
 
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b)
 {
-	int err = tlfs_op_begin(br, op);
+	int err = tlfs_tx_begin(br->fs);
 
 	if (!err) {
-		op->shared = true;
+		enter(br, op, true);
 		tlfs_op_hold(op, a, b);
 	}
 	return err;

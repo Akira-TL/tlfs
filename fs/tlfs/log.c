@@ -335,13 +335,13 @@ static int log_inode(struct inode *inode)
 	if (err)
 		return err;
 	mutex_lock(&fs->log_lock);
-	down_read(&w.br->tree.lock);
+	down_write(&w.br->tree.lock);
 	if (fs->names_lost || xa_load(&TLFS_BR(inode)->name_changed, inode->i_ino))
 		err = -EAGAIN;
 	else
 		err = tlfs_namelog_write(fs, &w, inode);
 	if (err == -EAGAIN) {
-		up_read(&w.br->tree.lock);
+		up_write(&w.br->tree.lock);
 		mutex_unlock(&fs->log_lock);
 		tlfs_tx_end(fs);
 		free_writer(&w);
@@ -351,7 +351,7 @@ static int log_inode(struct inode *inode)
 		w.err = err;
 	changed = xa_load(&w.br->vers_changed, inode->i_ino);
 	err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
-	up_read(&w.br->tree.lock);
+	up_write(&w.br->tree.lock);
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)

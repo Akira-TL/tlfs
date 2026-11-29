@@ -44,7 +44,7 @@ int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 bl
 	if (op)
 		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 	else
-		err = tlfs_br_next(br, &after, &key, &ext, sizeof(ext), &size);
+		err = tlfs_tree_next_at(&tlfs_bh_ops, br->fs, &br->tree.root, &after, &key, &ext, sizeof(ext), &size);
 	if (err && err != -EOVERFLOW)
 		return err;
 	if (key.objectid != ino || key.type != TLFS_EXTENT_KEY)

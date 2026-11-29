@@ -852,7 +852,7 @@ static int find_inline(struct version_view *v, u64 oid)
 	struct tlfs_key key = { oid, TLFS_INLINE_KEY, TLFS_INLINE_BORN };
 	__le64 born;
 	u16 size;
-	int err = tlfs_br_lookup(v->br, &key, &born, sizeof(born), &size);
+	int err = tlfs_tree_lookup_at(&tlfs_bh_ops, v->br->fs, &v->br->tree.root, &key, &born, sizeof(born), &size);
 
 	if (err)
 		return err == -EOVERFLOW ? -EUCLEAN : err;
@@ -891,12 +891,17 @@ static int read_disk_block(struct inode *inode, u64 bnr, u64 block, struct page 
 static int fetch_block(struct version_view *v, struct inode *inode, u64 block, struct page *page)
 {
 	struct tlfs_ext x;
-	int err = map_block(v, block, &x);
+	int err;
 
+	tlfs_file_lock(inode);
+	err = map_block(v, block, &x);
+	tlfs_file_unlock(inode);
 	if (err == -ENOENT && READ_ONCE(TLFS_I(inode)->versions) != v->latest) {
 		err = load_view(v, inode);
+		tlfs_file_lock(inode);
 		if (!err)
 			err = map_block(v, block, &x);
+		tlfs_file_unlock(inode);
 	}
 	if (err == 1) {
 		memset(page_address(page), 0, TLFS_BLOCK_SIZE);
