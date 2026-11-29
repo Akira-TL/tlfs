@@ -69,3 +69,20 @@ tlfs-test as 1000 tlfs worktree remove --delete-branch uwt || fail "a user could
 [ -e uwt ] && fail "the worktree removed with its branch is still there"
 [ -z "$(name_of "$ub")" ] || fail "the branch of the removed worktree is still there"
 check "removing a worktree with its branch"
+
+used() { sync && df -k . | awk 'NR == 2 { print $3 }'; }
+dd if=/dev/urandom of=src/big bs=1M count=4 2>/dev/null && cp src/big /tmp/big && settle ||
+	fail "writing src/big failed"
+tlfs worktree add src cwt >/dev/null || fail "adding the clone worktree failed"
+before=$(used)
+tlfs-test clone src/big cwt/copy || fail "cloning into the worktree failed"
+[ $(($(used) - before)) -lt 1024 ] || fail "cloning into the worktree copied the blocks"
+cmp src/big cwt/copy || fail "content of the clone in the worktree"
+echo x | dd of=cwt/copy bs=1 seek=4096 conv=notrunc 2>/dev/null && sync || fail "rewriting the clone failed"
+cmp src/big /tmp/big || fail "rewriting the clone in the worktree changed the source"
+tlfs-test clone cwt/copy src/back || fail "cloning out of the worktree failed"
+cmp src/back cwt/copy || fail "content of the clone out of the worktree"
+tlfs worktree remove --delete-branch cwt || fail "removing the clone worktree failed"
+cmp src/big /tmp/big || fail "the source changed after removing the clone worktree"
+expect_eq "$(dd if=src/back bs=1 skip=4096 count=1 2>/dev/null)" "x" "the copy cloned back after removing the worktree"
+check "cloning between a worktree and the main tree"
