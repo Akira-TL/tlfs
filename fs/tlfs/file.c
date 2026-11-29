@@ -497,7 +497,9 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 	if (tlfs_may_inline(inode, pos, end_pos)) {
 		err = tlfs_writeback_inline(inode, folio, end_pos);
 		map->type = IOMAP_HOLE;
-		return err ? err : len;
+		if (err)
+			return err;
+		return len;
 	}
 	if ((map->type != IOMAP_MAPPED || pos < map->offset || pos >= map->offset + map->length) &&
 	    !map_in_place(inode, pos, map) && !tlfs_defrag_map(inode, pos, map)) {
