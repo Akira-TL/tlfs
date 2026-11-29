@@ -186,7 +186,7 @@ int tlfs_retire(struct inode *inode)
 {
 	struct tlfs_op op;
 	u64 blocks = 0;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	int err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 
 	if (err)
 		return err;
