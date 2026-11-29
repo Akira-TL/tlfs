@@ -335,6 +335,13 @@ static int dump_items(int fd, u64 objectid, u64 ref)
 			show_item(&key, data, size);
 		} else if (key.objectid == TLFS_ORPHAN_OBJECTID && key.offset == ref) {
 			printf("orphan record\n");
+		} else if (key.type == TLFS_VERSION_KEY && size >= sizeof(struct tlfs_version_item) &&
+			   le64_to_cpu(((const struct tlfs_version_item *)data)->history) == ref) {
+			printf("history of lineage %llu version %llu\n", (unsigned long long)key.objectid,
+			       (unsigned long long)key.offset);
+		} else if (key.type == TLFS_INODE_KEY && size >= sizeof(struct tlfs_inode_item) &&
+			   le64_to_cpu(((const struct tlfs_inode_item *)data)->history) == ref) {
+			printf("current history of inode %llu\n", (unsigned long long)key.objectid);
 		}
 	}
 	return 0;
