@@ -813,7 +813,7 @@ static int convert_one(struct inode *inode, u64 v)
 		return 0;
 	err = make_plan(inode, lineage, v, le64_to_cpu(item.size), &p);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 	if (err) {
 		free_plan(&p);
 		return err == -ENOENT ? 0 : err;
