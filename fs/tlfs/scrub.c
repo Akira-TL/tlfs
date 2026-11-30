@@ -115,13 +115,13 @@ static int gather(void *arg, const struct tlfs_key *key, const void *data, u16 s
 {
 	const struct tlfs_extent *x = data;
 	struct scrub *s = arg;
+	u64 bnr, n, shift;
 
 	s->last = *key;
-	if (key->type == TLFS_EXTENT_KEY && size == sizeof(*x) && x->bytenr &&
+	if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_disk(key, data, size, &bnr, &n, &shift) &&
 	    !(le64_to_cpu(x->flags) & TLFS_EXTENT_UNWRITTEN)) {
-		s->spans[s->nspans++] = (struct span){ key->objectid, key->offset + 1 - le64_to_cpu(x->blocks),
-						       le64_to_cpu(x->bytenr), le64_to_cpu(x->blocks) };
-		s->blocks += le64_to_cpu(x->blocks);
+		s->spans[s->nspans++] = (struct span){ key->objectid, bnr + shift, bnr, n };
+		s->blocks += n;
 	}
 	return s->err ?: ++s->items >= SCRUB_ITEMS || s->nspans == SCRUB_SPANS || s->blocks >= SCRUB_BATCH;
 }

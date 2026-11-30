@@ -79,21 +79,21 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 {
 	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
 		struct tlfs_key key;
-		const struct tlfs_extent *ext;
-		u64 first, count;
+		const void *data;
+		u64 first, count, shift;
 		u16 size;
+		int r;
 
 		tlfs_node_key(block, i, &key);
 		if (key.type != TLFS_EXTENT_KEY)
 			continue;
-		ext = tlfs_item_data(block, i, &size);
-		if (size < sizeof(*ext)) {
-			report(c, bnr, "short extent item");
+		data = tlfs_item_data(block, i, &size);
+		r = tlfs_extent_disk(&key, data, size, &first, &count, &shift);
+		if (r < 0) {
+			report(c, bnr, "extent item has the wrong size");
 			continue;
 		}
-		first = le64_to_cpu(ext->bytenr);
-		count = le64_to_cpu(ext->blocks);
-		if (!first)
+		if (r)
 			continue;
 		if (first < c->data_start || first + count > c->total || first + count < first) {
 			report(c, bnr, "extent outside the data area");
@@ -101,7 +101,7 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 		}
 		space_add(&c->sp, first, count);
 		if (c->backrefs_on)
-			backrefs_expect(&c->backrefs, key.objectid, key.offset + 1 - count, first, count);
+			backrefs_expect(&c->backrefs, key.objectid, first + shift, first, count);
 	}
 }
 
@@ -133,7 +133,8 @@ static unsigned int doubtful(const struct checker *c, const u8 *block)
 
 	for (unsigned int i = 0; i < tlfs_node_nritems(block); i++) {
 		struct tlfs_key key;
-		const struct tlfs_extent *x;
+		const void *x;
+		u64 first, count, shift;
 		u16 size;
 
 		if (tlfs_node_level(block)) {
@@ -149,8 +150,8 @@ static unsigned int doubtful(const struct checker *c, const u8 *block)
 		else if (key.type == TLFS_DIRENT_KEY)
 			n += dirent_doubtful(x, size, key.offset);
 		else if (key.type == TLFS_EXTENT_KEY)
-			n += size != sizeof(*x) || !x->blocks ||
-			     (x->bytenr && le64_to_cpu(x->bytenr) + le64_to_cpu(x->blocks) > c->total);
+			n += tlfs_extent_problem(&key, x, size) ||
+			     (!tlfs_extent_disk(&key, x, size, &first, &count, &shift) && first + count > c->total);
 	}
 	return n;
 }
@@ -538,21 +539,18 @@ static void add_extent(struct ns *ns, const struct tlfs_key *key, const u8 *data
 {
 	const struct tlfs_extent *ext = (const struct tlfs_extent *)data;
 	struct ns_inode *n = &ns->inodes[ns->ninodes - 1];
-	u64 count;
+	const char *problem = tlfs_extent_problem(key, data, size);
+	u64 count, disk, dcount, shift;
 
-	if (size != sizeof(*ext)) {
-		report_ino(ns->c, key->objectid, "extent item has the wrong size");
+	if (problem) {
+		report_ino(ns->c, key->objectid, problem);
 		return;
 	}
 	count = le64_to_cpu(ext->blocks);
-	if (!count || count > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
-	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
-		report_ino(ns->c, key->objectid, "malformed extent");
-		return;
-	}
 	if (key->offset + 1 - count < n->extent_end)
 		report_ino(ns->c, key->objectid, "overlapping extents");
-	verify_data(ns->c, le64_to_cpu(ext->bytenr), count, le64_to_cpu(ext->flags));
+	tlfs_extent_disk(key, data, size, &disk, &dcount, &shift);
+	verify_data(ns->c, disk, dcount, le64_to_cpu(ext->flags));
 	if (key->offset + 1 == count)
 		n->block0 = true;
 	n->extent_end = key->offset + 1;
@@ -771,15 +769,16 @@ static void add_loose(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 		remember_loose(ns, key->objectid);
 		return;
 	}
-	if (key->type != TLFS_EXTENT_KEY || size != sizeof(*ext) || !le64_to_cpu(ext->blocks) ||
-	    le64_to_cpu(ext->blocks) > key->offset + 1 || !le64_to_cpu(ext->bytenr) ||
-	    (le64_to_cpu(ext->flags) & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN)) {
+	u64 disk, dcount, shift;
+
+	if (key->type != TLFS_EXTENT_KEY || tlfs_extent_problem(key, data, size)) {
 		report_ino(ns->c, key->objectid, "item without an inode");
 		plan_drop(ns->c, key->objectid);
 		return;
 	}
 	ns->history_sum += le64_to_cpu(ext->blocks);
-	verify_data(ns->c, le64_to_cpu(ext->bytenr), le64_to_cpu(ext->blocks), le64_to_cpu(ext->flags));
+	tlfs_extent_disk(key, data, size, &disk, &dcount, &shift);
+	verify_data(ns->c, disk, dcount, le64_to_cpu(ext->flags));
 	remember_loose(ns, key->objectid);
 }
 

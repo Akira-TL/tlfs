@@ -562,7 +562,7 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 {
 	struct tlfs_key after = { ino, 0, 0 }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u64 blocks = 0;
 	u16 size;
 	int err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
@@ -574,8 +574,8 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 			err = 0;
 			break;
 		}
-		if (!err && key.type == TLFS_EXTENT_KEY && size == sizeof(ext) && ext.bytenr)
-			blocks += le64_to_cpu(ext.blocks);
+		if (!err && key.type == TLFS_EXTENT_KEY && !tlfs_extent_problem(&key, &ext, size))
+			blocks += le64_to_cpu(ext.ext.blocks);
 		if (!err || err == -EOVERFLOW)
 			err = tlfs_op_delete(op, &key);
 		if (!err && key.type == TLFS_INODE_KEY)

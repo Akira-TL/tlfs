@@ -159,10 +159,11 @@ static bool same_content(const struct tlfs_inode_item *x, const struct tlfs_inod
 	       x->mtime.sec == y->mtime.sec && x->mtime.nsec == y->mtime.nsec;
 }
 
-static bool same_extent(const struct tlfs_extent *x, const struct tlfs_extent *y)
+static bool same_extent(const struct tlfs_zextent *x, const struct tlfs_zextent *y, u16 size)
 {
-	return x->bytenr == y->bytenr && x->blocks == y->blocks &&
-	       ((le64_to_cpu(x->flags) ^ le64_to_cpu(y->flags)) & TLFS_EXTENT_FLAG_MASK) == 0;
+	return x->ext.bytenr == y->ext.bytenr && x->ext.blocks == y->ext.blocks &&
+	       ((le64_to_cpu(x->ext.flags) ^ le64_to_cpu(y->ext.flags)) & TLFS_EXTENT_FLAG_MASK) == 0 &&
+	       (size == sizeof(x->ext) || !memcmp(&x->disk_blocks, &y->disk_blocks, size - sizeof(x->ext)));
 }
 
 static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16 asize, const void *b, u16 bsize)
@@ -179,7 +180,7 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 		bits = CHANGED_DATA;
 		break;
 	case TLFS_EXTENT_KEY:
-		if (a && b && asize == sizeof(struct tlfs_extent) && bsize == asize && same_extent(a, b))
+		if (a && b && bsize == asize && !tlfs_extent_problem(key, a, asize) && same_extent(a, b, asize))
 			return 0;
 		fallthrough;
 	case TLFS_INLINE_KEY:
@@ -465,8 +466,8 @@ static int view_get(const void *src, const struct tlfs_key *key, void *out, u16 
 static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *r)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_run *runs = NULL;
-	struct tlfs_extent ext;
+	struct tlfs_ext *runs = NULL;
+	struct tlfs_zextent ext;
 	u32 cap = 0;
 	u16 sz;
 	int err;
@@ -484,7 +485,7 @@ static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *
 			break;
 		after = key;
 		if (r->n == cap) {
-			struct tlfs_run *more = kvmalloc_array(cap ? cap * 2 : 16, sizeof(*more), GFP_KERNEL);
+			struct tlfs_ext *more = kvmalloc_array(cap ? cap * 2 : 16, sizeof(*more), GFP_KERNEL);
 
 			if (!more) {
 				err = -ENOMEM;
@@ -496,9 +497,10 @@ static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *
 			runs = more;
 			cap = cap ? cap * 2 : 16;
 		}
-		runs[r->n++] = (struct tlfs_run){ key.offset + 1 - le64_to_cpu(ext.blocks), le64_to_cpu(ext.blocks),
-						  le64_to_cpu(ext.bytenr),
-						  le64_to_cpu(ext.flags) & TLFS_EXTENT_FLAG_MASK };
+		err = tlfs_ext_decode(&key, &ext, sz, &runs[r->n]);
+		if (err)
+			break;
+		runs[r->n++].flags &= TLFS_EXTENT_FLAG_MASK;
 	}
 	r->runs = runs;
 	return err || r->n ? err : tlfs_runs_inline(view_get, v, ino, r);
@@ -780,35 +782,40 @@ static int advance_base(struct plan *p)
 
 static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
 {
-	const struct tlfs_run *runs = r->runs;
+	const struct tlfs_ext *runs = r->runs;
+	u8 *block = NULL;
 	char *text;
+	int err = 0;
 	u32 i;
 	u64 b;
 
 	if (r->size > TLFS_LINES_FILE_MAX)
 		return ERR_PTR(-EFBIG);
 	text = kvzalloc(r->size + 1, GFP_KERNEL);
-	if (!text)
+	block = text ? kmalloc(TLFS_BLOCK_SIZE, GFP_KERNEL) : NULL;
+	if (!block) {
+		kvfree(text);
 		return ERR_PTR(-ENOMEM);
+	}
 	if (r->inl)
 		memcpy(text, r->inl, min_t(u64, r->inl_len, r->size));
-	for (i = 0; i < r->n; i++) {
+	for (i = 0; !err && i < r->n; i++) {
 		if (runs[i].flags & TLFS_EXTENT_UNWRITTEN)
 			continue;
-		for (b = 0; b < runs[i].count; b++) {
-			u64 off = (runs[i].first + b) * TLFS_BLOCK_SIZE;
-			struct buffer_head *bh;
+		for (b = runs[i].first; !err && b < runs[i].first + runs[i].count; b++) {
+			u64 off = b * TLFS_BLOCK_SIZE;
 
 			if (off >= r->size)
 				break;
-			bh = sb_bread(sb, runs[i].bytenr + b);
-			if (!bh) {
-				kvfree(text);
-				return ERR_PTR(-EIO);
-			}
-			memcpy(text + off, bh->b_data, min_t(u64, TLFS_BLOCK_SIZE, r->size - off));
-			brelse(bh);
+			err = tlfs_ext_read_block(TLFS_FS(sb), &runs[i], b, block);
+			if (!err)
+				memcpy(text + off, block, min_t(u64, TLFS_BLOCK_SIZE, r->size - off));
 		}
+	}
+	kfree(block);
+	if (err) {
+		kvfree(text);
+		return ERR_PTR(err);
 	}
 	if (memchr(text, 0, r->size)) {
 		kvfree(text);

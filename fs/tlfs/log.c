@@ -88,6 +88,7 @@ int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
 	struct tlfs_log_extent *buf;
+	struct tlfs_zextent z;
 	struct tlfs_extent ext;
 	unsigned int n = 0;
 	u16 size;
@@ -97,16 +98,18 @@ int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino)
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &ext,
-				     sizeof(ext), &size);
+		err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
 		if (past_extents(err, &key, ino)) {
 			err = 0;
 			break;
 		}
-		if (!err && size != sizeof(ext))
+		if (!err && size == sizeof(z))
+			err = -EAGAIN;
+		else if (!err && size != sizeof(ext))
 			err = -EUCLEAN;
 		if (err)
 			break;
+		ext = z.ext;
 		after = key;
 		buf[n].count = ext.blocks;
 		buf[n].bytenr = ext.bytenr;
@@ -340,18 +343,18 @@ static int log_inode(struct inode *inode)
 		err = -EAGAIN;
 	else
 		err = tlfs_namelog_write(fs, &w, inode);
+	if (err && err != -EAGAIN)
+		w.err = err;
+	changed = xa_load(&w.br->vers_changed, inode->i_ino);
+	if (err != -EAGAIN)
+		err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
+	up_write(&w.br->tree.lock);
 	if (err == -EAGAIN) {
-		up_write(&w.br->tree.lock);
 		mutex_unlock(&fs->log_lock);
 		tlfs_tx_end(fs);
 		free_writer(&w);
 		return tlfs_commit(fs);
 	}
-	if (err)
-		w.err = err;
-	changed = xa_load(&w.br->vers_changed, inode->i_ino);
-	err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
-	up_write(&w.br->tree.lock);
 	if (!err)
 		err = write_log_blocks(fs, &w, &head);
 	if (!err)
@@ -508,7 +511,7 @@ static int drop_extents(struct tlfs_op *op, u64 ino)
 {
 	bool history = is_history(op, ino);
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u16 size;
 	int err;
 
@@ -519,7 +522,7 @@ static int drop_extents(struct tlfs_op *op, u64 ino)
 		if (err)
 			return err;
 		if (history)
-			tlfs_br_add(op->br, &op->br->history_blocks, -le64_to_cpu(ext.blocks));
+			tlfs_br_add(op->br, &op->br->history_blocks, -le64_to_cpu(ext.ext.blocks));
 		err = tlfs_op_delete(op, &key);
 		if (err)
 			return err;

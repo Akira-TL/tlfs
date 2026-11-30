@@ -4,20 +4,13 @@
 #include "tlfs.h"
 #include "trace.h"
 
-struct ext_val {
-	u64 bytenr;
-	u64 flags;
-};
-
 static int map_put(struct tlfs_extmap *m, const struct tlfs_ext *x)
 {
-	struct ext_val *v = kmalloc(sizeof(*v), GFP_NOFS);
+	struct tlfs_ext *v = kmemdup(x, sizeof(*x), GFP_NOFS);
 	int err;
 
 	if (!v)
 		return -ENOMEM;
-	v->bytenr = x->bytenr;
-	v->flags = x->flags;
 	err = mtree_insert_range(&m->tree, x->first, x->first + x->count - 1, v, GFP_NOFS);
 	if (err)
 		kfree(v);
@@ -27,7 +20,7 @@ static int map_put(struct tlfs_extmap *m, const struct tlfs_ext *x)
 static void map_empty(struct tlfs_extmap *m)
 {
 	unsigned long index = 0;
-	struct ext_val *v;
+	struct tlfs_ext *v;
 
 	m->loaded = false;
 	while ((v = mt_find(&m->tree, &index, ULONG_MAX)))
@@ -117,10 +110,10 @@ static int map_load(struct tlfs_branch *br, struct inode *inode)
 	return err;
 }
 
-static int map_find(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *x)
+static int map_find(struct tlfs_extmap *m, u64 block, struct tlfs_ext *x)
 {
 	MA_STATE(mas, &m->tree, block, block);
-	struct ext_val *v = NULL;
+	struct tlfs_ext *v = NULL;
 	int err = -EAGAIN;
 
 	mutex_lock(&m->lock);
@@ -129,13 +122,8 @@ static int map_find(struct tlfs_extmap *m, u64 ino, u64 block, struct tlfs_ext *
 		v = mas_find(&mas, ULONG_MAX);
 		err = v ? 0 : -ENOENT;
 	}
-	if (v) {
-		x->first = mas.index;
-		x->count = mas.last - mas.index + 1;
-		x->bytenr = v->bytenr;
-		x->flags = v->flags;
-		x->key = (struct tlfs_key){ ino, TLFS_EXTENT_KEY, mas.last };
-	}
+	if (v)
+		*x = *v;
 	rcu_read_unlock();
 	mutex_unlock(&m->lock);
 	return err;
@@ -149,13 +137,13 @@ int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x)
 
 	if (tlfs_bare(br, inode->i_ino, TLFS_LACKS_EXTENTS))
 		return -ENOENT;
-	err = map_find(m, inode->i_ino, block, x);
+	err = map_find(m, block, x);
 	if (err != -EAGAIN)
 		return err;
 	if (READ_ONCE(br->fs->shutdown))
 		return -EIO;
 	tlfs_file_lock(inode);
-	err = map_load(br, inode) ?: map_find(m, inode->i_ino, block, x);
+	err = map_load(br, inode) ?: map_find(m, block, x);
 	if (err == -EAGAIN || (err && err != -ENOENT))
 		err = tlfs_find_extent(br, NULL, inode->i_ino, block, x);
 	tlfs_file_unlock(inode);
@@ -428,15 +416,15 @@ bool tlfs_br_maps(struct tlfs_branch *br, u64 objectid, u64 block, u64 bnr)
 {
 	struct tlfs_key after = block ? (struct tlfs_key){ objectid, TLFS_EXTENT_KEY, block - 1 } :
 					(struct tlfs_key){ objectid, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent x;
-	u64 first;
+	struct tlfs_zextent x;
+	u64 start, n, shift;
 	u16 size;
 
 	if (tlfs_tree_next_at(&tlfs_bh_ops, br->fs, &br->tree.root, &after, &key, &x, sizeof(x),
-			   &size) || key.objectid != objectid || key.type != TLFS_EXTENT_KEY || size != sizeof(x))
+			   &size) || key.objectid != objectid || key.type != TLFS_EXTENT_KEY)
 		return false;
-	first = key.offset + 1 - le64_to_cpu(x.blocks);
-	return first <= block && le64_to_cpu(x.bytenr) + block - first == bnr;
+	return !tlfs_extent_disk(&key, &x, size, &start, &n, &shift) && start <= bnr && bnr < start + n &&
+	       bnr + shift == block;
 }
 
 int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visit_fn visit, void *arg)

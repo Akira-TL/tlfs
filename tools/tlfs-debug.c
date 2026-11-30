@@ -239,22 +239,20 @@ static int dump_nodes(int fd)
 static void branch_owners(int fd, u64 branch, u64 root, unsigned int level, u64 bnr)
 {
 	struct tlfs_key after = { 0, 0, 0 }, key;
-	struct tlfs_extent x;
+	struct tlfs_zextent x;
 	u16 size;
 	int err;
 
 	while (!(err = tlfs_tree_next(&file_block_ops, &fd, root, level, &after, &key, &x, sizeof(x), &size)) ||
 	       err == -EOVERFLOW) {
-		u64 first, start;
+		u64 start, n, shift;
 
 		after = key;
-		if (key.type != TLFS_EXTENT_KEY || size != sizeof(x) || !x.bytenr)
+		if (key.type != TLFS_EXTENT_KEY || tlfs_extent_disk(&key, &x, size, &start, &n, &shift))
 			continue;
-		start = le64_to_cpu(x.bytenr);
-		first = key.offset + 1 - le64_to_cpu(x.blocks);
-		if (start <= bnr && bnr < start + le64_to_cpu(x.blocks))
+		if (start <= bnr && bnr < start + n)
 			printf("branch %llu object %llu block %llu\n", (unsigned long long)branch,
-			       (unsigned long long)key.objectid, (unsigned long long)(first + bnr - start));
+			       (unsigned long long)key.objectid, (unsigned long long)(bnr + shift));
 	}
 }
 
@@ -289,11 +287,14 @@ static void show_item(const struct tlfs_key *key, const u8 *data, u16 size)
 		       le32_to_cpu(it->mode), le32_to_cpu(it->nlink), (unsigned long long)le64_to_cpu(it->size),
 		       (unsigned long long)le64_to_cpu(it->versions), (unsigned long long)le64_to_cpu(it->lineage),
 		       (unsigned long long)le64_to_cpu(it->state), (unsigned long long)le64_to_cpu(it->parent));
-	} else if (key->type == TLFS_EXTENT_KEY && size == sizeof(struct tlfs_extent)) {
-		const struct tlfs_extent *x = (const void *)data;
+	} else if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_problem(key, data, size)) {
+		const struct tlfs_zextent *x = (const void *)data;
 
-		printf(" bytenr %llu blocks %llu flags %#llx", (unsigned long long)le64_to_cpu(x->bytenr),
-		       (unsigned long long)le64_to_cpu(x->blocks), (unsigned long long)le64_to_cpu(x->flags));
+		printf(" bytenr %llu blocks %llu flags %#llx", (unsigned long long)le64_to_cpu(x->ext.bytenr),
+		       (unsigned long long)le64_to_cpu(x->ext.blocks), (unsigned long long)le64_to_cpu(x->ext.flags));
+		if (size == sizeof(*x))
+			printf(" disk %u ram %u skip %u", le16_to_cpu(x->disk_blocks), le16_to_cpu(x->ram_blocks),
+			       le16_to_cpu(x->skip));
 	} else if (key->type == TLFS_DIRLOG_KEY && size >= sizeof(struct tlfs_dir_change)) {
 		const struct tlfs_dir_change *c = (const void *)data;
 		const char *names = (const char *)(c + 1);

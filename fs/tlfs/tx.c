@@ -277,15 +277,13 @@ static int tx_backref(void *ctx, const struct tlfs_key *key, const void *data, u
 
 static int tx_item_refs(void *ctx, const struct tlfs_key *key, const void *data, u16 size, int delta)
 {
-	const struct tlfs_extent *ext = data;
+	u64 bnr, n, shift;
+	int err;
 
 	if (key->type != TLFS_EXTENT_KEY)
 		return 0;
-	if (size < sizeof(*ext))
-		return -EUCLEAN;
-	if (!le64_to_cpu(ext->bytenr))
-		return 0;
-	return tlfs_ref_range(ctx, le64_to_cpu(ext->bytenr), le64_to_cpu(ext->blocks), delta);
+	err = tlfs_extent_disk(key, data, size, &bnr, &n, &shift);
+	return err ? min(err, 0) : tlfs_ref_range(ctx, bnr, n, delta);
 }
 
 const struct tlfs_tx_ops tlfs_tx_ops = {

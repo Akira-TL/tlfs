@@ -185,6 +185,8 @@ struct tlfs_holders {
 int tlfs_holders_add(struct tlfs_holders *s, u64 objectid, u64 shift, u64 mask, s64 delta);
 int tlfs_holders_merge(struct tlfs_holders *dst, const struct tlfs_holders *src, int sign);
 int tlfs_holders_load(struct tlfs_holders *s, const struct tlfs_backref *e, unsigned int n);
+const char *tlfs_extent_problem(const struct tlfs_key *key, const void *data, u16 size);
+int tlfs_extent_disk(const struct tlfs_key *key, const void *data, u16 size, u64 *bnr, u64 *n, u64 *shift);
 unsigned int tlfs_holders_store(const struct tlfs_holders *s, struct tlfs_backref *out);
 void tlfs_holders_free(struct tlfs_holders *s);
 int tlfs_backref_read(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level, u64 group,

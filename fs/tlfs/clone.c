@@ -7,32 +7,32 @@
 
 #define CLONE_BATCH 256
 
-struct piece {
-	u64 first;
-	u64 end;
-	u64 bytenr;
-	u64 flags;
-};
-
-static int collect(struct inode *src, u64 *b, u64 end, struct piece *p, unsigned int *n)
+static int collect(struct inode *src, u64 *b, u64 end, struct tlfs_ext *p, unsigned int *n)
 {
 	for (*n = 0; *b < end && *n < CLONE_BATCH; (*n)++) {
-		struct piece *c = &p[*n];
-		struct tlfs_ext x;
+		struct tlfs_ext *c = &p[*n], x;
 		int err = tlfs_file_extent(src, *b, &x);
 
 		if (err && err != -ENOENT)
 			return err;
-		*c = (struct piece){ *b, err ? end : min(end, x.first) };
-		if (!err && x.first <= *b)
-			*c = (struct piece){ *b, min(end, x.first + x.count), x.bytenr + *b - x.first,
-					     x.flags & TLFS_EXTENT_UNWRITTEN };
-		*b = c->end;
+		if (!err && x.first <= *b) {
+			*c = x;
+			if (tlfs_packed(&x))
+				c->skip += *b - x.first;
+			else
+				c->bytenr += *b - x.first;
+			c->count = min(end, x.first + x.count) - *b;
+			c->flags &= TLFS_EXTENT_UNWRITTEN | TLFS_EXTENT_COMPRESSED;
+		} else {
+			*c = (struct tlfs_ext){ .count = (err ? end : min(end, x.first)) - *b };
+		}
+		c->first = *b;
+		*b += c->count;
 	}
 	return 0;
 }
 
-static int place(struct inode *dst, const struct piece *p, unsigned int n, u64 shift)
+static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u64 shift)
 {
 	struct tlfs_op op;
 	unsigned int i;
@@ -42,12 +42,16 @@ static int place(struct inode *dst, const struct piece *p, unsigned int n, u64 s
 		return err;
 	op.changed = true;
 	for (i = 0; !err && i < n; i++) {
-		u64 count = p[i].end - p[i].first;
+		struct tlfs_ext x = p[i];
+		u64 end = x.first + x.count;
 
-		err = p[i].bytenr ? tlfs_ref_range(op.fs, p[i].bytenr, count, 1) : 0;
-		if (!err)
-			err = tlfs_set_range(&op, dst, p[i].first + shift, p[i].end + shift, p[i].bytenr,
-					     p[i].bytenr ? tlfs_stamp(dst, p[i].flags) : 0);
+		x.first += shift;
+		x.flags = tlfs_stamp(dst, x.flags);
+		if (!x.bytenr)
+			err = tlfs_set_ext(&op, dst, x.first, x.first + x.count, NULL);
+		else
+			err = tlfs_ext_hold(op.fs, &p[i], p[i].first, end, 1) ?:
+			      tlfs_set_ext(&op, dst, x.first, x.first + x.count, &x);
 	}
 	return tlfs_op_end(&op, err);
 }
@@ -75,7 +79,7 @@ static int remap(struct inode *src, loff_t pos_in, struct inode *dst, loff_t pos
 {
 	u64 b = pos_in >> TLFS_BLOCK_SHIFT, end = DIV_ROUND_UP(pos_in + len, TLFS_BLOCK_SIZE);
 	u64 shift = (pos_out >> TLFS_BLOCK_SHIFT) - b;
-	struct piece *p = kmalloc_array(CLONE_BATCH, sizeof(*p), GFP_KERNEL);
+	struct tlfs_ext *p = kmalloc_array(CLONE_BATCH, sizeof(*p), GFP_KERNEL);
 	unsigned int n;
 	int err = p ? 0 : -ENOMEM;
 

@@ -15,25 +15,80 @@
 
 int tlfs_ext_decode(const struct tlfs_key *key, const void *data, u16 size, struct tlfs_ext *x)
 {
-	const struct tlfs_extent *ext = data;
+	const struct tlfs_zextent *z = data;
+	bool packed = size == sizeof(*z);
 
-	if (size != sizeof(*ext))
+	if (tlfs_extent_problem(key, data, size))
 		return -EUCLEAN;
 	x->key = *key;
-	x->count = le64_to_cpu(ext->blocks);
-	x->bytenr = le64_to_cpu(ext->bytenr);
-	x->flags = le64_to_cpu(ext->flags);
-	if (!x->count || !x->bytenr || x->count > key->offset + 1 ||
-	    (x->flags & TLFS_EXTENT_FLAG_MASK & ~(u64)TLFS_EXTENT_UNWRITTEN))
-		return -EUCLEAN;
+	x->count = le64_to_cpu(z->ext.blocks);
+	x->bytenr = le64_to_cpu(z->ext.bytenr);
+	x->flags = le64_to_cpu(z->ext.flags);
+	x->disk = packed ? le16_to_cpu(z->disk_blocks) : 0;
+	x->ram = packed ? le16_to_cpu(z->ram_blocks) : 0;
+	x->skip = packed ? le16_to_cpu(z->skip) : 0;
+	x->algo = packed ? z->algo : 0;
 	x->first = key->offset + 1 - x->count;
 	return 0;
+}
+
+u16 tlfs_ext_encode(const struct tlfs_ext *x, struct tlfs_zextent *z)
+{
+	z->ext = (struct tlfs_extent){ cpu_to_le64(x->bytenr), cpu_to_le64(x->count), cpu_to_le64(x->flags) };
+	if (!tlfs_packed(x))
+		return sizeof(z->ext);
+	z->disk_blocks = cpu_to_le16(x->disk);
+	z->ram_blocks = cpu_to_le16(x->ram);
+	z->skip = cpu_to_le16(x->skip);
+	z->algo = x->algo;
+	z->reserved = 0;
+	return sizeof(*z);
+}
+
+void tlfs_ext_span(const struct tlfs_ext *x, u64 lo, u64 hi, u64 *bnr, u64 *n)
+{
+	*bnr = tlfs_packed(x) ? x->bytenr : x->bytenr + lo - x->first;
+	*n = tlfs_packed(x) ? x->disk : hi - lo;
+}
+
+int tlfs_ext_hold(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi, int delta)
+{
+	u64 bnr, n;
+
+	tlfs_ext_span(x, lo, hi, &bnr, &n);
+	return delta ? tlfs_ref_range(fs, bnr, n, delta) : 0;
+}
+
+int tlfs_ext_cut(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi)
+{
+	int pieces = (x->first < lo) + (x->first + x->count > hi);
+
+	return tlfs_ext_hold(fs, x, lo, hi, tlfs_packed(x) ? pieces - 1 : -1);
+}
+
+int tlfs_put_moved(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi, u64 at, u64 flags)
+{
+	struct tlfs_ext p = *x;
+	struct tlfs_zextent z;
+	struct tlfs_key key = { ino, TLFS_EXTENT_KEY, at + hi - lo - 1 };
+
+	if (!tlfs_packed(x))
+		return tlfs_put_extent(op, ino, at, hi - lo, x->bytenr + lo - x->first, flags);
+	p.skip += lo - x->first;
+	p.count = hi - lo;
+	p.flags = flags;
+	return tlfs_op_put(op, &key, &z, tlfs_ext_encode(&p, &z), false);
+}
+
+int tlfs_put_piece(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi)
+{
+	return tlfs_put_moved(op, ino, x, lo, hi, lo, x->flags);
 }
 
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY, block - 1 }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u16 size;
 	int err;
 
@@ -88,7 +143,7 @@ int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 byten
 	return tlfs_op_put(op, &key, &ext, sizeof(ext), false);
 }
 
-int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags)
+int tlfs_set_ext(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, const struct tlfs_ext *nx)
 {
 	struct tlfs_fs *fs = op->fs;
 	u64 dropped = 0;
@@ -110,28 +165,34 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 			break;
 		lo = max(x.first, first);
 		hi = min(x.first + x.count, end);
-		err = tlfs_keep_old(op, inode, lo, hi - lo, x.bytenr + lo - x.first, x.flags);
+		err = tlfs_keep_old(op, inode, &x, lo, hi);
 		if (!err)
 			err = tlfs_op_take(op, &x.key);
 		if (!err)
-			err = tlfs_ref_range(fs, x.bytenr + lo - x.first, hi - lo, -1);
+			err = tlfs_ext_cut(fs, &x, lo, hi);
 		if (!err && x.first < first)
-			err = tlfs_put_extent(op, inode->i_ino, x.first, first - x.first, x.bytenr, x.flags);
+			err = tlfs_put_piece(op, inode->i_ino, &x, x.first, first);
 		if (!err && x.first + x.count > end)
-			err = tlfs_put_extent(op, inode->i_ino, end, x.first + x.count - end, x.bytenr + end - x.first,
-					 x.flags);
+			err = tlfs_put_piece(op, inode->i_ino, &x, end, x.first + x.count);
 		if (err)
 			return err;
 		dropped += hi - lo;
 	}
-	if (bytenr) {
-		err = tlfs_put_extent(op, inode->i_ino, first, end - first, bytenr, flags);
+	if (nx) {
+		err = tlfs_put_piece(op, inode->i_ino, nx, first, end);
 		if (err)
 			return err;
 		dquot_alloc_space_nofail(inode, (end - first) << TLFS_BLOCK_SHIFT);
 	}
 	dquot_free_space_nodirty(inode, dropped << TLFS_BLOCK_SHIFT);
 	return 0;
+}
+
+int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags)
+{
+	struct tlfs_ext nx = { .first = first, .count = end - first, .bytenr = bytenr, .flags = flags };
+
+	return tlfs_set_ext(op, inode, first, end, bytenr ? &nx : NULL);
 }
 
 static int pend(struct inode *inode, u64 first, u64 end)
@@ -174,8 +235,8 @@ static void extend(struct inode *inode, struct tlfs_ext *x, u64 end)
 {
 	struct tlfs_ext y;
 
-	while (x->first + x->count < end && !tlfs_file_extent(inode, x->first + x->count, &y) &&
-	       y.first == x->first + x->count && y.bytenr == x->bytenr + x->count &&
+	while (!tlfs_packed(x) && x->first + x->count < end && !tlfs_file_extent(inode, x->first + x->count, &y) &&
+	       !tlfs_packed(&y) && y.first == x->first + x->count && y.bytenr == x->bytenr + x->count &&
 	       !((y.flags ^ x->flags) & TLFS_EXTENT_UNWRITTEN))
 		x->count += y.count;
 }
@@ -239,6 +300,8 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
 	map->validity_cookie = seq;
+	if (!err && x.first <= block && tlfs_packed(&x))
+		return -EIO;
 	if (!err && x.first <= block) {
 		extend(inode, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
@@ -456,7 +519,7 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	u64 block = pos >> TLFS_BLOCK_SHIFT, n;
 	struct tlfs_ext x;
 
-	if (tlfs_file_extent(inode, block, &x) || x.first > block)
+	if (tlfs_file_extent(inode, block, &x) || x.first > block || tlfs_packed(&x))
 		return false;
 	n = min_t(u64, x.first + x.count - block, TLFS_WRITE_CHUNK);
 	if (!(x.flags & TLFS_EXTENT_UNWRITTEN) &&

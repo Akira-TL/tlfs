@@ -293,6 +293,10 @@ struct tlfs_dirent {
 };
 
 #define TLFS_EXTENT_UNWRITTEN	1
+#define TLFS_EXTENT_COMPRESSED	2
+#define TLFS_COMPRESS_ZSTD	1
+#define TLFS_ZUNIT_BLOCKS	32
+#define TLFS_UNIT_HEADER	4
 #define TLFS_EXTENT_FLAG_MASK	0xffffULL
 #define TLFS_EXTENT_BORN_SHIFT	16
 
@@ -300,6 +304,15 @@ struct tlfs_extent {
 	__le64 bytenr;
 	__le64 blocks;
 	__le64 flags;
+};
+
+struct tlfs_zextent {
+	struct tlfs_extent ext;
+	__le16 disk_blocks;
+	__le16 ram_blocks;
+	__le16 skip;
+	__u8 algo;
+	__u8 reserved;
 };
 
 struct tlfs_version_item {

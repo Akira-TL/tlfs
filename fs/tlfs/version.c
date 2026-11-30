@@ -54,18 +54,17 @@ bool tlfs_kept(struct inode *inode, u64 flags)
 	return ti->versions && tlfs_born(flags) <= ti->versions;
 }
 
-int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags)
+int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, const struct tlfs_ext *x, u64 lo, u64 hi)
 {
-	struct tlfs_inode *ti = TLFS_I(inode);
 	int err;
 
-	if (!tlfs_kept(inode, flags))
+	if (!tlfs_kept(inode, x->flags))
 		return 0;
-	err = tlfs_ref_range(op->fs, bytenr, count, 1);
+	err = tlfs_ext_hold(op->fs, x, lo, hi, 1);
 	if (!err)
-		err = tlfs_put_extent(op, ti->history, first, count, bytenr, flags);
+		err = tlfs_put_piece(op, TLFS_I(inode)->history, x, lo, hi);
 	if (!err)
-		tlfs_note_kept(op, inode, count);
+		tlfs_note_kept(op, inode, hi - lo);
 	return err;
 }
 
@@ -285,7 +284,7 @@ void tlfs_seal_flush(struct tlfs_fs *fs)
 int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks)
 {
 	struct tlfs_key after = { oid, 0, 0 }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u16 size;
 	int err;
 
@@ -293,8 +292,8 @@ int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks)
 		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && key.objectid != oid))
 			return 0;
-		if (!err && key.type == TLFS_EXTENT_KEY && size == sizeof(ext))
-			*blocks += le64_to_cpu(ext.blocks);
+		if (!err && key.type == TLFS_EXTENT_KEY && !tlfs_extent_problem(&key, &ext, size))
+			*blocks += le64_to_cpu(ext.ext.blocks);
 		if (!err || err == -EOVERFLOW)
 			err = tlfs_op_delete(op, &key);
 		if (err)
@@ -342,30 +341,30 @@ int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage)
 static int restamp(struct tlfs_op *op, u64 ino, u64 born)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u16 size;
 	int err;
 
 	for (;;) {
-		u64 flags;
+		u64 flags, bnr, n, shift;
 
 		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 		if (err == -ENOENT ||
 		    ((!err || err == -EOVERFLOW) && (key.objectid != ino || key.type != TLFS_EXTENT_KEY)))
 			return 0;
-		if (!err && size != sizeof(ext))
+		if (!err && tlfs_extent_problem(&key, &ext, size))
 			err = -EUCLEAN;
 		if (err)
 			return err;
 		after = key;
-		flags = (le64_to_cpu(ext.flags) & TLFS_EXTENT_FLAG_MASK) | (born << TLFS_EXTENT_BORN_SHIFT);
-		if (flags == le64_to_cpu(ext.flags))
+		flags = (le64_to_cpu(ext.ext.flags) & TLFS_EXTENT_FLAG_MASK) | (born << TLFS_EXTENT_BORN_SHIFT);
+		if (flags == le64_to_cpu(ext.ext.flags))
 			continue;
-		ext.flags = cpu_to_le64(flags);
-		if (ext.bytenr)
-			err = tlfs_ref_range(op->fs, le64_to_cpu(ext.bytenr), le64_to_cpu(ext.blocks), 1);
+		ext.ext.flags = cpu_to_le64(flags);
+		if (!tlfs_extent_disk(&key, &ext, size, &bnr, &n, &shift))
+			err = tlfs_ref_range(op->fs, bnr, n, 1);
 		if (!err)
-			err = tlfs_op_put(op, &key, &ext, sizeof(ext), true);
+			err = tlfs_op_put(op, &key, &ext, size, true);
 		if (err)
 			return err;
 	}
@@ -374,29 +373,31 @@ static int restamp(struct tlfs_op *op, u64 ino, u64 born)
 static int copy_extents(struct tlfs_op *op, u64 ino, u64 oid, u64 version)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
+	struct tlfs_ext x;
 	u16 size;
 	int err;
 
 	for (;;) {
-		u64 count, bytenr;
+		u64 count;
 
 		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
 		if (err == -ENOENT ||
 		    ((!err || err == -EOVERFLOW) && (key.objectid != ino || key.type != TLFS_EXTENT_KEY)))
 			return 0;
-		if (!err && size != sizeof(ext))
-			err = -EUCLEAN;
 		if (err)
 			return err;
 		after = key;
-		count = le64_to_cpu(ext.blocks);
-		bytenr = le64_to_cpu(ext.bytenr);
-		if (!bytenr || tlfs_born(le64_to_cpu(ext.flags)) > version)
+		if (!ext.ext.bytenr)
 			continue;
-		err = tlfs_ref_range(op->fs, bytenr, count, 1);
-		if (!err)
-			err = tlfs_put_extent(op, oid, key.offset + 1 - count, count, bytenr, le64_to_cpu(ext.flags));
+		err = tlfs_ext_decode(&key, &ext, size, &x);
+		if (err)
+			return err;
+		count = x.count;
+		if (tlfs_born(x.flags) > version)
+			continue;
+		err = tlfs_ext_hold(op->fs, &x, x.first, x.first + count, 1) ?:
+		      tlfs_put_piece(op, oid, &x, x.first, x.first + count);
 		if (err)
 			return err;
 		tlfs_br_add(op->br, &op->br->history_blocks, count);
@@ -911,6 +912,8 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 		memset(page_address(page), 0, TLFS_BLOCK_SIZE);
 		return 0;
 	}
+	if (!err && tlfs_packed(&x))
+		return tlfs_ext_read_block(TLFS_FS(inode->i_sb), &x, block, page_address(page));
 	return err ? err : read_disk_block(inode, x.bytenr + block - x.first, block, page);
 }
 
@@ -1012,13 +1015,12 @@ static int collect_runs(struct inode *inode, u64 version, struct tlfs_runs *r)
 {
 	struct version_view v = { TLFS_BR(inode), inode->i_ino, READ_ONCE(TLFS_I(inode)->lineage), version };
 	u64 b, nb = DIV_ROUND_UP(r->size, TLFS_BLOCK_SIZE);
-	struct tlfs_run **out = (struct tlfs_run **)&r->runs;
+	struct tlfs_ext **out = &r->runs;
 	u32 cap = 0, *n = &r->n;
 	int err = load_view(&v, inode);
 
 	for (b = 0; !err && b < nb; b++) {
-		struct tlfs_ext x;
-		u64 bytenr, flags;
+		struct tlfs_ext x, *last = *n ? &(*out)[*n - 1] : NULL;
 
 		err = map_block(&v, b, &x);
 		if (err == 1) {
@@ -1031,15 +1033,21 @@ static int collect_runs(struct inode *inode, u64 version, struct tlfs_runs *r)
 		}
 		if (err)
 			break;
-		bytenr = x.bytenr + b - x.first;
-		flags = x.flags & TLFS_EXTENT_UNWRITTEN;
-		if (*n && (*out)[*n - 1].first + (*out)[*n - 1].count == b &&
-		    (*out)[*n - 1].bytenr + (*out)[*n - 1].count == bytenr && (*out)[*n - 1].flags == flags) {
-			(*out)[*n - 1].count++;
+		if (tlfs_packed(&x))
+			x.skip += b - x.first;
+		else
+			x.bytenr += b - x.first;
+		x.first = b;
+		x.count = 1;
+		x.flags &= TLFS_EXTENT_UNWRITTEN | TLFS_EXTENT_COMPRESSED;
+		if (last && last->first + last->count == b && last->flags == x.flags &&
+		    (tlfs_packed(&x) ? last->bytenr == x.bytenr && last->skip + last->count == x.skip :
+				       last->bytenr + last->count == x.bytenr)) {
+			last->count++;
 			continue;
 		}
 		if (*n == cap) {
-			struct tlfs_run *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
+			struct tlfs_ext *more = kvmalloc_array(cap ? cap * 2 : 64, sizeof(*more), GFP_KERNEL);
 
 			if (!more) {
 				err = -ENOMEM;
@@ -1051,7 +1059,7 @@ static int collect_runs(struct inode *inode, u64 version, struct tlfs_runs *r)
 			*out = more;
 			cap = cap ? cap * 2 : 64;
 		}
-		(*out)[(*n)++] = (struct tlfs_run){ b, 1, bytenr, flags };
+		(*out)[(*n)++] = x;
 	}
 	kvfree(v.history);
 	return err;
@@ -1067,17 +1075,17 @@ int tlfs_revert_prepare(struct inode *inode, u64 version, u64 size, struct tlfs_
 int tlfs_op_apply_runs(struct tlfs_op *op, struct inode *inode, struct tlfs_runs *r)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
-	struct tlfs_run *runs = r->runs;
 	u32 i;
 	int err;
 
 	op->changed = true;
 	err = tlfs_set_range(op, inode, 0, U64_MAX, 0, 0);
 	for (i = 0; !err && i < r->n; i++) {
-		err = tlfs_ref_range(op->fs, runs[i].bytenr, runs[i].count, 1);
-		if (!err)
-			err = tlfs_set_range(op, inode, runs[i].first, runs[i].first + runs[i].count, runs[i].bytenr,
-					     tlfs_stamp(inode, runs[i].flags));
+		struct tlfs_ext x = r->runs[i];
+		u64 end = x.first + x.count;
+
+		x.flags = tlfs_stamp(inode, x.flags);
+		err = tlfs_ext_hold(op->fs, &x, x.first, end, 1) ?: tlfs_set_ext(op, inode, x.first, end, &x);
 	}
 	if (!err && r->inl)
 		err = tlfs_op_set_inline(op, inode, r->inl, r->inl_len);

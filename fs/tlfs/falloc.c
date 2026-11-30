@@ -182,12 +182,13 @@ static u64 moved_flags(struct inode *inode, u64 flags)
 
 static int move_extent(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 first)
 {
-	int err = tlfs_keep_old(op, inode, x->first, x->count, x->bytenr, x->flags);
+	u64 end = x->first + x->count;
+	int err = tlfs_keep_old(op, inode, x, x->first, end);
 
 	if (!err)
 		err = tlfs_op_take(op, &x->key);
 	if (!err)
-		err = tlfs_put_extent(op, inode->i_ino, first, x->count, x->bytenr, moved_flags(inode, x->flags));
+		err = tlfs_put_moved(op, inode->i_ino, x, x->first, end, first, moved_flags(inode, x->flags));
 	return err;
 }
 
@@ -266,16 +267,17 @@ static int collect_from(struct tlfs_op *op, struct inode *inode, u64 first, stru
 
 static int split_at(struct tlfs_op *op, struct inode *inode, struct tlfs_ext *x, u64 at, u64 shift)
 {
-	u64 left = at - x->first;
-	int err = tlfs_keep_old(op, inode, at, x->count - left, x->bytenr + left, x->flags);
+	u64 end = x->first + x->count;
+	int err = tlfs_keep_old(op, inode, x, at, end);
 
 	if (!err)
 		err = tlfs_op_take(op, &x->key);
+	if (!err && tlfs_packed(x))
+		err = tlfs_ext_hold(op->fs, x, at, end, 1);
 	if (!err)
-		err = tlfs_put_extent(op, inode->i_ino, x->first, left, x->bytenr, x->flags);
+		err = tlfs_put_piece(op, inode->i_ino, x, x->first, at);
 	if (!err)
-		err = tlfs_put_extent(op, inode->i_ino, at + shift, x->count - left, x->bytenr + left,
-				      moved_flags(inode, x->flags));
+		err = tlfs_put_moved(op, inode->i_ino, x, at, end, at + shift, moved_flags(inode, x->flags));
 	return err;
 }
 

@@ -289,8 +289,17 @@ struct tlfs_ext {
 	u64 count;
 	u64 bytenr;
 	u64 flags;
+	u16 disk;
+	u16 ram;
+	u16 skip;
+	u8 algo;
 	struct tlfs_key key;
 };
+
+static inline bool tlfs_packed(const struct tlfs_ext *x)
+{
+	return x->flags & TLFS_EXTENT_COMPRESSED;
+}
 
 struct tlfs_op {
 	struct tlfs_fs *fs;
@@ -462,17 +471,26 @@ int tlfs_update_inode(struct inode *inode);
 int tlfs_write_inode(struct inode *inode, struct writeback_control *wbc);
 int tlfs_truncate(struct inode *inode, loff_t size);
 int tlfs_ext_decode(const struct tlfs_key *key, const void *data, u16 size, struct tlfs_ext *x);
+u16 tlfs_ext_encode(const struct tlfs_ext *x, struct tlfs_zextent *z);
+void tlfs_ext_span(const struct tlfs_ext *x, u64 lo, u64 hi, u64 *bnr, u64 *n);
+int tlfs_ext_hold(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi, int delta);
+int tlfs_ext_cut(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi);
+int tlfs_put_moved(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi, u64 at, u64 flags);
+int tlfs_put_piece(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi);
+int tlfs_unit_read(struct tlfs_fs *fs, const struct tlfs_ext *x, void *ram);
+int tlfs_ext_read_block(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, void *out);
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
 int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x);
 void tlfs_extmap_forget(struct inode *inode);
 int tlfs_put_extent(struct tlfs_op *op, u64 ino, u64 first, u64 count, u64 bytenr, u64 flags);
+int tlfs_set_ext(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, const struct tlfs_ext *nx);
 int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr, u64 flags);
 void tlfs_unpend(struct inode *inode, u64 first, u64 end);
 u64 tlfs_born(u64 flags);
 u64 tlfs_stamp(struct inode *inode, u64 flags);
 void tlfs_mark_unsealed(struct inode *inode);
 bool tlfs_kept(struct inode *inode, u64 flags);
-int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, u64 first, u64 count, u64 bytenr, u64 flags);
+int tlfs_keep_old(struct tlfs_op *op, struct inode *inode, const struct tlfs_ext *x, u64 lo, u64 hi);
 void tlfs_note_kept(struct tlfs_op *op, struct inode *inode, u64 blocks);
 typedef int (*tlfs_lookup_fn)(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_inline_read(tlfs_lookup_fn get, const void *src, u64 oid, void *buf, u64 *born);
@@ -608,15 +626,8 @@ static inline u64 tlfs_ns(const struct tlfs_timespec *t)
 int tlfs_version_before(struct tlfs_branch *br, u64 lineage, const struct tlfs_point *at, u64 *version,
 			struct tlfs_version_item *out);
 int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at);
-struct tlfs_run {
-	u64 first;
-	u64 count;
-	u64 bytenr;
-	u64 flags;
-};
-
 struct tlfs_runs {
-	void *runs;
+	struct tlfs_ext *runs;
 	u32 n;
 	u64 size;
 	char *inl;

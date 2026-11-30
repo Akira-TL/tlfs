@@ -32,15 +32,12 @@ static struct pending *pending_of(struct tlfs_fs *fs, u64 group, int *err)
 
 int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void *data, u16 size, int delta)
 {
-	const struct tlfs_extent *x = data;
-	u64 bnr, end, shift;
+	u64 bnr, end, n, shift;
 	int err = 0;
 
-	if (!fs->backrefs_on || key->type != TLFS_EXTENT_KEY || size != sizeof(*x) || !x->bytenr)
+	if (!fs->backrefs_on || key->type != TLFS_EXTENT_KEY || tlfs_extent_disk(key, data, size, &bnr, &n, &shift))
 		return 0;
-	bnr = le64_to_cpu(x->bytenr);
-	end = bnr + le64_to_cpu(x->blocks);
-	shift = key->offset + 1 - le64_to_cpu(x->blocks) - bnr;
+	end = bnr + n;
 	mutex_lock(&fs->backref_lock);
 	while (!err && bnr < end) {
 		u64 group = bnr / TLFS_BACKREF_BLOCKS, stop = min(end, (group + 1) * TLFS_BACKREF_BLOCKS);

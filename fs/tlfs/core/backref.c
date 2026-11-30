@@ -1,6 +1,44 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "core.h"
 
+const char *tlfs_extent_problem(const struct tlfs_key *key, const void *data, u16 size)
+{
+	const struct tlfs_zextent *z = data;
+	u64 blocks = le64_to_cpu(z->ext.blocks), flags = le64_to_cpu(z->ext.flags);
+	bool packed = size == sizeof(*z);
+	u16 disk, ram;
+
+	if (size != sizeof(z->ext) && !packed)
+		return "extent item has the wrong size";
+	if (!blocks || blocks > key->offset + 1 || !z->ext.bytenr || packed != !!(flags & TLFS_EXTENT_COMPRESSED) ||
+	    (flags & TLFS_EXTENT_FLAG_MASK & ~(u64)(TLFS_EXTENT_UNWRITTEN | TLFS_EXTENT_COMPRESSED)))
+		return "malformed extent";
+	if (!packed)
+		return NULL;
+	disk = le16_to_cpu(z->disk_blocks);
+	ram = le16_to_cpu(z->ram_blocks);
+	if (z->algo != TLFS_COMPRESS_ZSTD || !disk || disk >= ram || ram > TLFS_ZUNIT_BLOCKS ||
+	    le16_to_cpu(z->skip) + blocks > ram || (flags & TLFS_EXTENT_UNWRITTEN))
+		return "malformed compressed extent";
+	return NULL;
+}
+
+int tlfs_extent_disk(const struct tlfs_key *key, const void *data, u16 size, u64 *bnr, u64 *n, u64 *shift)
+{
+	const struct tlfs_zextent *z = data;
+	u64 blocks;
+
+	if (size != sizeof(z->ext) && size != sizeof(*z))
+		return -EUCLEAN;
+	*bnr = le64_to_cpu(z->ext.bytenr);
+	if (!*bnr)
+		return 1;
+	blocks = le64_to_cpu(z->ext.blocks);
+	*n = size == sizeof(*z) ? le16_to_cpu(z->disk_blocks) : blocks;
+	*shift = key->offset + 1 - blocks - (size == sizeof(*z) ? le16_to_cpu(z->skip) : 0) - *bnr;
+	return 0;
+}
+
 static struct tlfs_holder *holder(struct tlfs_holders *s, u64 objectid, u64 shift)
 {
 	struct tlfs_holder *h;

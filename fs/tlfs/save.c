@@ -164,7 +164,7 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 static int extent_blocks(struct tlfs_op *op, u64 ino, u64 *blocks)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_extent ext;
+	struct tlfs_zextent ext;
 	u16 size;
 	int err;
 
@@ -177,8 +177,8 @@ static int extent_blocks(struct tlfs_op *op, u64 ino, u64 *blocks)
 		if (err)
 			return err;
 		after = key;
-		if (ext.bytenr)
-			*blocks += le64_to_cpu(ext.blocks);
+		if (ext.ext.bytenr)
+			*blocks += le64_to_cpu(ext.ext.blocks);
 	}
 }
 

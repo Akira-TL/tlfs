@@ -17,7 +17,8 @@ struct run {
 
 static bool movable(struct inode *inode, const struct tlfs_ext *x)
 {
-	return !(x->flags & TLFS_EXTENT_UNWRITTEN) && tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr, x->count);
+	return !(x->flags & TLFS_EXTENT_UNWRITTEN) && !tlfs_packed(x) &&
+	       tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr, x->count);
 }
 
 static int redirty(struct inode *inode, u64 first, u64 end)
