@@ -31,6 +31,11 @@ echo m >s/new && echo w >wt/new && settle && sleep 1 || fail "changing both side
 merge wt s >/dev/null
 expect_eq "$(grep -c '^conflict ino .* lines' /tmp/merge)" "1" "line conflict when both sides changed a line"
 expect_eq "$(cat s/new)" "m" "target keeps its line in a conflict"
+id=$(tlfs conflicts s/new | awk '/^conflict/ && $3 == "open" { print $2; exit }')
+[ -n "$id" ] || fail "the line conflict of s/new is not listed as open"
+tlfs resolve "$id" ours s/new || fail "resolving the line conflict with the worktree side failed"
+expect_eq "$(cat s/new)" "w" "content after taking the worktree side of the conflict"
+expect_eq "$(tlfs conflicts s/new | awk '/^conflict/ { print $3 }')" "resolved" "conflict resolved after merging"
 seq 1 6 >s/t && settle && merge s wt >/dev/null && sleep 1 || fail "sharing s/t failed"
 sed -i 's/^1$/one/' s/t && sed -i 's/^6$/six/' wt/t && settle && sleep 1 || fail "changing s/t and wt/t failed"
 expect_eq "$(merge wt s)" "merged: created 0 added 0 removed 0 updated 0 merged 1 conflicts 0" "merging lines"
