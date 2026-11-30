@@ -156,12 +156,17 @@ bool tlfs_compress_set(struct inode *inode)
 	return !IS_ENCRYPTED(inode) && !IS_VERITY(inode) && (resolve(inode, NULL, NULL) & TLFS_POLICY_COMPRESS_BIT);
 }
 
-bool tlfs_in_place(struct inode *inode)
+bool tlfs_op_in_place(struct tlfs_op *op, struct inode *inode)
 {
-	u32 policy = resolve(inode, NULL, NULL);
+	u32 policy = resolve(inode, op, NULL);
 
 	return (policy & TLFS_POLICY_IN_PLACE_BIT) && (policy & TLFS_POLICY_TIER) &&
 	       READ_ONCE(TLFS_FS(inode->i_sb)->allow_in_place);
+}
+
+bool tlfs_in_place(struct inode *inode)
+{
+	return tlfs_op_in_place(NULL, inode);
 }
 
 int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on)

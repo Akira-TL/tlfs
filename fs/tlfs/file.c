@@ -421,7 +421,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 		count -= cut;
 	}
 	if (count)
-		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_in_place(inode));
+		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_op_in_place(op, inode));
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
 		if (tlfs_defrag_owns(inode, first, bytenr))
