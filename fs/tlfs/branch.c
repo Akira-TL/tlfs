@@ -53,6 +53,7 @@ static void from_item(struct tlfs_branch *br, const struct tlfs_branch_item *it)
 	br->parent = le64_to_cpu(it->parent);
 	br->ctime.tv_sec = le64_to_cpu(it->ctime.sec);
 	br->ctime.tv_nsec = le32_to_cpu(it->ctime.nsec);
+	br->readonly = le64_to_cpu(it->flags) & TLFS_BRANCH_READONLY;
 	br->name_len = min_t(u8, it->name_len, TLFS_BRANCH_NAME_LEN);
 	memcpy(br->name, it->name, br->name_len);
 	if (br == &br->fs->main)
@@ -74,6 +75,7 @@ static void to_item(const struct tlfs_branch *br, struct tlfs_branch_item *it)
 	it->base_root = cpu_to_le64(br->base.bnr);
 	it->base_level = br->base.level;
 	it->parent = cpu_to_le64(br->parent);
+	it->flags = cpu_to_le64(br->readonly ? TLFS_BRANCH_READONLY : 0);
 	it->generation = cpu_to_le64(br->fs->generation);
 	it->ctime.sec = cpu_to_le64(br->ctime.tv_sec);
 	it->ctime.nsec = cpu_to_le32(br->ctime.tv_nsec);
@@ -196,9 +198,9 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 	br = kzalloc(sizeof(*br), GFP_KERNEL);
 	if (!br)
 		return -ENOMEM;
-	err = get_anon_bdev(&br->dev);
+	err = get_anon_bdev(&br->dev) ?: tlfs_tx_begin(fs);
 	if (!err)
-		err = tlfs_op_begin(parent, &op);
+		tlfs_op_enter(parent, &op);
 	if (err) {
 		if (br->dev)
 			free_anon_bdev(br->dev);
@@ -287,6 +289,7 @@ static int list(struct tlfs_fs *fs, struct tlfs_branch_arg *arg)
 	xa_for_each_start(&fs->branches, id, br, arg->id) {
 		struct tlfs_branch_info info = {
 			.id = br->id, .parent = br->parent, .ctime_sec = br->ctime.tv_sec, .name_len = br->name_len,
+			.flags = br->readonly ? TLFS_BRANCH_INFO_READONLY : 0,
 		};
 
 		if (arg->filled == arg->count)
@@ -299,6 +302,21 @@ static int list(struct tlfs_fs *fs, struct tlfs_branch_arg *arg)
 		arg->filled++;
 	}
 	mutex_unlock(&fs->branch_lock);
+	return 0;
+}
+
+static int freeze(struct tlfs_fs *fs, struct tlfs_branch *br)
+{
+	if (br == &fs->main)
+		return -EINVAL;
+	if (atomic_read(&br->inodes))
+		shrink_dcache_sb(fs->sb);
+	if (atomic_read(&br->inodes))
+		return -EBUSY;
+	WRITE_ONCE(br->readonly, true);
+	xa_destroy(&br->lines_pending);
+	br->fresh = true;
+	fs->changed = true;
 	return 0;
 }
 
@@ -336,7 +354,7 @@ static int change(struct file *file, struct tlfs_branch_arg *arg)
 		err = br ? tlfs_branch_create(fs, br, name, arg->name_len, &arg->id) : -ENOENT;
 	} else {
 		br = by_name(fs, name, arg->name_len);
-		err = br ? delete(fs, br) : -ENOENT;
+		err = !br ? -ENOENT : arg->op == TLFS_BRANCH_FREEZE ? freeze(fs, br) : delete(fs, br);
 	}
 	mutex_unlock(&fs->branch_lock);
 	mnt_drop_write_file(file);
@@ -352,7 +370,7 @@ long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg)
 		return -EFAULT;
 	if (arg.op == TLFS_BRANCH_LIST)
 		err = list(TLFS_FS(file_inode(file)->i_sb), &arg);
-	else if (arg.op == TLFS_BRANCH_CREATE || arg.op == TLFS_BRANCH_DELETE)
+	else if (arg.op == TLFS_BRANCH_CREATE || arg.op == TLFS_BRANCH_DELETE || arg.op == TLFS_BRANCH_FREEZE)
 		err = change(file, &arg);
 	else
 		err = -EINVAL;

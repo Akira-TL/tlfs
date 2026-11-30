@@ -45,10 +45,11 @@ static int usage(void)
 			"       tlfs df <any path on the volume>\n"
 			"       tlfs acl get|drop <file>\n"
 			"       tlfs acl set [-l level] <kind:id:rights[+i]> ... <file>\n"
-			"       tlfs branch create [-p parent] <name> <any path on the volume>\n"
+			"       tlfs branch create [-r] [-p parent] <name> <any path on the volume>\n"
+			"       tlfs branch freeze <name> <any path on the volume>\n"
 			"       tlfs branch delete <name> <any path on the volume>\n"
 			"       tlfs branch list <any path on the volume>\n"
-			"       tlfs worktree add [-b branch] <source directory> <new directory>\n"
+			"       tlfs worktree add [-b name] [-f from branch] <source directory> <new directory>\n"
 			"       tlfs worktree remove [--delete-branch] <worktree directory>\n"
 			"       tlfs worktree list <any path on the volume>\n"
 			"       tlfs worktree merge [-n] <from directory> <into directory>\n"
@@ -639,8 +640,9 @@ static int cmd_branch_list(const char *path)
 			struct tm tm;
 
 			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
-			printf("branch %llu  %.*s  parent %llu  %s\n", (unsigned long long)buf[i].id, (int)buf[i].name_len,
-			       buf[i].name, (unsigned long long)buf[i].parent, when);
+			printf("branch %llu  %.*s  parent %llu  %s%s\n", (unsigned long long)buf[i].id, (int)buf[i].name_len,
+			       buf[i].name, (unsigned long long)buf[i].parent, when,
+			       buf[i].flags & TLFS_BRANCH_INFO_READONLY ? "  readonly" : "");
 		}
 		if (arg.filled < BATCH)
 			break;
@@ -650,10 +652,19 @@ static int cmd_branch_list(const char *path)
 	return 0;
 }
 
+static int branch_op(int fd, struct tlfs_branch_arg *arg, const char *what, const char *name)
+{
+	if (!ioctl(fd, TLFS_IOC_BRANCH, arg))
+		return 0;
+	fprintf(stderr, "tlfs: branch %s %s: %s\n", what, name, strerror(errno));
+	return 1;
+}
+
 static int cmd_branch(int argc, char **argv)
 {
 	struct tlfs_branch_arg arg = { 0 };
-	int fd, i = 1;
+	bool frozen = false, created;
+	int fd, rc, i = 1;
 
 	if (argc == 2 && !strcmp(argv[0], "list"))
 		return cmd_branch_list(argv[1]);
@@ -661,11 +672,17 @@ static int cmd_branch(int argc, char **argv)
 		arg.op = TLFS_BRANCH_CREATE;
 	else if (!strcmp(argv[0], "delete"))
 		arg.op = TLFS_BRANCH_DELETE;
+	else if (!strcmp(argv[0], "freeze"))
+		arg.op = TLFS_BRANCH_FREEZE;
 	else
 		return usage();
-	if (arg.op == TLFS_BRANCH_CREATE && argc == 5 && !strcmp(argv[1], "-p")) {
-		arg.parent = strtoull(argv[2], NULL, 0);
-		i = 3;
+	for (; arg.op == TLFS_BRANCH_CREATE && i < argc - 2 && argv[i][0] == '-'; i++) {
+		if (!strcmp(argv[i], "-r"))
+			frozen = true;
+		else if (!strcmp(argv[i], "-p") && i + 1 < argc - 2)
+			arg.parent = strtoull(argv[++i], NULL, 0);
+		else
+			return usage();
 	}
 	if (argc != i + 2)
 		return usage();
@@ -674,15 +691,16 @@ static int cmd_branch(int argc, char **argv)
 	fd = open_file(argv[i + 1]);
 	if (fd < 0)
 		return 1;
-	if (ioctl(fd, TLFS_IOC_BRANCH, &arg)) {
-		fprintf(stderr, "tlfs: branch %s %s: %s\n", argv[0], argv[i], strerror(errno));
-		close(fd);
-		return 1;
+	created = arg.op == TLFS_BRANCH_CREATE;
+	rc = branch_op(fd, &arg, argv[0], argv[i]);
+	if (!rc && frozen) {
+		arg.op = TLFS_BRANCH_FREEZE;
+		rc = branch_op(fd, &arg, "freeze", argv[i]);
 	}
-	if (arg.op == TLFS_BRANCH_CREATE)
+	if (!rc && created)
 		printf("branch %llu\n", (unsigned long long)arg.id);
 	close(fd);
-	return 0;
+	return rc;
 }
 
 static const char *const ace_kinds[] = { "", "user", "group", "owner", "owner-group", "everyone" };
@@ -792,9 +810,9 @@ static int cmd_acl(int argc, char **argv)
 	return acl_call(argv[argc - 1], &arg);
 }
 
-static int worktree_add(const char *branch, const char *src, const char *path)
+static int worktree_add(const char *branch, uint64_t from, const char *src, const char *path)
 {
-	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_ADD };
+	struct tlfs_worktree_arg arg = { .op = TLFS_WORKTREE_ADD, .branch = from };
 	char *full;
 	int sfd, fd, made = 0, rc = 1;
 
@@ -914,6 +932,23 @@ out:
 	return rc;
 }
 
+static int worktree_add_args(int argc, char **argv)
+{
+	const char *name = NULL;
+	uint64_t from = 0;
+	int i;
+
+	for (i = 0; i + 1 < argc - 2 && argv[i][0] == '-'; i += 2) {
+		if (!strcmp(argv[i], "-b"))
+			name = argv[i + 1];
+		else if (!strcmp(argv[i], "-f"))
+			from = strtoull(argv[i + 1], NULL, 0);
+		else
+			return usage();
+	}
+	return argc == i + 2 ? worktree_add(name, from, argv[i], argv[i + 1]) : usage();
+}
+
 static int cmd_worktree(int argc, char **argv)
 {
 	if (argc == 3 && !strcmp(argv[0], "merge"))
@@ -926,10 +961,8 @@ static int cmd_worktree(int argc, char **argv)
 		return worktree_remove(false, argv[1]);
 	if (argc == 3 && !strcmp(argv[0], "remove") && !strcmp(argv[1], "--delete-branch"))
 		return worktree_remove(true, argv[2]);
-	if (argc == 3 && !strcmp(argv[0], "add"))
-		return worktree_add(NULL, argv[1], argv[2]);
-	if (argc == 5 && !strcmp(argv[0], "add") && !strcmp(argv[1], "-b"))
-		return worktree_add(argv[2], argv[3], argv[4]);
+	if (argc >= 3 && !strcmp(argv[0], "add"))
+		return worktree_add_args(argc - 1, argv + 1);
 	return usage();
 }
 

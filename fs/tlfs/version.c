@@ -692,7 +692,7 @@ static struct tlfs_branch *pick_branch(struct tlfs_fs *fs, struct xarray *done)
 
 	mutex_lock(&fs->branch_lock);
 	xa_for_each(&fs->branches, id, br) {
-		if (xa_load(done, id))
+		if (br->readonly || xa_load(done, id))
 			continue;
 		seq = oldest_seq(br);
 		if (seq < best_seq) {

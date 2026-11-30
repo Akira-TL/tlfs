@@ -628,7 +628,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 {
 	struct inode *inode = d_inode(dentry);
 	struct tlfs_op op;
-	int err = setattr_prepare(idmap, dentry, attr);
+	int err = READ_ONCE(TLFS_BR(inode)->readonly) ? -EROFS : setattr_prepare(idmap, dentry, attr);
 
 	if (!err)
 		err = fscrypt_prepare_setattr(dentry, attr);
@@ -726,7 +726,7 @@ static void apply_flags(struct inode *inode)
 		s |= S_APPEND;
 	if (fl & FS_IMMUTABLE_FL)
 		s |= S_IMMUTABLE;
-	if (fl & FS_NOATIME_FL)
+	if ((fl & FS_NOATIME_FL) || TLFS_BR(inode)->readonly)
 		s |= S_NOATIME;
 	if (fl & FS_SYNC_FL)
 		s |= S_SYNC;

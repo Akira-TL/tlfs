@@ -64,6 +64,7 @@ struct tlfs_branch {
 	u8 name_len;
 	char name[TLFS_BRANCH_NAME_LEN];
 	bool fresh;
+	bool readonly;
 	atomic_t inodes;
 	dev_t dev;
 	u64 inode_count;

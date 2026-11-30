@@ -66,6 +66,18 @@ static bool next_link(struct tlfs_branch *br, struct tlfs_key *after, struct tlf
 	}
 }
 
+static int has_dir(struct tlfs_branch *br, u64 ino)
+{
+	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item it;
+	u16 size;
+	int err = tlfs_br_lookup(br, &key, &it, sizeof(it), &size);
+
+	if (!err && (size != sizeof(it) || !S_ISDIR(le32_to_cpu(it.mode)) || !le32_to_cpu(it.nlink)))
+		err = -ENOENT;
+	return err;
+}
+
 bool tlfs_worktree_uses(struct tlfs_fs *fs, u64 branch)
 {
 	struct tlfs_key after, key;
@@ -98,6 +110,7 @@ static int add(struct file *file, struct tlfs_worktree_arg *arg)
 	struct tlfs_worktree *wt = (struct tlfs_worktree *)buf;
 	char name[TLFS_BRANCH_NAME_LEN];
 	struct tlfs_key key = link_key(link->i_ino);
+	struct tlfs_branch *from;
 	struct inode *src;
 	struct tlfs_op op;
 	u32 len = arg->name_len;
@@ -134,7 +147,10 @@ static int add(struct file *file, struct tlfs_worktree_arg *arg)
 		return err;
 	inode_lock(link);
 	mutex_lock(&fs->branch_lock);
-	err = link->i_size ? -ENOTEMPTY : tlfs_branch_create(fs, TLFS_BR(src), name, len, &arg->branch);
+	from = arg->branch ? xa_load(&fs->branches, arg->branch) : TLFS_BR(src);
+	err = link->i_size ? -ENOTEMPTY : !from ? -ENOENT : has_dir(from, src->i_ino);
+	if (!err)
+		err = tlfs_branch_create(fs, from, name, len, &arg->branch);
 	if (!err)
 		err = tlfs_op_begin(TLFS_BR(link), &op);
 	if (!err) {

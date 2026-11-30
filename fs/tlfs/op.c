@@ -238,7 +238,7 @@ void tlfs_op_yield(struct tlfs_op *op)
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
 {
-	int err = tlfs_tx_begin(br->fs);
+	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
 
 	if (!err)
 		tlfs_op_enter(br, op);
@@ -247,7 +247,7 @@ int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
 
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b)
 {
-	int err = tlfs_tx_begin(br->fs);
+	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
 
 	if (!err) {
 		enter(br, op, true);

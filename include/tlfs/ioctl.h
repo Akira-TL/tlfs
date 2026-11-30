@@ -309,13 +309,15 @@ struct tlfs_history_arg {
 #define TLFS_BRANCH_CREATE	1
 #define TLFS_BRANCH_DELETE	2
 #define TLFS_BRANCH_LIST	3
+#define TLFS_BRANCH_FREEZE	4
+#define TLFS_BRANCH_INFO_READONLY	1
 
 struct tlfs_branch_info {
 	__u64 id;
 	__u64 parent;
 	__s64 ctime_sec;
 	__u32 name_len;
-	__u32 reserved;
+	__u32 flags;
 	char name[64];
 };
 
