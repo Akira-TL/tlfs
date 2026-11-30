@@ -7,7 +7,7 @@
 1. 编性能内核：`scripts/perf-kernel.sh <内核源码> <测试内核构建目录> <新构建目录>`，以测试内核的配置为底，关掉内存错误检测、锁与链表调试、故障注入等调试选项，打开 XFS 与 btrfs。性能数字只在这个内核上量，测试内核（带调试选项）上的用时不代表性能。
 2. 测试机根文件系统要有 `btrfs-progs`（[xfstests.md](xfstests.md) 的包列表已含；之前建的补装：有根目录时 `sudo chroot <根目录> apt-get install -y btrfs-progs` 后再跑一次 `scripts/xfstests.sh setup`；只有 `root.img` 时把它环回挂载，挂上 `proc`、换入宿主机的 `resolv.conf`，在里面同样 `apt-get install`，装完还原 `resolv.conf` 再卸载）。
 3. 用它编模块：`TLFS_KBUILD=<新构建目录> scripts/build.sh`。
-4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build|parallel|profile]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列与 tmpfs 另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟。
+4. 跑基准：`TLFS_KBUILD=<新构建目录> TLFS_XFSTESTS=<xfstests 工作目录> scripts/bench.sh [compare|build|parallel|profile|compress]`（不给时为 `compare`）。脚本经 xfstests 的测试机（`TLFS_JOB` 作业模式，见 [xfstests.md](xfstests.md)）起一台虚拟机，在同一块 4G 虚拟盘上依次对各文件系统跑 `tests/bench/<套件>.sh`（公共的计时与汇报在 `tests/bench/common.sh`），汇总成对比表写到 `logs/bench/<套件>/table.md`：每个文件系统一列，名字以 `tlfs` 开头的各列与 tmpfs 另给相对 ext4 与相对 btrfs 的比例；各文件系统轮流测 3 轮、每项取中位数（单轮受机器负载与缓存影响大）。`compare` 一次约 7 分钟，`build` 约 5 分钟，`compress` 约 2 分钟。用时类（`_seconds`）与占用类（`_used_mib`）的比例按对方除以 tlfs 换算。
 5. 构建套件先要把工具链与项目放进测试根镜像：`tests/bench/prepare-build.sh`（宿主机要能联网、有 `rustc` 与 `cargo`）把宿主当前工具链里编译需要的部分（`rustc`、`cargo`、动态库与 x86_64 目标的标准库）和 ripgrep 14.1.1（`TLFS_BENCH_RIPGREP` 可改；依赖用 `cargo vendor` 离线备好）放进根目录的 `/opt/bench`，再 `scripts/xfstests.sh image` 只重建根镜像。
 
 测量项（`tests/bench/compare.sh`）：fio 顺序写与顺序读（1M 块、512M，写完 `fsync`；fio 写之前会先预分配文件）、4K 随机写（16 秒，结束时 `fsync`；覆盖三次以上 5 秒一次的后台提交，免得结果随提交落在窗口里的位置大幅波动）与随机读（8 秒，先清页缓存）、每次写都 `fsync` 的 4K 顺序写（8 秒，在刚格式化、刚挂载的卷上最先测：排在其他项之后时 ext4 的这一项会因前面留下的日志状态高出数倍，与单独测的结果对不上）；新建、遍历、删除 5 万个空文件（2 万个时遍历只需几十毫秒，计时与启动进程的误差就能让结果相差三成）；把 `/usr/include` 与 `/usr/share/perl` 打成的包解到卷上并读回。比例按“越大越好”换算：用时类为对方用时除以 tlfs 用时。btrfs 同样是写时复制的 B 树文件系统，与 tlfs 设计最接近，表中另列 tlfs 相对 btrfs 的比例，用来区分写时复制本身的代价与 tlfs 实现上的差距；完成标准仍按 ext4 算。
@@ -107,6 +107,21 @@
 试过回收 inode 的条目延迟成批删除（参照 btrfs 延迟条目：回收时只登记，后台按 inode 号顺序攒批，用一次排好序的成批删除落树），并发删除 1.17 → 1.13 秒，在波动之内，没有采用：逐条删除的叶子争用消失了，但成批请求从根起全拿写锁，每批都要独占根节点，根节点锁的争用回到第一位，抵消了收益。要让延迟成批删除有效，得先让成批请求也只锁可能改动的几层。
 
 就近分配（2026-11-30，办公机，性能配置内核，测试机 4 核，3 轮中位数，改前、改后）：顺序写 577、653 MiB/s，随机写 85015、115632 IOPS，并发解包 2.21、2.03 秒，解包与读回源码树 0.29 与 0.58、0.28 与 0.56 秒，遍历持平（62.5 万个/秒），并发删除 1.13、1.14 秒；构建套件的空文件新建、改名、删除不分配数据块，前后差别在同一轮 ext4 也有的 ±10% 波动之内。办公机的测试根镜像没有准备 Rust 工具链（`tests/bench/prepare-build.sh`），构建套件的编译各项这次没有测。
+
+透明压缩（2026-11-30，办公机，性能配置内核，测试机 4 核，3 轮中位数；`scripts/bench.sh compress`，约 2 分钟）：对比 tlfs、tlfs 压缩（卷根设 `tlfs policy --compress full`）、ext4、btrfs、btrfs 压缩（`compress=zstd:3`）。测量项（`tests/bench/compress.sh`）：把 `/usr/include` 与 `/usr/share/perl` 打成的包解到卷上的用时与占用、清缓存后读回；fio 各写 256M 可压缩数据（`--buffer_compress_percentage=70 --refill_buffers`）与 fio 默认的随机数据，报写速、占用与清缓存后的读速。fio 加 `--fallocate=none`：btrfs 对预分配过的文件不压缩，不加时 btrfs 压缩那一列其实没压缩。占用以 `_used_mib` 结尾，比例按“越小越好”换算；随机数据的占用在删掉前一个文件后量，含前一个文件回收的时间差，只作参考。
+
+| 项目（各轮中位数） | tlfs | tlfs 压缩 | ext4 | btrfs | btrfs 压缩 | tlfs 压缩相对 btrfs 压缩 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 源码树占用（MiB） | 42 | 24 | 37 | 37 | 15 | 63% |
+| 源码树解包（秒） | 0.32 | 0.28 | 0.18 | 0.21 | 0.44 | 157% |
+| 源码树读回（秒） | 0.58 | 0.68 | 0.66 | 0.61 | 0.58 | 85% |
+| 可压缩数据写（MiB/s） | 746 | 490 | 725 | 755 | 548 | 89% |
+| 可压缩数据占用（MiB） | 257 | 109 | 256 | 256 | 80 | 73% |
+| 可压缩数据读（MiB/s） | 1004 | 1058 | 1326 | 1004 | 1306 | 81% |
+| 随机数据写（MiB/s） | 551 | 547 | 675 | 955 | 411 | 133% |
+| 随机数据读（MiB/s） | 845 | 1008 | 1524 | 1180 | 973 | 104% |
+
+省下的空间比 btrfs 少：tlfs 的单元按 4K 块对齐存放（btrfs 也按扇区对齐，但小文件的压缩数据能内联进元数据），且小文件（不超过一块）不压缩、走内联。为了把速度追到这个程度改过四处，都写进了 [files.md](files.md)「透明压缩」：zstd 工作区池复用；压缩交给工作队列并行做，空间在回写线程里按顺序预留（并行压缩、谁先压完谁分配时，单元在盘上乱序，顺序读变成随机读，读只有 360 MiB/s）；读改为异步，读完在工作队列里解压；只省一点的不存压缩版（fio 默认的随机数据每 32 块能压掉 1 块，只要求省一块时整份都被压缩，读写都只剩三分之一）。
 
 ## 跟踪点
 

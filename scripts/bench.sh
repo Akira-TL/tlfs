@@ -2,7 +2,7 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 suite=${1:-compare}
-[ -f "$root/tests/bench/$suite.sh" ] || { echo "usage: $0 [compare|build|parallel|profile]"; exit 2; }
+[ -f "$root/tests/bench/$suite.sh" ] || { echo "usage: $0 [compare|build|parallel|profile|compress]"; exit 2; }
 out=${TLFS_BENCH_DIR:-$root/logs/bench}/$suite
 mkdir -p "$out"
 TLFS_JOB="$root/tests/bench/$suite.sh" TLFS_FILES="$root/tests/bench/common.sh" TLFS_RUN="$out/run" \
@@ -16,7 +16,10 @@ grep -a "^tlfsxfs: bench " "$out/run.log" | awk '
       }
     return all[k, int((c + 1) / 2)]
   }
-  function ratio(m, t, o) { t += 0; o += 0; return (o > 0 && t > 0) ? (m ~ /_seconds$/ ? o / t : t / o) * 100 : 0 }
+  function ratio(m, t, o) {
+    t += 0; o += 0
+    return (o > 0 && t > 0) ? (m ~ /_(seconds|used_mib)$/ ? o / t : t / o) * 100 : 0
+  }
   {
     k = $3 SUBSEP $4; all[k, ++cnt[k]] = $5
     if (!($4 in seen)) { seen[$4] = 1; order[++n] = $4 }
