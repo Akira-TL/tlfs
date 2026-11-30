@@ -639,6 +639,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 	if (tlfs_acl_system(inode))
 		return -EPERM;
 	if (attr->ia_valid & ATTR_SIZE) {
+		clear_bit(TLFS_NO_PACK, &TLFS_I(inode)->state);
 		tlfs_seal_settle(inode);
 		inode_dio_wait(inode);
 		filemap_invalidate_lock(inode->i_mapping);

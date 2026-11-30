@@ -9,92 +9,195 @@
 
 #include "tlfs.h"
 
-#define READ_BATCH 32
-
-static int read_disk(struct tlfs_fs *fs, u64 bnr, unsigned int n, u8 *buf)
+int tlfs_disk_check(struct tlfs_fs *fs, u64 bnr, unsigned int n, const u8 *buf)
 {
-	size_t len = (size_t)n * TLFS_BLOCK_SIZE;
 	u64 *sums = tlfs_csum_fetch(fs, bnr, n);
-	struct bio *bio;
 	unsigned int i;
-	int err;
+	int err = PTR_ERR_OR_ZERO(sums);
 
-	if (IS_ERR(sums))
-		return PTR_ERR(sums);
-	bio = bio_alloc(fs->sb->s_bdev, DIV_ROUND_UP(len, PAGE_SIZE), REQ_OP_READ, GFP_NOFS);
-	bio->bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	tlfs_bio_add_buf(bio, buf, len);
-	err = submit_bio_wait(bio);
-	bio_put(bio);
-	if (is_vmalloc_addr(buf))
-		invalidate_kernel_vmap_range(buf, len);
 	for (i = 0; !err && sums && i < n; i++) {
 		if (!tlfs_csum_ok(sums[i], buf + (size_t)i * TLFS_BLOCK_SIZE)) {
 			tlfs_err(fs->sb, "data checksum mismatch at block %llu", bnr + i);
 			err = -EIO;
 		}
 	}
-	kvfree(sums);
+	if (!IS_ERR(sums))
+		kvfree(sums);
 	return err;
 }
 
-static int unit_read(struct tlfs_fs *fs, const struct tlfs_ext *x, void *ram)
+static int read_disk(struct tlfs_fs *fs, u64 bnr, unsigned int n, u8 *buf)
 {
-	size_t disk = (size_t)x->disk * TLFS_BLOCK_SIZE, room = zstd_dctx_workspace_bound(), got = 0, len;
-	u8 *buf = kvmalloc(disk, GFP_NOFS);
-	void *ws = kvmalloc(room, GFP_NOFS);
-	int err = buf && ws ? read_disk(fs, x->bytenr, x->disk, buf) : -ENOMEM;
-
-	if (!err) {
-		zstd_dctx *d = zstd_init_dctx(ws, room);
-
-		len = get_unaligned_le32(buf);
-		if (d && len && len <= disk - TLFS_UNIT_HEADER)
-			got = zstd_decompress_dctx(d, ram, (size_t)x->ram * TLFS_BLOCK_SIZE, buf + TLFS_UNIT_HEADER, len);
-		if (!d || !len || len > disk - TLFS_UNIT_HEADER || zstd_is_error(got) ||
-		    got != (size_t)x->ram * TLFS_BLOCK_SIZE) {
-			tlfs_err(fs->sb, "compressed unit at block %llu: cannot decompress", x->bytenr);
-			err = -EIO;
-		}
-	}
-	kvfree(ws);
-	kvfree(buf);
-	return err;
-}
-
-static void *unit_load(struct tlfs_fs *fs, const struct tlfs_ext *x)
-{
-	void *ram;
+	size_t len = (size_t)n * TLFS_BLOCK_SIZE;
+	struct bio *bio = bio_alloc(fs->sb->s_bdev, DIV_ROUND_UP(len, PAGE_SIZE), REQ_OP_READ, GFP_NOFS);
 	int err;
 
-	if (!IS_ENABLED(CONFIG_ZSTD_DECOMPRESS))
-		return ERR_PTR(-EOPNOTSUPP);
-	ram = kvmalloc((size_t)x->ram * TLFS_BLOCK_SIZE, GFP_NOFS);
-	err = ram ? unit_read(fs, x, ram) : -ENOMEM;
-	if (err) {
-		kvfree(ram);
-		return ERR_PTR(err);
-	}
-	return ram;
+	bio->bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+	tlfs_bio_add_buf(bio, buf, len);
+	err = submit_bio_wait(bio);
+	bio_put(bio);
+	if (is_vmalloc_addr(buf))
+		invalidate_kernel_vmap_range(buf, len);
+	return err ?: tlfs_disk_check(fs, bnr, n, buf);
 }
 
-static void *unit_block(void *ram, const struct tlfs_ext *x, u64 block)
+struct tlfs_zws {
+	struct list_head link;
+	void *ctx;
+	u8 *buf;
+	u8 mem[];
+};
+
+static size_t zws_room(bool pack)
 {
-	return ram + (size_t)(x->skip + block - x->first) * TLFS_BLOCK_SIZE;
+	zstd_parameters p;
+
+	if (!pack || !IS_ENABLED(CONFIG_ZSTD_COMPRESS))
+		return IS_ENABLED(CONFIG_ZSTD_DECOMPRESS) ? zstd_dctx_workspace_bound() : 0;
+	p = zstd_get_params(TLFS_PACK_LEVEL, TLFS_ZUNIT_BYTES);
+	return zstd_cctx_workspace_bound(&p.cParams);
+}
+
+static void *zws_ctx(bool pack, void *mem, size_t room)
+{
+	if (pack)
+		return IS_ENABLED(CONFIG_ZSTD_COMPRESS) ? zstd_init_cctx(mem, room) : NULL;
+	return IS_ENABLED(CONFIG_ZSTD_DECOMPRESS) ? zstd_init_dctx(mem, room) : NULL;
+}
+
+static struct tlfs_zws *zws_get(struct tlfs_fs *fs, bool pack)
+{
+	struct tlfs_zpool *pool = &fs->zpool[pack];
+	struct tlfs_zws *ws;
+	size_t room;
+
+	spin_lock(&pool->lock);
+	ws = list_first_entry_or_null(&pool->idle, struct tlfs_zws, link);
+	if (ws) {
+		list_del(&ws->link);
+		pool->n--;
+	}
+	spin_unlock(&pool->lock);
+	if (ws)
+		return ws;
+	room = zws_room(pack);
+	ws = kvzalloc(struct_size(ws, mem, room), GFP_NOFS);
+	if (ws && pack)
+		ws->buf = kvmalloc(TLFS_ZUNIT_BYTES, GFP_NOFS);
+	if (ws && (ws->buf || !pack))
+		ws->ctx = zws_ctx(pack, ws->mem, room);
+	if (!ws || !ws->ctx) {
+		if (ws)
+			kvfree(ws->buf);
+		kvfree(ws);
+		return NULL;
+	}
+	return ws;
+}
+
+static void zws_free(struct tlfs_zws *ws)
+{
+	kvfree(ws->buf);
+	kvfree(ws);
+}
+
+static void zws_put(struct tlfs_fs *fs, bool pack, struct tlfs_zws *ws)
+{
+	struct tlfs_zpool *pool = &fs->zpool[pack];
+
+	spin_lock(&pool->lock);
+	if (pool->n < num_online_cpus()) {
+		list_add(&ws->link, &pool->idle);
+		pool->n++;
+		ws = NULL;
+	}
+	spin_unlock(&pool->lock);
+	if (ws)
+		zws_free(ws);
+}
+
+void tlfs_zpool_init(struct tlfs_fs *fs)
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		spin_lock_init(&fs->zpool[i].lock);
+		INIT_LIST_HEAD(&fs->zpool[i].idle);
+	}
+}
+
+void tlfs_zpool_free(struct tlfs_fs *fs)
+{
+	struct tlfs_zws *ws, *next;
+	int i;
+
+	for (i = 0; i < 2; i++)
+		list_for_each_entry_safe(ws, next, &fs->zpool[i].idle, link)
+			zws_free(ws);
+}
+
+unsigned int tlfs_unit_pack(struct tlfs_fs *fs, const void *src, unsigned int blocks, void *dst)
+{
+	size_t len = (size_t)blocks * TLFS_BLOCK_SIZE, room = len - max_t(size_t, TLFS_BLOCK_SIZE, len / 8), got;
+	zstd_parameters params;
+	struct tlfs_zws *ws;
+	unsigned int disk = 0;
+
+	if (!IS_ENABLED(CONFIG_ZSTD_COMPRESS) || blocks < 2)
+		return 0;
+	params = zstd_get_params(TLFS_PACK_LEVEL, len);
+	ws = zws_get(fs, true);
+	if (!ws)
+		return 0;
+	got = zstd_compress_cctx(ws->ctx, ws->buf + TLFS_UNIT_HEADER, room - TLFS_UNIT_HEADER, src, len, &params);
+	if (!zstd_is_error(got)) {
+		put_unaligned_le32(got, ws->buf);
+		disk = DIV_ROUND_UP(TLFS_UNIT_HEADER + got, TLFS_BLOCK_SIZE);
+		memset(ws->buf + TLFS_UNIT_HEADER + got, 0, (size_t)disk * TLFS_BLOCK_SIZE - TLFS_UNIT_HEADER - got);
+		memcpy(dst, ws->buf, (size_t)disk * TLFS_BLOCK_SIZE);
+	}
+	zws_put(fs, true, ws);
+	return disk;
+}
+
+int tlfs_unit_decode(struct tlfs_fs *fs, const struct tlfs_ext *x, const u8 *disk, void *ram)
+{
+	size_t room = (size_t)x->disk * TLFS_BLOCK_SIZE - TLFS_UNIT_HEADER, want = (size_t)x->ram * TLFS_BLOCK_SIZE;
+	size_t len = get_unaligned_le32(disk), got = 0;
+	struct tlfs_zws *ws;
+
+	if (!IS_ENABLED(CONFIG_ZSTD_DECOMPRESS))
+		return -EOPNOTSUPP;
+	ws = zws_get(fs, false);
+	if (!ws)
+		return -ENOMEM;
+	if (len && len <= room)
+		got = zstd_decompress_dctx(ws->ctx, ram, want, disk + TLFS_UNIT_HEADER, len);
+	zws_put(fs, false, ws);
+	if (!len || len > room || zstd_is_error(got) || got != want) {
+		tlfs_err(fs->sb, "compressed unit at block %llu: cannot decompress", x->bytenr);
+		return -EIO;
+	}
+	return 0;
 }
 
 int tlfs_ext_read_block(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, void *out)
 {
-	void *ram;
+	u8 *disk, *ram;
+	int err;
 
 	if (!tlfs_packed(x))
 		return read_disk(fs, x->bytenr + block - x->first, 1, out);
-	ram = unit_load(fs, x);
-	if (IS_ERR(ram))
-		return PTR_ERR(ram);
-	memcpy(out, unit_block(ram, x, block), TLFS_BLOCK_SIZE);
+	disk = kvmalloc((size_t)x->disk * TLFS_BLOCK_SIZE, GFP_NOFS);
+	ram = kvmalloc((size_t)x->ram * TLFS_BLOCK_SIZE, GFP_NOFS);
+	err = disk && ram ? read_disk(fs, x->bytenr, x->disk, disk) : -ENOMEM;
+	if (!err)
+		err = tlfs_unit_decode(fs, x, disk, ram);
+	if (!err)
+		memcpy(out, ram + (size_t)(x->skip + block - x->first) * TLFS_BLOCK_SIZE, TLFS_BLOCK_SIZE);
 	kvfree(ram);
-	return 0;
+	kvfree(disk);
+	return err;
 }
 
 bool tlfs_packed_in(struct inode *inode, u64 first, u64 end)
@@ -110,147 +213,4 @@ bool tlfs_packed_in(struct inode *inode, u64 first, u64 end)
 		b = x.first + x.count;
 	}
 	return false;
-}
-
-struct pack_read {
-	struct inode *inode;
-	struct bio *bio;
-	u64 next;
-	struct tlfs_ext unit;
-	void *ram;
-	struct folio *folios[READ_BATCH];
-	bool bad[READ_BATCH];
-	unsigned int n;
-};
-
-static void mark_bad(struct pack_read *r, struct folio *folio)
-{
-	unsigned int i;
-
-	for (i = r->n; i-- > 0;) {
-		if (r->folios[i] == folio) {
-			r->bad[i] = true;
-			return;
-		}
-	}
-}
-
-static void submit(struct pack_read *r)
-{
-	struct tlfs_fs *fs = TLFS_FS(r->inode->i_sb);
-	struct bio *bio = r->bio;
-	u64 bnr, *sums;
-	struct folio_iter fi;
-	unsigned int k = 0;
-	int err;
-
-	if (!bio)
-		return;
-	r->bio = NULL;
-	bnr = bio->bi_iter.bi_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	sums = tlfs_csum_fetch(fs, bnr, bio->bi_iter.bi_size >> TLFS_BLOCK_SHIFT);
-	err = PTR_ERR_OR_ZERO(sums) ?: submit_bio_wait(bio);
-	bio_for_each_folio_all(fi, bio) {
-		if (err || tlfs_csum_check(fs, IS_ERR(sums) ? NULL : sums, fi.folio, fi.offset, fi.length, bnr + k, k))
-			mark_bad(r, fi.folio);
-		k += fi.length >> TLFS_BLOCK_SHIFT;
-	}
-	if (!IS_ERR(sums))
-		kvfree(sums);
-	bio_put(bio);
-}
-
-static void finish(struct pack_read *r)
-{
-	unsigned int i;
-
-	submit(r);
-	for (i = 0; i < r->n; i++)
-		folio_end_read(r->folios[i], !r->bad[i]);
-	r->n = 0;
-}
-
-static void add_disk(struct pack_read *r, struct folio *folio, size_t off, u64 bnr)
-{
-	if (r->bio && (bnr != r->next || !bio_add_folio(r->bio, folio, TLFS_BLOCK_SIZE, off)))
-		submit(r);
-	if (!r->bio) {
-		r->bio = bio_alloc(r->inode->i_sb->s_bdev, READ_BATCH, REQ_OP_READ, GFP_NOFS);
-		r->bio->bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-		bio_add_folio_nofail(r->bio, folio, TLFS_BLOCK_SIZE, off);
-	}
-	r->next = bnr + 1;
-}
-
-static int add_packed(struct pack_read *r, struct folio *folio, size_t off, const struct tlfs_ext *x, u64 block)
-{
-	if (!r->ram || r->unit.bytenr != x->bytenr) {
-		kvfree(r->ram);
-		r->ram = unit_load(TLFS_FS(r->inode->i_sb), x);
-		if (IS_ERR(r->ram)) {
-			int err = PTR_ERR(r->ram);
-
-			r->ram = NULL;
-			return err;
-		}
-		r->unit = *x;
-	}
-	memcpy_to_folio(folio, off, unit_block(r->ram, x, block), TLFS_BLOCK_SIZE);
-	return 0;
-}
-
-static int read_block(struct pack_read *r, struct folio *folio, size_t off)
-{
-	u64 block = (folio_pos(folio) + off) >> TLFS_BLOCK_SHIFT;
-	struct tlfs_ext x;
-	int err = tlfs_file_extent(r->inode, block, &x);
-
-	if (err && err != -ENOENT)
-		return err;
-	if (err || x.first > block || (x.flags & TLFS_EXTENT_UNWRITTEN)) {
-		folio_zero_range(folio, off, TLFS_BLOCK_SIZE);
-		return 0;
-	}
-	if (tlfs_packed(&x))
-		return add_packed(r, folio, off, &x, block);
-	add_disk(r, folio, off, x.bytenr + block - x.first);
-	return 0;
-}
-
-static void read_one(struct pack_read *r, struct folio *folio)
-{
-	size_t off;
-
-	if (r->n == READ_BATCH)
-		finish(r);
-	r->folios[r->n] = folio;
-	r->bad[r->n] = false;
-	r->n++;
-	for (off = 0; off < folio_size(folio); off += TLFS_BLOCK_SIZE)
-		if (read_block(r, folio, off))
-			r->bad[r->n - 1] = true;
-}
-
-static void read_done(struct pack_read *r)
-{
-	finish(r);
-	kvfree(r->ram);
-}
-
-void tlfs_packed_read_folio(struct folio *folio)
-{
-	struct pack_read r = { .inode = folio->mapping->host };
-
-	read_one(&r, folio);
-	read_done(&r);
-}
-
-void tlfs_packed_readahead(struct readahead_control *rac)
-{
-	struct pack_read r = { .inode = rac->mapping->host };
-	struct folio *folio;
-
-	while ((folio = readahead_folio(rac)))
-		read_one(&r, folio);
-	read_done(&r);
 }

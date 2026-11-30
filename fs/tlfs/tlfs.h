@@ -30,6 +30,10 @@ struct file_kattr;
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
 #define TLFS_NO_INLINE 2
+#define TLFS_NO_PACK 3
+#define TLFS_PREALLOCATED 4
+#define TLFS_PACK_LEVEL 3
+#define TLFS_ZUNIT_BYTES (TLFS_ZUNIT_BLOCKS * TLFS_BLOCK_SIZE)
 #define TLFS_SAVE_WINDOW (10 * HZ)
 #define TLFS_LINES_DELAY HZ
 #define TLFS_LACKS_EXTENTS 1
@@ -205,6 +209,16 @@ struct tlfs_fs {
 	unsigned int nmoved;
 
 	struct workqueue_struct *endio_wq;
+	struct workqueue_struct *pack_wq;
+	atomic_t packing;
+	spinlock_t pack_lock;
+	struct list_head pack_done;
+	struct work_struct pack_done_work;
+	struct tlfs_zpool {
+		spinlock_t lock;
+		struct list_head idle;
+		unsigned int n;
+	} zpool[2];
 	spinlock_t endio_lock;
 	struct list_head endio_list;
 	struct work_struct endio_work;
@@ -486,6 +500,13 @@ void tlfs_packed_readahead(struct readahead_control *rac);
 void tlfs_bio_add_buf(struct bio *bio, void *buf, size_t len);
 bool tlfs_packing(struct inode *inode);
 int tlfs_pack_writepages(struct address_space *mapping, struct writeback_control *wbc);
+int tlfs_pack_init(struct tlfs_fs *fs);
+void tlfs_pack_exit(struct tlfs_fs *fs);
+void tlfs_zpool_init(struct tlfs_fs *fs);
+void tlfs_zpool_free(struct tlfs_fs *fs);
+unsigned int tlfs_unit_pack(struct tlfs_fs *fs, const void *src, unsigned int blocks, void *dst);
+int tlfs_unit_decode(struct tlfs_fs *fs, const struct tlfs_ext *x, const u8 *disk, void *ram);
+int tlfs_disk_check(struct tlfs_fs *fs, u64 bnr, unsigned int n, const u8 *buf);
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
 int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x);
 void tlfs_extmap_forget(struct inode *inode);

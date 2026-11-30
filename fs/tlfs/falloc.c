@@ -345,6 +345,7 @@ long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	filemap_invalidate_lock(inode->i_mapping);
 	switch (mode & ~FALLOC_FL_KEEP_SIZE) {
 	case 0:
+		set_bit(TLFS_PREALLOCATED, &TLFS_I(inode)->state);
 		err = prealloc(inode, offset, len, keep);
 		break;
 	case FALLOC_FL_PUNCH_HOLE:

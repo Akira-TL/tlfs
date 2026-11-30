@@ -3,41 +3,35 @@
 #include <linux/blkdev.h>
 #include <linux/highmem.h>
 #include <linux/pagemap.h>
-#include <linux/quotaops.h>
 #include <linux/slab.h>
-#include <linux/unaligned.h>
 #include <linux/writeback.h>
-#include <linux/zstd.h>
 
 #include "tlfs.h"
-
-#define PACK_LEVEL 3
-#define UNIT_BYTES (TLFS_ZUNIT_BLOCKS * TLFS_BLOCK_SIZE)
 
 struct piece {
 	u64 first, count, bnr;
 };
 
 struct pack_io {
-	struct work_struct work;
+	struct work_struct pack;
+	struct list_head link;
 	struct inode *inode;
+	blk_opf_t opf;
 	u64 first, count;
+	bool plain;
 	struct tlfs_ext x;
-	struct piece pieces[TLFS_ZUNIT_BLOCKS];
+	struct piece pieces[TLFS_WRITE_CHUNK];
 	unsigned int npieces, nfolios;
-	struct folio *folios[TLFS_ZUNIT_BLOCKS];
+	struct folio *folios[TLFS_WRITE_CHUNK];
 	atomic_t pending;
 	int error;
-	void *buf;
+	void *buf, *out;
 };
 
 struct pack_wb {
 	struct inode *inode;
 	struct writeback_control *wbc;
 	struct pack_io *io;
-	zstd_cctx *cctx;
-	void *ws, *zbuf;
-	zstd_parameters params;
 };
 
 void tlfs_bio_add_buf(struct bio *bio, void *buf, size_t len)
@@ -57,7 +51,7 @@ static int register_io(struct tlfs_op *op, struct pack_io *io)
 
 	op->changed = true;
 	if (tlfs_packed(&io->x)) {
-		tlfs_csum_buf(fs, io->buf, io->x.bytenr, io->x.disk);
+		tlfs_csum_buf(fs, io->out, io->x.bytenr, io->x.disk);
 		tlfs_claim(fs, io->x.bytenr, io->x.disk);
 		err = tlfs_set_ext(op, inode, io->first, io->first + io->count, &io->x);
 	}
@@ -85,37 +79,76 @@ static void release_io(struct tlfs_fs *fs, struct pack_io *io)
 		tlfs_unreserve(fs, io->pieces[i].bnr, io->pieces[i].count);
 }
 
-static void io_done(struct work_struct *work)
+#define DONE_BATCH 64
+
+static void finish_io(struct pack_io *io, int err)
 {
-	struct pack_io *io = container_of(work, struct pack_io, work);
-	struct inode *inode = io->inode;
-	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	struct tlfs_op op;
 	unsigned int i;
 
-	tlfs_unpend(inode, io->first, io->first + io->count);
-	if (!io->error)
-		io->error = tlfs_op_begin_shared(TLFS_BR(inode), &op, NULL, NULL);
-	if (!io->error) {
-		tlfs_op_hold(&op, inode, NULL);
-		io->error = register_io(&op, io);
-		tlfs_op_unhold(&op);
-		io->error = tlfs_op_end(&op, io->error);
-	} else {
-		release_io(fs, io);
-	}
-	if (io->error)
-		mapping_set_error(inode->i_mapping, io->error);
+	if (err)
+		mapping_set_error(io->inode->i_mapping, err);
 	for (i = 0; i < io->nfolios; i++)
 		folio_end_writeback(io->folios[i]);
+	kvfree(io->out);
 	kvfree(io->buf);
-	kfree(io);
+	kvfree(io);
+}
+
+static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
+{
+	struct pack_io *io, *next;
+	struct tlfs_op op;
+	int start = tlfs_op_begin_shared(br, &op, NULL, NULL), err = start;
+
+	list_for_each_entry(io, batch, link) {
+		tlfs_unpend(io->inode, io->first, io->first + io->count);
+		if (!io->error && !err) {
+			tlfs_op_hold(&op, io->inode, NULL);
+			err = register_io(&op, io);
+			tlfs_op_unhold(&op);
+			tlfs_op_yield(&op);
+			io->error = err;
+		} else {
+			release_io(br->fs, io);
+		}
+	}
+	if (!start)
+		err = tlfs_op_end(&op, err);
+	list_for_each_entry_safe(io, next, batch, link)
+		finish_io(io, io->error ?: err);
+}
+
+static void done_work(struct work_struct *work)
+{
+	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, pack_done_work);
+	LIST_HEAD(list);
+
+	spin_lock_irq(&fs->pack_lock);
+	list_splice_init(&fs->pack_done, &list);
+	spin_unlock_irq(&fs->pack_lock);
+	while (!list_empty(&list)) {
+		struct tlfs_branch *br = TLFS_BR(list_first_entry(&list, struct pack_io, link)->inode);
+		LIST_HEAD(batch);
+		unsigned int n = 0;
+
+		while (!list_empty(&list) && n++ < DONE_BATCH &&
+		       TLFS_BR(list_first_entry(&list, struct pack_io, link)->inode) == br)
+			list_move_tail(list.next, &batch);
+		finish_batch(br, &batch);
+	}
 }
 
 static void io_put(struct pack_io *io)
 {
-	if (atomic_dec_and_test(&io->pending))
-		queue_work(TLFS_FS(io->inode->i_sb)->endio_wq, &io->work);
+	struct tlfs_fs *fs = TLFS_FS(io->inode->i_sb);
+	unsigned long flags;
+
+	if (!atomic_dec_and_test(&io->pending))
+		return;
+	spin_lock_irqsave(&fs->pack_lock, flags);
+	list_add_tail(&io->link, &fs->pack_done);
+	spin_unlock_irqrestore(&fs->pack_lock, flags);
+	queue_work(fs->endio_wq, &fs->pack_done_work);
 }
 
 static void io_end_bio(struct bio *bio)
@@ -128,106 +161,125 @@ static void io_end_bio(struct bio *bio)
 	io_put(io);
 }
 
-static void submit(struct pack_wb *w, u64 bnr, void *buf, size_t len)
+static void submit(struct pack_io *io, u64 bnr, void *buf, size_t len)
 {
-	struct bio *bio = bio_alloc(w->inode->i_sb->s_bdev, DIV_ROUND_UP(len, PAGE_SIZE),
-				    REQ_OP_WRITE | wbc_to_write_flags(w->wbc), GFP_NOFS);
+	struct bio *bio = bio_alloc(io->inode->i_sb->s_bdev, DIV_ROUND_UP(len, PAGE_SIZE), io->opf, GFP_NOFS);
 
 	bio->bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	bio->bi_private = w->io;
+	bio->bi_private = io;
 	bio->bi_end_io = io_end_bio;
-	wbc_init_bio(w->wbc, bio);
 	if (is_vmalloc_addr(buf))
 		flush_kernel_vmap_range(buf, len);
 	tlfs_bio_add_buf(bio, buf, len);
-	atomic_inc(&w->io->pending);
+	atomic_inc(&io->pending);
 	submit_bio(bio);
 }
 
-static unsigned int squeeze(struct pack_wb *w, struct pack_io *io)
+static int reserve(struct pack_io *io)
 {
-	size_t len = io->count * TLFS_BLOCK_SIZE, room = len - TLFS_BLOCK_SIZE, got;
+	struct inode *inode = io->inode;
+	u64 b = io->first, end = io->first + io->count;
 
-	if (!IS_ENABLED(CONFIG_ZSTD_COMPRESS) || io->count < 2 || !w->cctx)
-		return 0;
-	got = zstd_compress_cctx(w->cctx, w->zbuf + TLFS_UNIT_HEADER, room - TLFS_UNIT_HEADER, io->buf, len,
-				 &w->params);
-	if (zstd_is_error(got))
-		return 0;
-	put_unaligned_le32(got, w->zbuf);
-	memset(w->zbuf + TLFS_UNIT_HEADER + got, 0, room - TLFS_UNIT_HEADER - got);
-	return DIV_ROUND_UP(TLFS_UNIT_HEADER + got, TLFS_BLOCK_SIZE);
-}
-
-static bool place_packed(struct pack_wb *w, struct pack_io *io, unsigned int disk)
-{
-	struct tlfs_fs *fs = TLFS_FS(w->inode->i_sb);
-	u64 start, got;
-
-	if (!disk || tlfs_reserve(fs, tlfs_data_goal(w->inode), disk, &start, &got))
-		return false;
-	if (got < disk) {
-		tlfs_unreserve(fs, start, got);
-		return false;
-	}
-	tlfs_data_placed(w->inode, start + got);
-	memcpy(io->buf, w->zbuf, (size_t)disk * TLFS_BLOCK_SIZE);
-	io->x = (struct tlfs_ext){ .first = io->first, .count = io->count, .bytenr = start, .disk = disk,
-				   .ram = io->count, .algo = TLFS_COMPRESS_ZSTD,
-				   .flags = tlfs_stamp(w->inode, TLFS_EXTENT_COMPRESSED) };
-	if (tlfs_set_feature(fs, &fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_COMPRESSED))
-		WRITE_ONCE(fs->packed, true);
-	submit(w, start, io->buf, (size_t)disk * TLFS_BLOCK_SIZE);
-	return true;
-}
-
-static int place_plain(struct pack_wb *w, struct pack_io *io)
-{
-	struct tlfs_fs *fs = TLFS_FS(w->inode->i_sb);
-	u64 b = io->first;
-
-	while (b < io->first + io->count) {
+	while (b < end) {
 		struct piece *p = &io->pieces[io->npieces];
-		int err = tlfs_reserve(fs, tlfs_data_goal(w->inode), io->first + io->count - b, &p->bnr, &p->count);
+		int err = tlfs_reserve(TLFS_FS(inode->i_sb), tlfs_data_goal(inode), end - b, &p->bnr, &p->count);
 
 		if (err)
 			return err;
-		tlfs_data_placed(w->inode, p->bnr + p->count);
+		tlfs_data_placed(inode, p->bnr + p->count);
 		p->first = b;
 		io->npieces++;
-		submit(w, p->bnr, io->buf + (b - io->first) * TLFS_BLOCK_SIZE, p->count * TLFS_BLOCK_SIZE);
 		b += p->count;
 	}
 	return 0;
 }
 
-static int flush(struct pack_wb *w)
+static bool try_pack(struct pack_io *io)
+{
+	struct inode *inode = io->inode;
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	u64 start = io->pieces[0].bnr, room = io->pieces[0].count;
+	unsigned int disk = 0, i;
+
+	if (io->count > 1)
+		io->out = kvmalloc((io->count - 1) * TLFS_BLOCK_SIZE, GFP_NOFS);
+	if (io->out)
+		disk = tlfs_unit_pack(fs, io->buf, io->count, io->out);
+	if (!disk && io->out && io->count == TLFS_ZUNIT_BLOCKS)
+		set_bit(TLFS_NO_PACK, &TLFS_I(inode)->state);
+	if (!disk || disk > room)
+		return false;
+	tlfs_unreserve(fs, start + disk, room - disk);
+	for (i = 1; i < io->npieces; i++)
+		tlfs_unreserve(fs, io->pieces[i].bnr, io->pieces[i].count);
+	io->npieces = 0;
+	io->x = (struct tlfs_ext){ .first = io->first, .count = io->count, .bytenr = start, .disk = disk,
+				   .ram = io->count, .algo = TLFS_COMPRESS_ZSTD,
+				   .flags = tlfs_stamp(inode, TLFS_EXTENT_COMPRESSED) };
+	if (tlfs_set_feature(fs, &fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_COMPRESSED))
+		WRITE_ONCE(fs->packed, true);
+	submit(io, start, io->out, (size_t)disk * TLFS_BLOCK_SIZE);
+	return true;
+}
+
+static void pack_unit(struct pack_io *io)
+{
+	unsigned int i;
+
+	if (io->plain || !try_pack(io))
+		for (i = 0; i < io->npieces; i++)
+			submit(io, io->pieces[i].bnr, io->buf + (io->pieces[i].first - io->first) * TLFS_BLOCK_SIZE,
+			       io->pieces[i].count * TLFS_BLOCK_SIZE);
+	io_put(io);
+}
+
+static void pack_work(struct work_struct *work)
+{
+	struct pack_io *io = container_of(work, struct pack_io, pack);
+	struct tlfs_fs *fs = TLFS_FS(io->inode->i_sb);
+
+	pack_unit(io);
+	atomic_dec(&fs->packing);
+	wake_up_var(&fs->packing);
+}
+
+static void flush(struct pack_wb *w)
 {
 	struct pack_io *io = w->io;
-	int err = 0;
+	struct tlfs_fs *fs;
+	int err;
 
 	if (!io)
-		return 0;
-	if (!place_packed(w, io, squeeze(w, io)))
-		err = place_plain(w, io);
-	if (err)
-		cmpxchg(&io->error, 0, err);
+		return;
+	fs = TLFS_FS(io->inode->i_sb);
 	w->io = NULL;
-	io_put(io);
-	return err;
+	io->opf = REQ_OP_WRITE | wbc_to_write_flags(w->wbc);
+	err = reserve(io);
+	if (err) {
+		io->error = err;
+		io_put(io);
+	} else if (io->plain) {
+		pack_unit(io);
+	} else {
+		wait_var_event(&fs->packing, atomic_read(&fs->packing) < 2 * num_online_cpus());
+		atomic_inc(&fs->packing);
+		queue_work(fs->pack_wq, &io->pack);
+	}
 }
 
 static int start_io(struct pack_wb *w, u64 first)
 {
-	struct pack_io *io = kzalloc(sizeof(*io), GFP_NOFS);
+	bool plain = test_bit(TLFS_NO_PACK, &TLFS_I(w->inode)->state);
+	struct pack_io *io = kvzalloc(sizeof(*io), GFP_NOFS);
 
 	if (io)
-		io->buf = kvmalloc(UNIT_BYTES, GFP_NOFS);
+		io->buf = kvmalloc((plain ? TLFS_WRITE_CHUNK : TLFS_ZUNIT_BLOCKS) * TLFS_BLOCK_SIZE, GFP_NOFS);
 	if (!io || !io->buf) {
-		kfree(io);
+		kvfree(io);
 		return -ENOMEM;
 	}
-	INIT_WORK(&io->work, io_done);
+	io->plain = plain;
+	INIT_WORK(&io->pack, pack_work);
 	io->inode = w->inode;
 	io->first = first;
 	atomic_set(&io->pending, 1);
@@ -243,11 +295,10 @@ static int add_folio(struct pack_wb *w, struct folio *folio, loff_t isize)
 	void *dst;
 	int err;
 
-	if (io && (first != io->first + io->count || first / TLFS_ZUNIT_BLOCKS != io->first / TLFS_ZUNIT_BLOCKS)) {
-		err = flush(w);
-		if (err)
-			return err;
-	}
+	if (io && (first != io->first + io->count ||
+		   (io->plain ? io->count + n > TLFS_WRITE_CHUNK :
+				first / TLFS_ZUNIT_BLOCKS != io->first / TLFS_ZUNIT_BLOCKS)))
+		flush(w);
 	if (!w->io) {
 		err = start_io(w, first);
 		if (err)
@@ -263,27 +314,12 @@ static int add_folio(struct pack_wb *w, struct folio *folio, loff_t isize)
 	return 0;
 }
 
-static void setup(struct pack_wb *w)
-{
-	size_t room;
-
-	if (!IS_ENABLED(CONFIG_ZSTD_COMPRESS))
-		return;
-	w->params = zstd_get_params(PACK_LEVEL, UNIT_BYTES);
-	room = zstd_cctx_workspace_bound(&w->params.cParams);
-	w->ws = kvmalloc(room, GFP_NOFS);
-	w->zbuf = kvmalloc(UNIT_BYTES, GFP_NOFS);
-	if (w->ws && w->zbuf)
-		w->cctx = zstd_init_cctx(w->ws, room);
-}
-
 int tlfs_pack_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
 	struct pack_wb w = { .inode = mapping->host, .wbc = wbc };
 	struct folio *folio = NULL;
 	int err = 0;
 
-	setup(&w);
 	while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
 		loff_t isize = i_size_read(w.inode);
 
@@ -296,13 +332,32 @@ int tlfs_pack_writepages(struct address_space *mapping, struct writeback_control
 			folio_redirty_for_writepage(wbc, folio);
 		folio_unlock(folio);
 	}
-	err = flush(&w) ?: err;
-	kvfree(w.zbuf);
-	kvfree(w.ws);
+	flush(&w);
 	return err;
 }
 
 bool tlfs_packing(struct inode *inode)
 {
-	return IS_ENABLED(CONFIG_ZSTD_COMPRESS) && i_size_read(inode) > TLFS_BLOCK_SIZE && tlfs_compress_set(inode);
+	return IS_ENABLED(CONFIG_ZSTD_COMPRESS) && i_size_read(inode) > TLFS_BLOCK_SIZE &&
+	       !test_bit(TLFS_NO_PACK, &TLFS_I(inode)->state) && !test_bit(TLFS_PREALLOCATED, &TLFS_I(inode)->state) &&
+	       tlfs_compress_set(inode);
+}
+
+int tlfs_pack_init(struct tlfs_fs *fs)
+{
+	tlfs_zpool_init(fs);
+	atomic_set(&fs->packing, 0);
+	spin_lock_init(&fs->pack_lock);
+	INIT_LIST_HEAD(&fs->pack_done);
+	INIT_WORK(&fs->pack_done_work, done_work);
+	fs->pack_wq = alloc_workqueue("tlfs-pack", WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+	return fs->pack_wq ? 0 : -ENOMEM;
+}
+
+void tlfs_pack_exit(struct tlfs_fs *fs)
+{
+	if (!fs->pack_wq)
+		return;
+	destroy_workqueue(fs->pack_wq);
+	tlfs_zpool_free(fs);
 }

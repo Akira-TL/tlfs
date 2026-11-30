@@ -122,6 +122,7 @@ static void free_fs(struct tlfs_fs *fs)
 	tlfs_auto_free(fs);
 	tlfs_csum_free(fs);
 	tlfs_backref_free(fs);
+	tlfs_pack_exit(fs);
 	tlfs_endio_exit(fs);
 	tlfs_tx_free(fs);
 	tlfs_node_locks_free(fs);
@@ -458,7 +459,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	mutex_init(&fs->backref_lock);
 	spin_lock_init(&fs->id_lock);
 	atomic_set(&fs->policy_gen, 1);
-	err = tlfs_endio_init(fs);
+	err = tlfs_endio_init(fs) ?: tlfs_pack_init(fs);
 	if (err) {
 		free_fs(fs);
 		return err;
