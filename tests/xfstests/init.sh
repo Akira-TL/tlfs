@@ -55,4 +55,4 @@ dmesg >results/dmesg.log
 tar -cf /dev/vde results
 sync
 echo "tlfsxfs: done"
-poweroff -f
+poweroff -f 2>/dev/null || { echo 1 >/proc/sys/kernel/sysrq; echo o >/proc/sysrq-trigger; }
