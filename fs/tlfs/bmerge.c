@@ -16,24 +16,6 @@
 
 enum { ACT_CREATE, ACT_ADD, ACT_TAKE, ACT_DROP, ACT_TEXT };
 
-struct view {
-	struct tlfs_fs *fs;
-	struct tlfs_root root;
-	struct tlfs_branch *live;
-};
-
-struct name_ent {
-	u64 ino;
-	u16 len;
-	char name[TLFS_NAME_LEN];
-};
-
-struct names {
-	struct name_ent *e;
-	u32 n;
-	u32 cap;
-};
-
 struct action {
 	u8 kind;
 	bool gone;
@@ -46,9 +28,9 @@ struct action {
 };
 
 struct plan {
-	struct view base;
-	struct view src;
-	struct view dst;
+	struct tlfs_view base;
+	struct tlfs_view src;
+	struct tlfs_view dst;
 	struct xarray cs;
 	struct xarray ct;
 	struct xarray created;
@@ -63,94 +45,6 @@ struct plan {
 	u32 total_conflicts;
 	u32 texts;
 };
-
-static int view_lookup(const struct view *v, const struct tlfs_key *key, void *out, u16 room, u16 *size)
-{
-	if (v->live)
-		return tlfs_br_lookup(v->live, key, out, room, size);
-	return tlfs_tree_lookup(&tlfs_bh_ops, v->fs, v->root.bnr, v->root.level, key, out, room, size);
-}
-
-static int view_next(const struct view *v, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
-		     u16 *size)
-{
-	if (v->live)
-		return tlfs_br_next(v->live, after, key, out, room, size);
-	return tlfs_tree_next(&tlfs_bh_ops, v->fs, v->root.bnr, v->root.level, after, key, out, room, size);
-}
-
-static int view_inode(const struct view *v, u64 ino, struct tlfs_inode_item *it)
-{
-	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
-	u16 size;
-	int err = view_lookup(v, &key, it, sizeof(*it), &size);
-
-	return !err && size != sizeof(*it) ? -EUCLEAN : err;
-}
-
-static bool view_has(const struct view *v, u64 ino, struct tlfs_inode_item *it)
-{
-	return !view_inode(v, ino, it) && le32_to_cpu(it->nlink);
-}
-
-static int add_name(struct names *l, const char *name, u16 len, u64 ino)
-{
-	if (l->n == l->cap) {
-		struct name_ent *more = kvmalloc_array(l->cap ? l->cap * 2 : 32, sizeof(*more), GFP_KERNEL);
-
-		if (!more)
-			return -ENOMEM;
-		if (l->n)
-			memcpy(more, l->e, l->n * sizeof(*more));
-		kvfree(l->e);
-		l->e = more;
-		l->cap = l->cap ? l->cap * 2 : 32;
-	}
-	l->e[l->n].ino = ino;
-	l->e[l->n].len = len;
-	memcpy(l->e[l->n].name, name, len);
-	l->n++;
-	return 0;
-}
-
-static int view_names(const struct view *v, u64 dir, struct names *l)
-{
-	struct tlfs_key after = { dir, TLFS_DIRINDEX_KEY, 0 }, key;
-	u16 room = tlfs_dirent_size(TLFS_NAME_LEN), size;
-	u8 *buf = kmalloc(room, GFP_KERNEL);
-	int err = buf ? 0 : -ENOMEM;
-
-	l->n = 0;
-	while (!err) {
-		const struct tlfs_dirent *de;
-		const char *name;
-		u16 pos = 0;
-
-		err = view_next(v, &after, &key, buf, room, &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != dir || key.type != TLFS_DIRINDEX_KEY))) {
-			err = 0;
-			break;
-		}
-		if (!err && tlfs_dirent_next(buf, size, &pos, &de, &name) != 1)
-			err = -EUCLEAN;
-		if (!err)
-			err = add_name(l, name, le16_to_cpu(de->name_len), le64_to_cpu(de->ino));
-		after = key;
-	}
-	kfree(buf);
-	return err;
-}
-
-static u64 find_name(const struct names *l, const char *name, u16 len)
-{
-	u32 i;
-
-	for (i = 0; i < l->n; i++)
-		if (l->e[i].len == len && !memcmp(l->e[i].name, name, len))
-			return l->e[i].ino;
-	return 0;
-}
 
 static bool same_content(const struct tlfs_inode_item *x, const struct tlfs_inode_item *y)
 {
@@ -199,7 +93,7 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 	return xa_err(xa_store(x, key->objectid, xa_mk_value(bits), GFP_KERNEL));
 }
 
-static int changes(const struct view *base, const struct view *v, struct xarray *x)
+static int changes(const struct tlfs_view *base, const struct tlfs_view *v, struct xarray *x)
 {
 	return tlfs_tree_diff(&tlfs_bh_ops, base->fs, base->root.bnr, base->root.level, v->root.bnr, v->root.level,
 			      note_change, x);
@@ -243,9 +137,9 @@ static int plan_create(struct plan *p, u64 ino, u64 dir)
 {
 	struct tlfs_inode_item it;
 
-	if (view_has(&p->dst, ino, &it) || xa_load(&p->created, ino))
+	if (tlfs_view_has(&p->dst, ino, &it) || xa_load(&p->created, ino))
 		return 0;
-	if (!view_inode(&p->dst, ino, &it))
+	if (!tlfs_view_inode(&p->dst, ino, &it))
 		return -EEXIST;
 	return xa_err(xa_store(&p->created, ino, xa_mk_value(1), GFP_KERNEL)) ?:
 	       add_action(p, ACT_CREATE, dir, ino, NULL, 0);
@@ -263,15 +157,15 @@ static int add_drop(struct plan *p, u64 dir, u64 ino, const char *name, u16 len,
 static int plan_drop(struct plan *p, u64 dir, const char *name, u16 len, u64 ino, bool *ok)
 {
 	struct tlfs_inode_item it;
-	struct names l = { 0 };
-	bool gone = !view_has(&p->src, ino, &it);
+	struct tlfs_dir_names l = { 0 };
+	bool gone = !tlfs_view_has(&p->src, ino, &it);
 	int err = 0;
 	u32 i;
 
 	*ok = !gone || !changed_in_target(p, ino);
-	if (!*ok || !gone || view_inode(&p->dst, ino, &it) || !S_ISDIR(le32_to_cpu(it.mode)))
+	if (!*ok || !gone || tlfs_view_inode(&p->dst, ino, &it) || !S_ISDIR(le32_to_cpu(it.mode)))
 		return *ok ? add_drop(p, dir, ino, name, len, gone) : 0;
-	err = view_names(&p->dst, ino, &l);
+	err = tlfs_view_names(&p->dst, ino, &l);
 	for (i = 0; !err && *ok && i < l.n; i++)
 		err = plan_drop(p, ino, l.e[i].name, l.e[i].len, l.e[i].ino, ok);
 	if (!err && *ok)
@@ -287,10 +181,10 @@ static u64 target_of(struct plan *p, u64 b, const struct tlfs_inode_item *bi)
 	struct tlfs_inode_item it;
 	u16 size;
 
-	if (view_has(&p->dst, b, &it))
+	if (tlfs_view_has(&p->dst, b, &it))
 		return b;
-	if (!key.objectid || view_lookup(&p->dst, &key, &li, sizeof(li), &size) ||
-	    !view_has(&p->dst, le64_to_cpu(li.owner), &it) || it.lineage != bi->lineage)
+	if (!key.objectid || tlfs_view_lookup(&p->dst, &key, &li, sizeof(li), &size) ||
+	    !tlfs_view_has(&p->dst, le64_to_cpu(li.owner), &it) || it.lineage != bi->lineage)
 		return 0;
 	return le64_to_cpu(li.owner);
 }
@@ -321,7 +215,7 @@ static bool same_file(struct plan *p, u64 b, u64 s, struct tlfs_inode_item *bi)
 {
 	struct tlfs_inode_item si;
 
-	return b && s && view_has(&p->base, b, bi) && view_has(&p->src, s, &si) && bi->lineage &&
+	return b && s && tlfs_view_has(&p->base, b, bi) && tlfs_view_has(&p->src, s, &si) && bi->lineage &&
 	       bi->lineage == si.lineage && S_ISREG(le32_to_cpu(si.mode));
 }
 
@@ -363,26 +257,26 @@ static int plan_name(struct plan *p, u64 dir, const char *name, u16 len, u64 b, 
 
 static int plan_dir(struct plan *p, u64 dir)
 {
-	struct names bl = { 0 }, sl = { 0 }, tl = { 0 };
+	struct tlfs_dir_names bl = { 0 }, sl = { 0 }, tl = { 0 };
 	struct tlfs_inode_item it;
 	int err = 0;
 	u32 i;
 
-	if (view_has(&p->base, dir, &it))
-		err = view_names(&p->base, dir, &bl);
+	if (tlfs_view_has(&p->base, dir, &it))
+		err = tlfs_view_names(&p->base, dir, &bl);
 	if (!err)
-		err = view_names(&p->src, dir, &sl);
-	if (!err && view_has(&p->dst, dir, &it))
-		err = view_names(&p->dst, dir, &tl);
+		err = tlfs_view_names(&p->src, dir, &sl);
+	if (!err && tlfs_view_has(&p->dst, dir, &it))
+		err = tlfs_view_names(&p->dst, dir, &tl);
 	else if (!err && bl.n)
 		conflict(p, dir, TLFS_MERGE_CONFLICT_DELETE);
 	for (i = 0; !err && i < sl.n; i++)
-		err = plan_name(p, dir, sl.e[i].name, sl.e[i].len, find_name(&bl, sl.e[i].name, sl.e[i].len),
-				sl.e[i].ino, find_name(&tl, sl.e[i].name, sl.e[i].len));
+		err = plan_name(p, dir, sl.e[i].name, sl.e[i].len, tlfs_dir_names_find(&bl, sl.e[i].name, sl.e[i].len),
+				sl.e[i].ino, tlfs_dir_names_find(&tl, sl.e[i].name, sl.e[i].len));
 	for (i = 0; !err && i < bl.n; i++)
-		if (!find_name(&sl, bl.e[i].name, bl.e[i].len))
+		if (!tlfs_dir_names_find(&sl, bl.e[i].name, bl.e[i].len))
 			err = plan_name(p, dir, bl.e[i].name, bl.e[i].len, bl.e[i].ino, 0,
-					find_name(&tl, bl.e[i].name, bl.e[i].len));
+					tlfs_dir_names_find(&tl, bl.e[i].name, bl.e[i].len));
 	kvfree(bl.e);
 	kvfree(sl.e);
 	kvfree(tl.e);
@@ -398,12 +292,12 @@ static int plan_merge(struct plan *p)
 
 	down_read(&p->src.live->tree.lock);
 	p->src.root = tlfs_root_snapshot(&p->src.live->tree.root);
-	err = changes(&p->base, &(struct view){ p->src.fs, p->src.root }, &p->cs);
+	err = changes(&p->base, &(struct tlfs_view){ p->src.fs, p->src.root }, &p->cs);
 	up_read(&p->src.live->tree.lock);
 	if (!err) {
 		down_read(&p->dst.live->tree.lock);
 		p->dst.root = tlfs_root_snapshot(&p->dst.live->tree.root);
-		err = changes(&p->base, &(struct view){ p->dst.fs, p->dst.root }, &p->ct);
+		err = changes(&p->base, &(struct tlfs_view){ p->dst.fs, p->dst.root }, &p->ct);
 		up_read(&p->dst.live->tree.lock);
 	}
 	xa_for_each(&p->cs, ino, entry) {
@@ -412,8 +306,8 @@ static int plan_merge(struct plan *p)
 
 		if (err)
 			break;
-		in_s = view_has(&p->src, ino, &si);
-		in_b = view_has(&p->base, ino, &bi);
+		in_s = tlfs_view_has(&p->src, ino, &si);
+		in_b = tlfs_view_has(&p->base, ino, &bi);
 		if (!in_s && !in_b)
 			continue;
 		if (in_s && S_ISDIR(le32_to_cpu(si.mode))) {
@@ -441,94 +335,24 @@ struct source {
 	char *link;
 };
 
-static int read_extra(const struct view *v, u64 ino, u8 type, void *out, u16 room, u16 *len)
+static int read_extra(const struct tlfs_view *v, u64 ino, u8 type, void *out, u16 room, u16 *len)
 {
 	struct tlfs_key key = { ino, type, 0 };
-	int err = view_lookup(v, &key, out, room, len);
+	int err = tlfs_view_lookup(v, &key, out, room, len);
 
 	if (err == -ENOENT)
 		*len = 0;
 	return err == -ENOENT ? 0 : err;
 }
 
-static int read_acl(const struct view *v, u64 ino, struct source *s)
+static int read_acl(const struct tlfs_view *v, u64 ino, struct source *s)
 {
 	int err = read_extra(v, ino, TLFS_ACL_KEY, s->acl, sizeof(s->acl), &s->acl_len);
 
 	return err ? err : read_extra(v, ino, TLFS_CRYPT_KEY, s->ctx, sizeof(s->ctx), &s->ctx_len);
 }
 
-static int view_get(const void *src, const struct tlfs_key *key, void *out, u16 room, u16 *size)
-{
-	return view_lookup(src, key, out, room, size);
-}
-
-static int read_runs(const struct view *v, u64 ino, u64 size, struct tlfs_runs *r)
-{
-	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;
-	struct tlfs_ext *runs = NULL;
-	struct tlfs_zextent ext;
-	u32 cap = 0;
-	u16 sz;
-	int err;
-
-	memset(r, 0, sizeof(*r));
-	r->size = size;
-	for (;;) {
-		err = view_next(v, &after, &key, &ext, sizeof(ext), &sz);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != ino || key.type != TLFS_EXTENT_KEY))) {
-			err = 0;
-			break;
-		}
-		if (err)
-			break;
-		after = key;
-		if (r->n == cap) {
-			struct tlfs_ext *more = kvmalloc_array(cap ? cap * 2 : 16, sizeof(*more), GFP_KERNEL);
-
-			if (!more) {
-				err = -ENOMEM;
-				break;
-			}
-			if (r->n)
-				memcpy(more, runs, r->n * sizeof(*more));
-			kvfree(runs);
-			runs = more;
-			cap = cap ? cap * 2 : 16;
-		}
-		err = tlfs_ext_decode(&key, &ext, sz, &runs[r->n]);
-		if (err)
-			break;
-		runs[r->n++].flags &= TLFS_EXTENT_FLAG_MASK;
-	}
-	r->runs = runs;
-	return err || r->n ? err : tlfs_runs_inline(view_get, v, ino, r);
-}
-
-static int read_link(const struct view *v, u64 ino, u64 len, char **out)
-{
-	char *target = kmalloc(len + 1, GFP_KERNEL);
-	u64 done = 0, chunk;
-	int err = target ? 0 : -ENOMEM;
-
-	for (chunk = 0; !err && done < len; chunk++) {
-		struct tlfs_key key = { ino, TLFS_INLINE_KEY, chunk };
-		u16 size;
-
-		err = view_lookup(v, &key, target + done, min_t(u64, len - done, TLFS_INLINE_CHUNK), &size);
-		done += size;
-	}
-	if (err) {
-		kfree(target);
-		return err;
-	}
-	target[len] = 0;
-	*out = target;
-	return 0;
-}
-
-static int read_type(const struct view *v, u64 ino, u8 type, struct source *s, u32 *cap)
+static int read_type(const struct tlfs_view *v, u64 ino, u8 type, struct source *s, u32 *cap)
 {
 	struct tlfs_key after = { ino, type - 1, ~0ULL }, key;
 	u8 buf[TLFS_MAX_ITEM];
@@ -536,7 +360,7 @@ static int read_type(const struct view *v, u64 ino, u8 type, struct source *s, u
 	int err;
 
 	for (;;) {
-		err = view_next(v, &after, &key, buf, sizeof(buf), &size);
+		err = tlfs_view_next(v, &after, &key, buf, sizeof(buf), &size);
 		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && (key.objectid != ino || key.type != type)))
 			return 0;
 		if (err)
@@ -561,7 +385,7 @@ static int read_type(const struct view *v, u64 ino, u8 type, struct source *s, u
 	}
 }
 
-static int read_xattrs(const struct view *v, u64 ino, struct source *s)
+static int read_xattrs(const struct tlfs_view *v, u64 ino, struct source *s)
 {
 	u32 cap = 0;
 	int i, err = 0;
@@ -574,13 +398,13 @@ static int read_xattrs(const struct view *v, u64 ino, struct source *s)
 static int load_source(struct plan *p, struct source *src)
 {
 	struct tlfs_branch *br = p->src.live;
-	struct view raw;
+	struct tlfs_view raw;
 	u32 i;
 	int err = 0;
 
 	down_read(&br->tree.lock);
 	p->merged = tlfs_root_snapshot(&br->tree.root);
-	raw = (struct view){ p->src.fs, p->merged };
+	raw = (struct tlfs_view){ p->src.fs, p->merged };
 	for (i = 0; !err && i < p->nacts; i++) {
 		const struct action *a = &p->acts[i];
 		struct source *s = &src[i];
@@ -588,23 +412,23 @@ static int load_source(struct plan *p, struct source *src)
 
 		if (a->kind != ACT_CREATE && a->kind != ACT_TAKE && a->kind != ACT_TEXT)
 			continue;
-		err = view_inode(&raw, a->from, &s->item);
+		err = tlfs_view_inode(&raw, a->from, &s->item);
 		if (!err && a->kind != ACT_TEXT)
 			err = read_xattrs(&raw, a->from, s);
 		if (!err && a->kind != ACT_TEXT)
 			err = read_acl(&raw, a->from, s);
 		mode = le32_to_cpu(s->item.mode);
 		if (!err && S_ISREG(mode))
-			err = read_runs(&raw, a->from, le64_to_cpu(s->item.size), &s->runs);
+			err = tlfs_view_runs(&raw, a->from, le64_to_cpu(s->item.size), &s->runs);
 		if (!err && a->kind == ACT_TEXT) {
 			struct tlfs_inode_item bi;
 
-			err = view_inode(&p->base, a->base, &bi);
+			err = tlfs_view_inode(&p->base, a->base, &bi);
 			if (!err)
-				err = read_runs(&p->base, a->base, le64_to_cpu(bi.size), &s->base);
+				err = tlfs_view_runs(&p->base, a->base, le64_to_cpu(bi.size), &s->base);
 		}
 		else if (!err && S_ISLNK(mode) && a->kind == ACT_CREATE)
-			err = read_link(&raw, a->from, le64_to_cpu(s->item.size), &s->link);
+			err = tlfs_view_link(&raw, a->from, le64_to_cpu(s->item.size), &s->link);
 	}
 	up_read(&br->tree.lock);
 	return err == -ENOENT ? -EAGAIN : err;
@@ -982,7 +806,7 @@ static int pick_base(struct plan *p)
 	}
 	if (!base.bnr)
 		return -EINVAL;
-	p->base = (struct view){ s->fs, base };
+	p->base = (struct tlfs_view){ s->fs, base };
 	return 0;
 }
 
@@ -1042,8 +866,8 @@ long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg)
 	xa_init(&p.cs);
 	xa_init(&p.ct);
 	xa_init(&p.created);
-	p.src = (struct view){ fs, { 0 }, TLFS_BR(from) };
-	p.dst = (struct view){ fs, { 0 }, TLFS_BR(dir) };
+	p.src = (struct tlfs_view){ fs, { 0 }, TLFS_BR(from) };
+	p.dst = (struct tlfs_view){ fs, { 0 }, TLFS_BR(dir) };
 	mutex_lock(&fs->merge_lock);
 	mutex_lock(&fs->branch_lock);
 	atomic_inc(&p.src.live->inodes);

@@ -664,6 +664,34 @@ struct tlfs_runs {
 	u16 inl_len;
 };
 
+struct tlfs_view {
+	struct tlfs_fs *fs;
+	struct tlfs_root root;
+	struct tlfs_branch *live;
+};
+
+struct tlfs_dir_name {
+	u64 ino;
+	u16 len;
+	char name[TLFS_NAME_LEN];
+};
+
+struct tlfs_dir_names {
+	struct tlfs_dir_name *e;
+	u32 n;
+	u32 cap;
+};
+
+int tlfs_view_lookup(const struct tlfs_view *v, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_view_next(const struct tlfs_view *v, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
+		   u16 *size);
+int tlfs_view_inode(const struct tlfs_view *v, u64 ino, struct tlfs_inode_item *it);
+bool tlfs_view_has(const struct tlfs_view *v, u64 ino, struct tlfs_inode_item *it);
+int tlfs_view_names(const struct tlfs_view *v, u64 dir, struct tlfs_dir_names *l);
+u64 tlfs_dir_names_find(const struct tlfs_dir_names *l, const char *name, u16 len);
+int tlfs_view_runs(const struct tlfs_view *v, u64 ino, u64 size, struct tlfs_runs *r);
+int tlfs_view_link(const struct tlfs_view *v, u64 ino, u64 len, char **out);
+
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size);
 int tlfs_dir_find(struct inode *dir, const struct qstr *name, u64 *ino);
 int tlfs_op_drop_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
