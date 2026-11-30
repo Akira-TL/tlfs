@@ -12,8 +12,8 @@
 #include <asm/barrier.h>
 #include <asm/byteorder.h>
 
-#define tlfs_malloc(n) kmalloc(n, GFP_NOFS)
-#define tlfs_free(p) kfree(p)
+#define tlfs_malloc(n) kvmalloc(n, GFP_NOFS)
+#define tlfs_free(p) kvfree(p)
 #else
 #include <endian.h>
 #include <errno.h>
