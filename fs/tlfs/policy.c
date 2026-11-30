@@ -151,6 +151,11 @@ bool tlfs_in_place_set(struct inode *inode)
 	return resolve(inode, NULL, NULL) & TLFS_POLICY_IN_PLACE_BIT;
 }
 
+bool tlfs_compress_set(struct inode *inode)
+{
+	return !IS_ENCRYPTED(inode) && !IS_VERITY(inode) && (resolve(inode, NULL, NULL) & TLFS_POLICY_COMPRESS_BIT);
+}
+
 bool tlfs_in_place(struct inode *inode)
 {
 	u32 policy = resolve(inode, NULL, NULL);
@@ -209,13 +214,17 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 	struct inode *inode = file_inode(file);
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	bool inherit = arg->flags & TLFS_POLICY_INHERIT, forced = arg->flags & TLFS_POLICY_RECURSIVE;
-	bool in_place = arg->flags & TLFS_POLICY_SET_IN_PLACE;
+	bool in_place = arg->flags & TLFS_POLICY_SET_IN_PLACE, compress = arg->flags & TLFS_POLICY_SET_COMPRESS;
 	int err;
 
 	if (arg->tier > TLFS_POLICY_VOLATILE ||
-	    (arg->flags & ~(TLFS_POLICY_INHERIT | TLFS_POLICY_RECURSIVE | TLFS_POLICY_SET_IN_PLACE)) ||
-	    (inherit && (arg->tier || forced || in_place)) || (in_place && arg->tier == TLFS_POLICY_FULL))
+	    (arg->flags & ~(TLFS_POLICY_INHERIT | TLFS_POLICY_RECURSIVE | TLFS_POLICY_SET_IN_PLACE |
+			    TLFS_POLICY_SET_COMPRESS)) ||
+	    (inherit && (arg->tier || forced || in_place || compress)) || (in_place && arg->tier == TLFS_POLICY_FULL) ||
+	    (in_place && compress))
 		return -EINVAL;
+	if (compress && !IS_ENABLED(CONFIG_ZSTD_COMPRESS))
+		return -EOPNOTSUPP;
 	if (in_place && !READ_ONCE(fs->allow_in_place))
 		return -EOPNOTSUPP;
 	if (arg->tier == TLFS_POLICY_VOLATILE && !READ_ONCE(fs->allow_volatile))
@@ -227,7 +236,8 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 		return err;
 	tlfs_set_feature(fs, &fs->super.feature_compat, TLFS_FEATURE_COMPAT_POLICY);
 	err = store(inode, TLFS_POLICY_PINNED | (inherit ? 0 : arg->tier | TLFS_POLICY_LOCAL) |
-			   (forced ? TLFS_POLICY_FORCE : 0) | (in_place ? TLFS_POLICY_IN_PLACE_BIT : 0));
+			   (forced ? TLFS_POLICY_FORCE : 0) | (in_place ? TLFS_POLICY_IN_PLACE_BIT : 0) |
+			   (compress ? TLFS_POLICY_COMPRESS_BIT : 0));
 	mnt_drop_write_file(file);
 	return err;
 }
@@ -255,6 +265,7 @@ long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_a
 		    (policy & TLFS_POLICY_FORCE ? TLFS_POLICY_FORCED : 0) |
 		    (policy & TLFS_POLICY_AUTO ? TLFS_POLICY_AUTO_SET | reason_flag(policy) : 0) |
 		    (policy & TLFS_POLICY_IN_PLACE_BIT ? TLFS_POLICY_IN_PLACE : 0) |
+		    (policy & TLFS_POLICY_COMPRESS_BIT ? TLFS_POLICY_COMPRESS : 0) |
 		    ((policy & TLFS_POLICY_IN_PLACE_BIT) && !tlfs_in_place(inode) ? TLFS_POLICY_IN_PLACE_INACTIVE : 0) |
 		    (tier == TLFS_POLICY_VOLATILE && !tlfs_volatile(inode) ? TLFS_POLICY_INACTIVE : 0);
 	return copy_to_user(uarg, &arg, sizeof(arg)) ? -EFAULT : 0;

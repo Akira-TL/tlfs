@@ -120,6 +120,7 @@ struct tlfs_fs {
 	bool norecovery;
 	bool allow_in_place;
 	bool data_csum;
+	bool packed;
 	unsigned int node_blocks;
 	atomic64_t node_fixes;
 	bool backrefs_on;
@@ -329,6 +330,7 @@ u32 tlfs_effective_policy(struct inode *inode, struct tlfs_op *op);
 bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode);
 bool tlfs_in_place(struct inode *inode);
 bool tlfs_in_place_set(struct inode *inode);
+bool tlfs_compress_set(struct inode *inode);
 int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on);
 
 static inline bool tlfs_no_history(struct inode *inode)
@@ -477,8 +479,13 @@ int tlfs_ext_hold(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi, 
 int tlfs_ext_cut(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi);
 int tlfs_put_moved(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi, u64 at, u64 flags);
 int tlfs_put_piece(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi);
-int tlfs_unit_read(struct tlfs_fs *fs, const struct tlfs_ext *x, void *ram);
 int tlfs_ext_read_block(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, void *out);
+bool tlfs_packed_in(struct inode *inode, u64 first, u64 end);
+void tlfs_packed_read_folio(struct folio *folio);
+void tlfs_packed_readahead(struct readahead_control *rac);
+void tlfs_bio_add_buf(struct bio *bio, void *buf, size_t len);
+bool tlfs_packing(struct inode *inode);
+int tlfs_pack_writepages(struct address_space *mapping, struct writeback_control *wbc);
 int tlfs_find_extent(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u64 block, struct tlfs_ext *x);
 int tlfs_file_extent(struct inode *inode, u64 block, struct tlfs_ext *x);
 void tlfs_extmap_forget(struct inode *inode);
@@ -510,6 +517,7 @@ int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size);
 int tlfs_unline(struct inode *inode);
 int tlfs_defrag_file(struct inode *inode);
 void tlfs_csum_written(struct tlfs_fs *fs, struct bio *bio, u64 bnr, u64 count, bool keep);
+void tlfs_csum_buf(struct tlfs_fs *fs, const void *buf, u64 bnr, u64 count);
 bool tlfs_csum_absent(struct tlfs_fs *fs, u64 bnr, u64 count);
 void tlfs_csum_forget(struct tlfs_fs *fs, u64 bnr);
 #define TLFS_CSUM_PRESENT (1ULL << 32)

@@ -60,11 +60,11 @@ TLFS_SHARDS=6 TLFS_PARALLEL=6 TLFS_SMP=2 scripts/xfstests.sh <这一份的用例
 cd ../logs/kbuild-tlfs
 <ackernel 源码树>/scripts/config --file .config -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
   -e DM_DELAY -e DM_THIN_PROVISIONING -e DM_DUST -m SCSI_DEBUG -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS \
-  -e FAIL_MAKE_REQUEST
+  -e FAIL_MAKE_REQUEST -e CRYPTO_ZSTD
 make olddefconfig && make -j8 bzImage modules
 ```
 
-`scsi_debug` 编成模块（xfstests 带参数加载它），其余直接编进内核。运行脚本每次把内核模块装进带入测试机的文件，`modprobe` 能找到。改了内核配置后要重跑 `scripts/build.sh`，让 tlfs 模块按新内核重新编译。
+`scsi_debug` 编成模块（xfstests 带参数加载它），其余直接编进内核；`CRYPTO_ZSTD` 只为选中透明压缩要用的 `ZSTD_COMPRESS`（它没有单独的配置项，解压默认已开）。运行脚本每次把内核模块装进带入测试机的文件，`modprobe` 能找到。改了内核配置后要重跑 `scripts/build.sh`，让 tlfs 模块按新内核重新编译。
 
 ## tlfs 自己的用例
 

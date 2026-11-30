@@ -3,6 +3,7 @@
 #include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/falloc.h>
+#include <linux/fiemap.h>
 
 #include <linux/quotaops.h>
 
@@ -382,12 +383,47 @@ loff_t tlfs_llseek(struct file *file, loff_t offset, int whence)
 	return offset < 0 ? offset : vfs_setpos(file, offset, inode->i_sb->s_maxbytes);
 }
 
-int tlfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo, u64 start, u64 len)
+static int to_fiemap(struct fiemap_extent_info *fi, const struct iomap *m, u32 flags)
 {
-	int err;
+	if (m->type == IOMAP_HOLE)
+		return 0;
+	if (m->type == IOMAP_DELALLOC)
+		flags |= FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN;
+	if (m->type == IOMAP_UNWRITTEN)
+		flags |= FIEMAP_EXTENT_UNWRITTEN;
+	if (m->type == IOMAP_INLINE)
+		flags |= FIEMAP_EXTENT_DATA_INLINE;
+	if (m->flags & IOMAP_F_SHARED)
+		flags |= FIEMAP_EXTENT_SHARED;
+	if (m->flags & IOMAP_F_PRIVATE)
+		flags |= FIEMAP_EXTENT_ENCODED;
+	return fiemap_fill_next_extent(fi, m->offset, m->addr != IOMAP_NULL_ADDR ? m->addr : 0, m->length, flags);
+}
 
+int tlfs_fiemap(struct inode *inode, struct fiemap_extent_info *fi, u64 start, u64 len)
+{
+	struct iomap prev = { .type = IOMAP_HOLE };
+	int ret = fiemap_prep(inode, fi, start, &len, 0);
+	u64 pos = start, end = start + len;
+
+	if (ret)
+		return ret;
 	inode_lock_shared(inode);
-	err = iomap_fiemap(inode, fieinfo, start, len, &tlfs_iomap_ops);
+	while (!ret && pos < end) {
+		struct iomap m = { 0 }, src = { 0 };
+
+		ret = tlfs_iomap_ops.iomap_begin(inode, pos, end - pos, IOMAP_REPORT, &m, &src);
+		if (ret)
+			break;
+		if (m.type != IOMAP_HOLE) {
+			ret = to_fiemap(fi, &prev, 0);
+			prev = m;
+		}
+		tlfs_iomap_ops.iomap_end(inode, pos, end - pos, 0, IOMAP_REPORT, &m);
+		pos = m.offset + m.length;
+	}
+	if (ret >= 0)
+		ret = to_fiemap(fi, &prev, FIEMAP_EXTENT_LAST);
 	inode_unlock_shared(inode);
-	return err;
+	return min(ret, 0);
 }

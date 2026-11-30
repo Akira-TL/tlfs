@@ -300,9 +300,14 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
 	map->validity_cookie = seq;
-	if (!err && x.first <= block && tlfs_packed(&x))
-		return -EIO;
-	if (!err && x.first <= block) {
+	if (!err && x.first <= block && tlfs_packed(&x)) {
+		if (flags & IOMAP_DIRECT)
+			return -ENOTBLK;
+		map->type = IOMAP_MAPPED;
+		map->flags = IOMAP_F_PRIVATE;
+		map->addr = x.bytenr << TLFS_BLOCK_SHIFT;
+		end = min(end, x.first + x.count);
+	} else if (!err && x.first <= block) {
 		extend(inode, &x, end);
 		map->type = (x.flags & TLFS_EXTENT_UNWRITTEN) ? IOMAP_UNWRITTEN : IOMAP_MAPPED;
 		map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
@@ -314,7 +319,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			end = min(end, x.first);
 	}
 	map->length = (end - block) << TLFS_BLOCK_SHIFT;
-	if ((flags & IOMAP_REPORT) && map->type != IOMAP_HOLE) {
+	if ((flags & IOMAP_REPORT) && map->type != IOMAP_HOLE && !(map->flags & IOMAP_F_PRIVATE)) {
 		bool shared;
 
 		map->length = tlfs_shared_run(TLFS_FS(inode->i_sb), map->addr >> TLFS_BLOCK_SHIFT, end - block,
@@ -611,6 +616,8 @@ static int tlfs_writepages(struct address_space *mapping, struct writeback_contr
 		.ops = &tlfs_writeback_ops,
 	};
 
+	if (tlfs_packing(mapping->host))
+		return tlfs_pack_writepages(mapping, wbc);
 	return iomap_writepages(&wpc);
 }
 
@@ -773,6 +780,13 @@ static bool map_valid(struct inode *inode, const struct iomap *iomap)
 	return iomap->validity_cookie == (u64)atomic64_read(&TLFS_I(inode)->map_seq);
 }
 
+static bool needs_read(const struct iomap_iter *iter, struct folio *folio, loff_t pos, unsigned int len)
+{
+	if (iomap_iter_srcmap(iter)->flags & IOMAP_F_PRIVATE)
+		return pos != folio_pos(folio) || len < folio_size(folio);
+	return !folio->index && READ_ONCE(TLFS_I(iter->inode)->inlined);
+}
+
 static struct folio *get_folio(struct iomap_iter *iter, loff_t pos, unsigned int len)
 {
 	struct inode *inode = iter->inode;
@@ -780,11 +794,14 @@ static struct folio *get_folio(struct iomap_iter *iter, loff_t pos, unsigned int
 	for (;;) {
 		struct folio *folio = iomap_get_folio(iter, pos, len);
 
-		if (IS_ERR(folio) || folio->index || folio_test_uptodate(folio) || !READ_ONCE(TLFS_I(inode)->inlined))
+		pgoff_t index;
+
+		if (IS_ERR(folio) || folio_test_uptodate(folio) || !needs_read(iter, folio, pos, len))
 			return folio;
+		index = folio->index;
 		folio_unlock(folio);
 		folio_put(folio);
-		folio = read_mapping_folio(inode->i_mapping, 0, NULL);
+		folio = read_mapping_folio(inode->i_mapping, index, NULL);
 		if (IS_ERR(folio))
 			return folio;
 		folio_put(folio);
@@ -798,34 +815,59 @@ const struct iomap_write_ops tlfs_write_ops = {
 };
 
 #if TLFS_NEW_IO
-static int tlfs_read_folio(struct file *file, struct folio *folio)
+static void iomap_read(struct folio *folio)
 {
 	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(folio->mapping->host), .cur_folio = folio };
 
 	iomap_read_folio(&tlfs_iomap_ops, &ctx, NULL);
-	return 0;
 }
 
-static void tlfs_readahead(struct readahead_control *rac)
+static void iomap_ahead(struct readahead_control *rac)
 {
 	struct iomap_read_folio_ctx ctx = { .ops = read_ops_for(rac->mapping->host), .rac = rac };
 
 	iomap_readahead(&tlfs_iomap_ops, &ctx, NULL);
 }
 #else
-static int tlfs_read_folio(struct file *file, struct folio *folio)
+static void iomap_read(struct folio *folio)
 {
-	return iomap_read_folio(folio, &tlfs_iomap_ops);
+	iomap_read_folio(folio, &tlfs_iomap_ops);
 }
 
-static void tlfs_readahead(struct readahead_control *rac)
+static void iomap_ahead(struct readahead_control *rac)
 {
 	iomap_readahead(rac, &tlfs_iomap_ops);
 }
 #endif
 
+static bool packed_span(struct inode *inode, loff_t pos, size_t len)
+{
+	return tlfs_packed_in(inode, pos >> TLFS_BLOCK_SHIFT, (pos + len + TLFS_BLOCK_SIZE - 1) >> TLFS_BLOCK_SHIFT);
+}
+
+static int tlfs_read_folio(struct file *file, struct folio *folio)
+{
+	if (packed_span(folio->mapping->host, folio_pos(folio), folio_size(folio)))
+		tlfs_packed_read_folio(folio);
+	else
+		iomap_read(folio);
+	return 0;
+}
+
+static void tlfs_readahead(struct readahead_control *rac)
+{
+	if (packed_span(rac->mapping->host, readahead_pos(rac), readahead_length(rac)))
+		tlfs_packed_readahead(rac);
+	else
+		iomap_ahead(rac);
+}
+
 static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
 {
+	struct inode *inode = file_inode(file);
+
+	if (tlfs_compress_set(inode) || packed_span(inode, 0, i_size_read(inode)))
+		return -EINVAL;
 	return iomap_swapfile_activate(sis, file, span, &tlfs_iomap_ops);
 }
 
@@ -897,7 +939,8 @@ static ssize_t tlfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (gone(inode))
 		return -EIO;
-	if (IS_ENCRYPTED(inode) || IS_VERITY(inode) || TLFS_FS(inode->i_sb)->data_csum)
+	if (IS_ENCRYPTED(inode) || IS_VERITY(inode) || TLFS_FS(inode->i_sb)->data_csum ||
+	    ((iocb->ki_flags & IOCB_DIRECT) && packed_span(inode, iocb->ki_pos, iov_iter_count(to))))
 		iocb->ki_flags &= ~IOCB_DIRECT;
 	if (!(iocb->ki_flags & IOCB_DIRECT))
 		return generic_file_read_iter(iocb, to);

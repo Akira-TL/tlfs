@@ -162,7 +162,7 @@ int tlfs_defrag_file(struct inode *inode)
 {
 	int err;
 
-	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || tlfs_in_place(inode))
+	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || tlfs_in_place(inode) || tlfs_compress_set(inode))
 		return 0;
 	filemap_invalidate_lock(inode->i_mapping);
 	err = mapping_writably_mapped(inode->i_mapping) ? 0 : scan(inode);

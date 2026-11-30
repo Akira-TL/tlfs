@@ -29,7 +29,7 @@
 static int usage(void)
 {
 	fprintf(stderr, "usage: tlfs log <file>\n       tlfs cat [-v version] <file>\n"
-			"       tlfs policy [[-R] [--in-place] full|no-history|volatile | inherit]\n"
+			"       tlfs policy [[-R] [--in-place | --compress] full|no-history|volatile | inherit]\n"
 			"                   <file or directory>\n"
 			"       tlfs policy --auto <any path on the volume>\n"
 			"       tlfs defrag [-v] <file>\n"
@@ -985,6 +985,8 @@ static void show_policy(const char *path, const struct tlfs_policy_arg *arg)
 		printf(" forced");
 	if (arg->flags & TLFS_POLICY_IN_PLACE)
 		printf(" in-place%s", arg->flags & TLFS_POLICY_IN_PLACE_INACTIVE ? ":inactive" : "");
+	if (arg->flags & TLFS_POLICY_COMPRESS)
+		printf(" compress");
 	if (arg->flags & TLFS_POLICY_INACTIVE)
 		printf(" inactive");
 	printf("\n");
@@ -1061,6 +1063,8 @@ static int policy_args(int argc, char **argv)
 			flags |= TLFS_POLICY_RECURSIVE;
 		else if (!strcmp(argv[0], "--in-place"))
 			flags |= TLFS_POLICY_SET_IN_PLACE;
+		else if (!strcmp(argv[0], "--compress"))
+			flags |= TLFS_POLICY_SET_COMPRESS;
 		else
 			return usage();
 	}

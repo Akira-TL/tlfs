@@ -902,7 +902,8 @@ static int where(const char *path)
 	if (ioctl(fd, FS_IOC_FIEMAP, fm))
 		return fail("fiemap %s", path);
 	for (i = 0; i < fm->fm_mapped_extents; i++)
-		printf("%llu\n", (unsigned long long)fm->fm_extents[i].fe_physical);
+		printf("%llu%s\n", (unsigned long long)fm->fm_extents[i].fe_physical,
+		       fm->fm_extents[i].fe_flags & FIEMAP_EXTENT_ENCODED ? " encoded" : "");
 	free(fm);
 	close(fd);
 	return 0;

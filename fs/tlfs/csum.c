@@ -33,6 +33,14 @@ static void note(struct tlfs_fs *fs, u64 bnr, unsigned long value)
 		tlfs_abort(fs, -ENOMEM);
 }
 
+void tlfs_csum_buf(struct tlfs_fs *fs, const void *buf, u64 bnr, u64 count)
+{
+	u64 i;
+
+	for (i = 0; fs->data_csum && i < count; i++)
+		note(fs, bnr + i, PRESENT | crc32c(~0, buf + i * TLFS_BLOCK_SIZE, TLFS_BLOCK_SIZE));
+}
+
 void tlfs_csum_written(struct tlfs_fs *fs, struct bio *bio, u64 bnr, u64 count, bool keep)
 {
 	struct folio_iter fi;
