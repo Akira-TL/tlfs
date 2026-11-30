@@ -163,6 +163,11 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 
 static const char *const prefixes[] = { NULL, XATTR_USER_PREFIX, XATTR_TRUSTED_PREFIX, XATTR_SECURITY_PREFIX };
 
+const char *tlfs_xattr_prefix(u8 index)
+{
+	return index && index < ARRAY_SIZE(prefixes) ? prefixes[index] : NULL;
+}
+
 static ssize_t list_names(struct inode *inode, char *buffer, size_t size)
 {
 	struct tlfs_key after = { inode->i_ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;

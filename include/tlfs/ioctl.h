@@ -338,6 +338,13 @@ struct tlfs_branch_arg {
 #define TLFS_WORKTREE_GIT	1
 #define TLFS_WORKTREE_DELETE_BRANCH	2
 
+struct tlfs_send_arg {
+	__u64 snap;
+	__u64 parent;
+	__s32 out_fd;
+	__u32 flags;
+};
+
 struct tlfs_resize_arg {
 	__u64 blocks;
 };
@@ -489,6 +496,7 @@ struct tlfs_scrub_arg {
 #define TLFS_IOC_HISTORY	_IOWR('T', 0xed, struct tlfs_history_arg)
 #define TLFS_IOC_BRANCH		_IOWR('T', 0xee, struct tlfs_branch_arg)
 #define TLFS_IOC_WORKTREE	_IOWR('T', 0xef, struct tlfs_worktree_arg)
+#define TLFS_IOC_SEND		_IOW('T', 0xfa, struct tlfs_send_arg)
 #define TLFS_IOC_MERGE		_IOWR('T', 0xf0, struct tlfs_merge_arg)
 #define TLFS_IOC_ACL		_IOWR('T', 0xf1, struct tlfs_acl_arg)
 #define TLFS_IOC_GET_POLICY	_IOR('T', 0xf2, struct tlfs_policy_arg)

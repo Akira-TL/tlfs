@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/slab.h>
+#include <linux/xattr.h>
 
 #include "tlfs.h"
 
@@ -159,4 +160,65 @@ int tlfs_view_link(const struct tlfs_view *v, u64 ino, u64 len, char **out)
 	target[len] = 0;
 	*out = target;
 	return 0;
+}
+
+static int read_value(const struct tlfs_view *v, u64 ino, u64 hash, u8 *value, u32 len)
+{
+	u32 done = 0, part;
+
+	for (part = 1; done < len; part++) {
+		struct tlfs_key key = { ino, TLFS_XATTR_KEY, hash | part };
+		u16 got;
+		int err = tlfs_view_lookup(v, &key, value + done, min_t(u32, len - done, TLFS_XATTR_PART), &got);
+
+		if (err)
+			return err == -ENOENT ? -EUCLEAN : err;
+		done += got;
+	}
+	return 0;
+}
+
+int tlfs_view_xattrs(const struct tlfs_view *v, u64 ino, tlfs_xattr_fn fn, void *arg)
+{
+	struct tlfs_key after = { ino, TLFS_XATTR_KEY - 1, ~0ULL }, key;
+	u8 head[sizeof(struct tlfs_xattr) + XATTR_NAME_MAX];
+	const struct tlfs_xattr *x = (const struct tlfs_xattr *)head;
+	char name[XATTR_NAME_MAX + 1];
+	int err;
+
+	for (;;) {
+		const char *prefix;
+		u32 len;
+		u8 *value;
+		u16 got;
+
+		err = tlfs_view_next(v, &after, &key, head, sizeof(head), &got);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != ino || key.type != TLFS_XATTR_KEY)))
+			return 0;
+		if (err && err != -EOVERFLOW)
+			return err;
+		after = key;
+		if (key.offset & 0xff)
+			continue;
+		prefix = tlfs_xattr_prefix(x->index);
+		if (err || got != sizeof(*x) + x->name_len || !prefix || strlen(prefix) + x->name_len > XATTR_NAME_MAX)
+			return -EUCLEAN;
+		snprintf(name, sizeof(name), "%s%.*s", prefix, x->name_len, (const char *)(x + 1));
+		len = le32_to_cpu(x->value_len);
+		value = kvmalloc(len ?: 1, GFP_KERNEL);
+		err = value ? read_value(v, ino, key.offset, value, len) : -ENOMEM;
+		if (!err)
+			err = fn(arg, name, value, len);
+		kvfree(value);
+		if (err)
+			return err;
+	}
+}
+
+bool tlfs_same_extent(const struct tlfs_zextent *x, const struct tlfs_zextent *y, u16 size)
+{
+	return x->ext.bytenr == y->ext.bytenr && x->ext.blocks == y->ext.blocks &&
+	       ((le64_to_cpu(x->ext.flags) ^ le64_to_cpu(y->ext.flags)) & TLFS_EXTENT_FLAG_MASK) == 0 &&
+	       (size == sizeof(x->ext) || !memcmp(&x->disk_blocks, &y->disk_blocks, size - sizeof(x->ext)));
 }

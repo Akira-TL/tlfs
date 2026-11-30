@@ -181,20 +181,20 @@ int tlfs_unit_decode(struct tlfs_fs *fs, const struct tlfs_ext *x, const u8 *dis
 	return 0;
 }
 
-int tlfs_ext_read_block(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, void *out)
+int tlfs_ext_read(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, unsigned int n, void *out)
 {
 	u8 *disk, *ram;
 	int err;
 
 	if (!tlfs_packed(x))
-		return read_disk(fs, x->bytenr + block - x->first, 1, out);
+		return read_disk(fs, x->bytenr + block - x->first, n, out);
 	disk = kvmalloc((size_t)x->disk * TLFS_BLOCK_SIZE, GFP_NOFS);
 	ram = kvmalloc((size_t)x->ram * TLFS_BLOCK_SIZE, GFP_NOFS);
 	err = disk && ram ? read_disk(fs, x->bytenr, x->disk, disk) : -ENOMEM;
 	if (!err)
 		err = tlfs_unit_decode(fs, x, disk, ram);
 	if (!err)
-		memcpy(out, ram + (size_t)(x->skip + block - x->first) * TLFS_BLOCK_SIZE, TLFS_BLOCK_SIZE);
+		memcpy(out, ram + (size_t)(x->skip + block - x->first) * TLFS_BLOCK_SIZE, (size_t)n * TLFS_BLOCK_SIZE);
 	kvfree(ram);
 	kvfree(disk);
 	return err;

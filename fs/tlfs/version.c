@@ -913,7 +913,7 @@ static int fetch_block(struct version_view *v, struct inode *inode, u64 block, s
 		return 0;
 	}
 	if (!err && tlfs_packed(&x))
-		return tlfs_ext_read_block(TLFS_FS(inode->i_sb), &x, block, page_address(page));
+		return tlfs_ext_read(TLFS_FS(inode->i_sb), &x, block, 1, page_address(page));
 	return err ? err : read_disk_block(inode, x.bytenr + block - x.first, block, page);
 }
 

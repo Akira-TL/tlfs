@@ -22,6 +22,7 @@
 #include "tlfs-changes.h"
 #include "tlfs-owners.h"
 #include "tlfs-scrub.h"
+#include "tlfs-send.h"
 
 #define BATCH 64
 #define CHUNK (1 << 20)
@@ -52,6 +53,8 @@ static int usage(void)
 			"       tlfs worktree add [-b name] [-f from branch] <source directory> <new directory>\n"
 			"       tlfs worktree remove [--delete-branch] <worktree directory>\n"
 			"       tlfs worktree list <any path on the volume>\n"
+			"       tlfs send [-p parent branch] <read-only branch> <directory> >stream\n"
+			"       tlfs receive <directory> <stream\n"
 			"       tlfs worktree merge [-n] <from directory> <into directory>\n"
 			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
@@ -1220,6 +1223,13 @@ int main(int argc, char **argv)
 		return cmd_defrag(argv[2], false);
 	if (argc == 4 && !strcmp(argv[1], "defrag") && !strcmp(argv[2], "-v"))
 		return cmd_defrag(argv[3], true);
+	if (argc >= 4 && !strcmp(argv[1], "send")) {
+		int rc = cmd_send(argc - 2, argv + 2);
+
+		return rc == 2 ? usage() : rc;
+	}
+	if (argc == 3 && !strcmp(argv[1], "receive"))
+		return cmd_receive(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "scrub"))
 		return cmd_scrub(argv[2]);
 	if ((argc == 3 || argc == 4) && !strcmp(argv[1], "resize"))

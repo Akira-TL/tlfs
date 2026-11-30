@@ -53,13 +53,6 @@ static bool same_content(const struct tlfs_inode_item *x, const struct tlfs_inod
 	       x->mtime.sec == y->mtime.sec && x->mtime.nsec == y->mtime.nsec;
 }
 
-static bool same_extent(const struct tlfs_zextent *x, const struct tlfs_zextent *y, u16 size)
-{
-	return x->ext.bytenr == y->ext.bytenr && x->ext.blocks == y->ext.blocks &&
-	       ((le64_to_cpu(x->ext.flags) ^ le64_to_cpu(y->ext.flags)) & TLFS_EXTENT_FLAG_MASK) == 0 &&
-	       (size == sizeof(x->ext) || !memcmp(&x->disk_blocks, &y->disk_blocks, size - sizeof(x->ext)));
-}
-
 static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16 asize, const void *b, u16 bsize)
 {
 	struct xarray *x = arg;
@@ -74,7 +67,7 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 		bits = CHANGED_DATA;
 		break;
 	case TLFS_EXTENT_KEY:
-		if (a && b && bsize == asize && !tlfs_extent_problem(key, a, asize) && same_extent(a, b, asize))
+		if (a && b && bsize == asize && !tlfs_extent_problem(key, a, asize) && tlfs_same_extent(a, b, asize))
 			return 0;
 		fallthrough;
 	case TLFS_INLINE_KEY:
@@ -631,7 +624,7 @@ static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
 
 			if (off >= r->size)
 				break;
-			err = tlfs_ext_read_block(TLFS_FS(sb), &runs[i], b, block);
+			err = tlfs_ext_read(TLFS_FS(sb), &runs[i], b, 1, block);
 			if (!err)
 				memcpy(text + off, block, min_t(u64, TLFS_BLOCK_SIZE, r->size - off));
 		}

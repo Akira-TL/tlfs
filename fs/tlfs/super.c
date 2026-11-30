@@ -254,6 +254,8 @@ long tlfs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return tlfs_worktree_ioctl(file, (struct tlfs_worktree_arg __user *)arg);
 	case TLFS_IOC_BRANCH:
 		return tlfs_branch_ioctl(file, (struct tlfs_branch_arg __user *)arg);
+	case TLFS_IOC_SEND:
+		return tlfs_send_ioctl(file, (struct tlfs_send_arg __user *)arg);
 	case TLFS_IOC_HISTORY:
 		return tlfs_history_ioctl(file, (struct tlfs_history_arg __user *)arg);
 	case TLFS_IOC_REVERT:

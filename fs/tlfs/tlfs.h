@@ -494,7 +494,7 @@ int tlfs_ext_hold(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi, 
 int tlfs_ext_cut(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 lo, u64 hi);
 int tlfs_put_moved(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi, u64 at, u64 flags);
 int tlfs_put_piece(struct tlfs_op *op, u64 ino, const struct tlfs_ext *x, u64 lo, u64 hi);
-int tlfs_ext_read_block(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, void *out);
+int tlfs_ext_read(struct tlfs_fs *fs, const struct tlfs_ext *x, u64 block, unsigned int n, void *out);
 bool tlfs_packed_in(struct inode *inode, u64 first, u64 end);
 void tlfs_packed_read_folio(struct folio *folio);
 void tlfs_packed_readahead(struct readahead_control *rac);
@@ -612,6 +612,8 @@ void tlfs_quota_off(struct tlfs_fs *fs);
 int tlfs_quota_branch(struct tlfs_branch *br, bool add);
 long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg);
 long tlfs_worktree_ioctl(struct file *file, struct tlfs_worktree_arg __user *uarg);
+struct tlfs_send_arg;
+long tlfs_send_ioctl(struct file *file, struct tlfs_send_arg __user *uarg);
 struct inode *tlfs_worktree_enter(struct inode *link);
 bool tlfs_worktree_uses(struct tlfs_fs *fs, u64 branch);
 long tlfs_history_ioctl(struct file *file, struct tlfs_history_arg __user *uarg);
@@ -691,6 +693,29 @@ int tlfs_view_names(const struct tlfs_view *v, u64 dir, struct tlfs_dir_names *l
 u64 tlfs_dir_names_find(const struct tlfs_dir_names *l, const char *name, u16 len);
 int tlfs_view_runs(const struct tlfs_view *v, u64 ino, u64 size, struct tlfs_runs *r);
 int tlfs_view_link(const struct tlfs_view *v, u64 ino, u64 len, char **out);
+typedef int (*tlfs_xattr_fn)(void *arg, const char *name, const void *value, u32 len);
+int tlfs_view_xattrs(const struct tlfs_view *v, u64 ino, tlfs_xattr_fn fn, void *arg);
+const char *tlfs_xattr_prefix(u8 index);
+bool tlfs_same_extent(const struct tlfs_zextent *x, const struct tlfs_zextent *y, u16 size);
+
+struct tlfs_stream {
+	struct file *file;
+	loff_t pos;
+	u8 *buf;
+	u32 len;
+	u32 cmd;
+	int err;
+};
+
+int tlfs_stream_open(struct tlfs_stream *s, struct file *file, bool incremental, const char *name, u8 name_len,
+		     const char *parent, u8 parent_len);
+void tlfs_stream_cmd(struct tlfs_stream *s, u16 cmd);
+void tlfs_stream_attr(struct tlfs_stream *s, u16 type, const void *data, u32 len);
+void tlfs_stream_u32(struct tlfs_stream *s, u16 type, u32 v);
+void tlfs_stream_u64(struct tlfs_stream *s, u16 type, u64 v);
+void tlfs_stream_time(struct tlfs_stream *s, u16 type, const struct tlfs_timespec *t);
+void tlfs_stream_path(struct tlfs_stream *s, u16 type, const char *path);
+int tlfs_stream_close(struct tlfs_stream *s);
 
 int tlfs_revert_extents(struct inode *inode, u64 version, u64 size);
 int tlfs_dir_find(struct inode *dir, const struct qstr *name, u64 *ino);
