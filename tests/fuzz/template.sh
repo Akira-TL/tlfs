@@ -19,6 +19,9 @@ truncate -s 5M $mnt/d/sparse
 for i in $(seq 1 10); do mv $mnt/a/f$((i + 100)) $mnt/d/m$i; rm $mnt/a/f$((i + 50)); done
 cp $mnt/text/t5 $mnt/text/t5.new && mv $mnt/text/t5.new $mnt/text/t5
 tlfs snapshot create fuzz $mnt/text >/dev/null 2>&1
+mkdir $mnt/z && tlfs policy --compress full $mnt/z && seq 1 60000 >$mnt/z/text && sync
+printf 'patched' | dd of=$mnt/z/text bs=1 seek=70000 conv=notrunc status=none
+tlfs branch create -r frozen $mnt >/dev/null
 sync
 sleep 3
 umount $mnt
