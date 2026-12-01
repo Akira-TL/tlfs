@@ -215,7 +215,7 @@ int tlfs_version_seal(struct inode *inode)
 
 	author_now(&by);
 	mutex_lock(&ti->seal_mutex);
-	err = seal(inode, &by);
+	err = seal(inode, test_and_clear_bit(TLFS_SEAL_QUEUED, &ti->state) ? &ti->closer : &by);
 	mutex_unlock(&ti->seal_mutex);
 	return err;
 }
