@@ -1050,8 +1050,6 @@ static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 		return 0;
 	err = file_write_and_wait_range(file, start, end);
 	if (!err)
-		err = tlfs_version_seal(inode);
-	if (!err)
 		err = sync_inode_metadata(inode, 1);
 	if (!err)
 		err = tlfs_log_inode(inode);

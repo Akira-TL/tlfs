@@ -183,6 +183,8 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	ti->encrypted = le64_to_cpu(it->state) & TLFS_INODE_ENCRYPTED;
 	ti->verity = le64_to_cpu(it->state) & TLFS_INODE_VERITY;
 	ti->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
+	if (le64_to_cpu(it->state) & TLFS_INODE_UNSEALED)
+		set_bit(TLFS_UNSEALED, &ti->state);
 	ti->policy = le64_to_cpu(it->policy);
 	if (ti->flags & FS_NOCOW_FL) {
 		ti->flags &= ~FS_NOCOW_FL;
@@ -211,7 +213,8 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->lineage = cpu_to_le64(ti->lineage);
 	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
 				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0) |
-				   (ti->verity ? TLFS_INODE_VERITY : 0) | (ti->inlined ? TLFS_INODE_INLINE : 0));
+				   (ti->verity ? TLFS_INODE_VERITY : 0) | (ti->inlined ? TLFS_INODE_INLINE : 0) |
+				   (test_bit(TLFS_UNSEALED, &ti->state) ? TLFS_INODE_UNSEALED : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->policy = cpu_to_le64(ti->policy);

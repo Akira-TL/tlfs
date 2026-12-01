@@ -346,6 +346,7 @@ struct tlfs_history_item {
 #define TLFS_INODE_ENCRYPTED	8
 #define TLFS_INODE_VERITY	16
 #define TLFS_INODE_INLINE	32
+#define TLFS_INODE_UNSEALED	64
 #define TLFS_POLICY_TIER	0xff
 #define TLFS_POLICY_LOCAL	0x100
 #define TLFS_POLICY_AUTO	0x200
