@@ -120,6 +120,8 @@ int tlfs_tree_lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struc
 			const struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 		      const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg);
+int tlfs_tree_range_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		       const struct tlfs_key *after, const struct tlfs_key *end, tlfs_visit_fn visit, void *arg);
 int tlfs_tree_next_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 		      const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room, u16 *size);
 

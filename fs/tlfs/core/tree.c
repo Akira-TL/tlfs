@@ -1108,7 +1108,8 @@ int tlfs_tree_scan(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsign
 }
 
 static int scan(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *at, u64 root,
-		unsigned int level, const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
+		unsigned int level, const struct tlfs_key *after, const struct tlfs_key *end, u64 since,
+		tlfs_visit_fn visit, void *arg)
 {
 	struct tlfs_key want = *after, next;
 	bool more, ahead = false;
@@ -1121,7 +1122,7 @@ static int scan(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_r
 		err = scan_from(ops, ctx, at, root, level, &want, since, ahead, visit, arg, &next, &more);
 		if (err)
 			return err < 0 ? err : 0;
-		if (!more)
+		if (!more || (end && tlfs_key_cmp(&next, end) >= 0))
 			return -ENOENT;
 		want = next;
 		ahead = true;
@@ -1150,13 +1151,19 @@ static int take_first(void *arg, const struct tlfs_key *key, const void *data, u
 int tlfs_tree_scan_since(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
 			 const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
 {
-	return scan(ops, ctx, NULL, root, level, after, since, visit, arg);
+	return scan(ops, ctx, NULL, root, level, after, NULL, since, visit, arg);
 }
 
 int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 		      const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg)
 {
-	return scan(ops, ctx, root, 0, 0, after, since, visit, arg);
+	return scan(ops, ctx, root, 0, 0, after, NULL, since, visit, arg);
+}
+
+int tlfs_tree_range_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		       const struct tlfs_key *after, const struct tlfs_key *end, tlfs_visit_fn visit, void *arg)
+{
+	return scan(ops, ctx, root, 0, 0, after, end, 0, visit, arg);
 }
 
 int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,

@@ -574,30 +574,56 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 	return err ? err : tlfs_op_delete(op, &key);
 }
 
+#define DELETE_BATCH 64
+
+struct inode_items {
+	u64 ino;
+	u64 blocks;
+	unsigned int n;
+	bool inode;
+	struct tlfs_batch_item batch[DELETE_BATCH];
+};
+
+static int collect_item(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct inode_items *it = arg;
+
+	if (key->objectid != it->ino)
+		return 1;
+	if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_problem(key, data, size))
+		it->blocks += le64_to_cpu(((const struct tlfs_zextent *)data)->ext.blocks);
+	it->inode |= key->type == TLFS_INODE_KEY;
+	it->batch[it->n++] = (struct tlfs_batch_item){ .key = *key, .remove = true };
+	return it->n == DELETE_BATCH;
+}
+
 int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 {
-	struct tlfs_key after = { ino, 0, 0 }, key;
-	struct tlfs_zextent ext;
-	u64 blocks = 0;
-	u16 size;
-	int err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
+	struct tlfs_key after = { ino, 0, 0 }, end = { ino + 1, 0, 0 };
+	struct inode_items *it = kzalloc(sizeof(*it), GFP_NOFS);
+	int err;
 
+	if (!it)
+		return -ENOMEM;
+	it->ino = ino;
+	err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
 	tlfs_delayed_forget(op->br, ino);
 	while (!err) {
-		err = tlfs_op_next(op, &after, &key, &ext, sizeof(ext), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) && key.objectid != ino)) {
+		it->n = 0;
+		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &end, collect_item, it);
+		if (err == -ENOENT)
 			err = 0;
+		if (!err && it->n)
+			err = tlfs_op_batch(op, it->batch, it->n);
+		if (it->n < DELETE_BATCH)
 			break;
-		}
-		if (!err && key.type == TLFS_EXTENT_KEY && !tlfs_extent_problem(&key, &ext, size))
-			blocks += le64_to_cpu(ext.ext.blocks);
-		if (!err || err == -EOVERFLOW)
-			err = tlfs_op_delete(op, &key);
-		if (!err && key.type == TLFS_INODE_KEY)
-			tlfs_br_add(op->br, &op->br->inode_count, -1);
+		after = it->batch[it->n - 1].key;
 	}
-	if (history)
-		tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
+	if (!err && it->inode)
+		tlfs_br_add(op->br, &op->br->inode_count, -1);
+	if (!err && history)
+		tlfs_br_add(op->br, &op->br->history_blocks, -it->blocks);
+	kfree(it);
 	return err ? err : tlfs_op_drop_orphan(op, ino);
 }
 
