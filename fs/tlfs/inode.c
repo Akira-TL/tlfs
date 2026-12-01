@@ -544,7 +544,7 @@ int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode)
 	struct tlfs_key key = orphan_key(inode->i_ino);
 	__le64 ino = cpu_to_le64(inode->i_ino);
 
-	if (!xa_is_err(xa_store(&op->br->orphans, inode->i_ino, xa_mk_value(1), GFP_NOFS))) {
+	if (!xa_is_err(xa_store(&op->br->orphans, inode->i_ino, xa_mk_value(TLFS_ORPHAN_OPEN), GFP_NOFS))) {
 		op->fs->changed = true;
 		return 0;
 	}
@@ -594,20 +594,14 @@ static int collect_item(void *arg, const struct tlfs_key *key, const void *data,
 	return it->n == DELETE_BATCH;
 }
 
-int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
+static int delete_range(struct tlfs_op *op, u64 first, u64 end, struct inode_items *it)
 {
-	struct tlfs_key after = { ino, 0, 0 }, end = { ino + 1, 0, 0 };
-	struct inode_items *it = kzalloc(sizeof(*it), GFP_NOFS);
-	int err;
+	struct tlfs_key after = { first, 0, 0 }, last = { end, 0, 0 };
+	int err = 0;
 
-	if (!it)
-		return -ENOMEM;
-	err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
-	tlfs_delayed_forget(op->br, ino);
-	tlfs_dir_forget(op->br, ino);
 	while (!err) {
 		it->n = 0;
-		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &end, collect_item, it);
+		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &last, collect_item, it);
 		if (err == -ENOENT)
 			err = 0;
 		if (!err && it->n)
@@ -616,12 +610,88 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 			break;
 		after = it->batch[it->n - 1].key;
 	}
+	return err;
+}
+
+int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
+{
+	struct inode_items *it = kzalloc(sizeof(*it), GFP_NOFS);
+	int err;
+
+	if (!it)
+		return -ENOMEM;
+	err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
+	tlfs_delayed_forget(op->br, ino);
+	tlfs_dir_forget(op->br, ino);
+	err = err ?: delete_range(op, ino, ino + 1, it);
 	if (!err && it->inode)
 		tlfs_br_add(op->br, &op->br->inode_count, -1);
 	if (!err && history)
 		tlfs_br_add(op->br, &op->br->history_blocks, -it->blocks);
 	kfree(it);
 	return err ? err : tlfs_op_drop_orphan(op, ino);
+}
+
+bool tlfs_evicted(struct tlfs_branch *br, u64 ino)
+{
+	void *v = xa_load(&br->orphans, ino);
+
+	return v && xa_to_value(v) == TLFS_ORPHAN_EVICTED;
+}
+
+static int delete_run(struct tlfs_op *op, u64 first, u64 end, struct inode_items *it)
+{
+	int err = first < end ? delete_range(op, first, end, it) : 0;
+
+	for (; !err && first < end; first++)
+		xa_erase(&op->br->orphans, first);
+	return err;
+}
+
+int tlfs_op_delete_evicted(struct tlfs_op *op)
+{
+	struct inode_items *it = kzalloc(sizeof(*it), GFP_NOFS);
+	u64 first = 0, end = 0;
+	unsigned long ino;
+	int err = 0;
+	void *v;
+
+	if (!it)
+		return -ENOMEM;
+	xa_for_each(&op->br->orphans, ino, v) {
+		if (xa_to_value(v) != TLFS_ORPHAN_EVICTED)
+			continue;
+		if (ino != end) {
+			err = delete_run(op, first, end, it);
+			if (err)
+				break;
+			first = ino;
+		}
+		end = ino + 1;
+	}
+	err = err ?: delete_run(op, first, end, it);
+	kfree(it);
+	return err;
+}
+
+static bool can_defer(struct tlfs_branch *br, struct inode *inode)
+{
+	void *v = xa_load(&br->orphans, inode->i_ino);
+
+	return v && xa_to_value(v) != TLFS_ORPHAN_EVICTED && !inode->i_blocks && !TLFS_I(inode)->lineage &&
+	       !(TLFS_I(inode)->policy & TLFS_POLICY_AUTO);
+}
+
+static int defer_delete(struct tlfs_op *op, struct inode *inode)
+{
+	int err = xa_err(xa_store(&op->br->orphans, inode->i_ino, xa_mk_value(TLFS_ORPHAN_EVICTED), GFP_NOFS));
+
+	if (err)
+		return err;
+	tlfs_delayed_forget(op->br, inode->i_ino);
+	tlfs_dir_forget(op->br, inode->i_ino);
+	tlfs_br_add(op->br, &op->br->inode_count, -1);
+	return 0;
 }
 
 static int delete_items(struct inode *inode)
@@ -631,6 +701,8 @@ static int delete_items(struct inode *inode)
 
 	if (err)
 		return err;
+	if (can_defer(op.br, inode))
+		return tlfs_op_end(&op, defer_delete(&op, inode));
 	err = TLFS_I(inode)->policy & TLFS_POLICY_AUTO ? tlfs_op_drop_auto(&op, inode->i_ino) : 0;
 	return tlfs_op_end(&op, err ?: tlfs_op_delete_inode(&op, inode->i_ino, TLFS_I(inode)->lineage, false));
 }

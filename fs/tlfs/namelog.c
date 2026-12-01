@@ -252,6 +252,8 @@ static int read_inode_item(struct tlfs_fs *fs, struct tlfs_branch *br, u64 ino, 
 	u16 size;
 	int err;
 
+	if (tlfs_evicted(br, ino))
+		return -ENOENT;
 	mutex_lock(&br->delayed_lock);
 	d = xa_load(&br->delayed, ino);
 	if (d)

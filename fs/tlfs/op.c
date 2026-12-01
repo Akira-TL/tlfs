@@ -266,9 +266,18 @@ int tlfs_op_end(struct tlfs_op *op, int err)
 	return err;
 }
 
+static bool evicted_item(struct tlfs_branch *br, const struct tlfs_key *key)
+{
+	return key->type == TLFS_INODE_KEY && tlfs_evicted(br, key->objectid);
+}
+
 int tlfs_op_lookup(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
-	int err = tlfs_tree_lookup_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, key, out, room, size);
+	int err;
+
+	if (evicted_item(op->br, key))
+		return -ENOENT;
+	err = tlfs_tree_lookup_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, key, out, room, size);
 
 	if (!err)
 		tlfs_delayed_fresh(op->br, key, out, *size);
@@ -388,6 +397,8 @@ static int br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, bool ne
 
 	if (READ_ONCE(fs->shutdown))
 		return -EIO;
+	if (evicted_item(br, key))
+		return -ENOENT;
 	down_read(&br->tree.lock);
 	err = (near ? tlfs_tree_lookup_near_at : tlfs_tree_lookup_at)(&tlfs_bh_ops, fs, &br->tree.root, key, out,
 								      room, size);
@@ -549,12 +560,14 @@ int tlfs_op_flush_delayed(struct tlfs_op *op)
 	void *entry;
 
 	xa_for_each(&br->orphans, ino, entry) {
+		if (xa_to_value(entry) == TLFS_ORPHAN_EVICTED)
+			continue;
 		err = tlfs_op_put_orphan(op, ino);
 		if (err)
 			return err;
 		xa_erase(&br->orphans, ino);
 	}
-	err = tlfs_op_flush_all_dir_index(op);
+	err = tlfs_op_delete_evicted(op) ?: tlfs_op_flush_all_dir_index(op);
 	if (err)
 		return err;
 

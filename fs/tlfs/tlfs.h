@@ -496,7 +496,11 @@ void tlfs_namelog_dirent(struct tlfs_op *op, u8 kind, struct inode *dir, const v
 void tlfs_namelog_note(struct tlfs_op *op, struct inode *dir, u64 change, const void *item, u16 size, u64 ino1,
 		       u64 ino2, u64 removed);
 void tlfs_namelog_reset(struct tlfs_branch *br);
+#define TLFS_ORPHAN_OPEN 1
+#define TLFS_ORPHAN_EVICTED 2
 int tlfs_op_add_orphan(struct tlfs_op *op, struct inode *inode);
+bool tlfs_evicted(struct tlfs_branch *br, u64 ino);
+int tlfs_op_delete_evicted(struct tlfs_op *op);
 int tlfs_op_put_orphan(struct tlfs_op *op, u64 ino);
 bool tlfs_orphaned(struct tlfs_branch *br, struct tlfs_op *op, u64 ino);
 int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino);
