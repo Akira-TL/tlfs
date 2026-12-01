@@ -56,7 +56,7 @@ static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u6
 	return tlfs_op_end(&op, err);
 }
 
-static int finish(struct inode *dst, loff_t end, bool dedup)
+static int finish(struct inode *dst, u64 end, bool dedup)
 {
 	struct tlfs_op op;
 	int err = tlfs_op_begin(TLFS_BR(dst), &op);
@@ -87,7 +87,7 @@ static int remap(struct inode *src, loff_t pos_in, struct inode *dst, loff_t pos
 		err = tlfs_zero_eof(dst, i_size_read(dst), pos_out);
 	if (!err)
 		truncate_inode_pages_range(dst->i_mapping, round_down(pos_out, PAGE_SIZE),
-					   round_up(pos_out + len, PAGE_SIZE) - 1);
+					   (pos_out + len - 1) | (PAGE_SIZE - 1));
 	while (!err && b < end) {
 		err = collect(src, &b, end, p, &n) ?: place(dst, p, n, shift);
 		if (!err && fatal_signal_pending(current))
@@ -96,7 +96,7 @@ static int remap(struct inode *src, loff_t pos_in, struct inode *dst, loff_t pos
 	}
 	kfree(p);
 	if (!err || err == -EINTR) {
-		int done = finish(dst, min_t(loff_t, pos_out + len, (loff_t)(b + shift) << TLFS_BLOCK_SHIFT), dedup);
+		int done = finish(dst, min_t(u64, pos_out + len, (b + shift) << TLFS_BLOCK_SHIFT), dedup);
 
 		err = err ?: done;
 	}
