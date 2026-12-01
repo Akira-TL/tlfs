@@ -577,7 +577,6 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 #define DELETE_BATCH 64
 
 struct inode_items {
-	u64 ino;
 	u64 blocks;
 	unsigned int n;
 	bool inode;
@@ -588,8 +587,6 @@ static int collect_item(void *arg, const struct tlfs_key *key, const void *data,
 {
 	struct inode_items *it = arg;
 
-	if (key->objectid != it->ino)
-		return 1;
 	if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_problem(key, data, size))
 		it->blocks += le64_to_cpu(((const struct tlfs_zextent *)data)->ext.blocks);
 	it->inode |= key->type == TLFS_INODE_KEY;
@@ -605,7 +602,6 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 
 	if (!it)
 		return -ENOMEM;
-	it->ino = ino;
 	err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
 	tlfs_delayed_forget(op->br, ino);
 	while (!err) {

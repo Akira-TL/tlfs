@@ -1160,10 +1160,25 @@ int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct 
 	return scan(ops, ctx, root, 0, 0, after, NULL, since, visit, arg);
 }
 
+struct bounded {
+	const struct tlfs_key *end;
+	tlfs_visit_fn visit;
+	void *arg;
+};
+
+static int visit_below(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct bounded *b = arg;
+
+	return tlfs_key_cmp(key, b->end) >= 0 ? 1 : b->visit(b->arg, key, data, size);
+}
+
 int tlfs_tree_range_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 		       const struct tlfs_key *after, const struct tlfs_key *end, tlfs_visit_fn visit, void *arg)
 {
-	return scan(ops, ctx, root, 0, 0, after, end, 0, visit, arg);
+	struct bounded b = { end, visit, arg };
+
+	return scan(ops, ctx, root, 0, 0, after, end, 0, visit_below, &b);
 }
 
 int tlfs_tree_next(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
