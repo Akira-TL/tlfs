@@ -54,16 +54,16 @@ static int remove_name(struct image *img, const struct fix *f)
 	return drop(img, &key);
 }
 
-static int drop_object(struct image *img, u64 objectid)
+static int drop_items(struct image *img, u64 objectid, u8 type)
 {
-	struct tlfs_key after = { objectid, 0, 0 }, key;
+	struct tlfs_key after = { objectid, type ? type - 1 : 0, type ? ~0ULL : 0 }, key;
 	u8 buf[TLFS_MAX_ITEM];
 	u16 size;
 	int err;
 
 	while (!(err = tlfs_tree_next(&image_block_ops, img, img->main.bnr, img->main.level, &after, &key, buf,
 				      sizeof(buf), &size)) &&
-	       key.objectid == objectid) {
+	       key.objectid == objectid && (!type || key.type == type)) {
 		err = drop(img, &key);
 		if (err)
 			return err;
@@ -81,12 +81,34 @@ static int fix_inode(struct image *img, const struct fix *f)
 
 	if (err || size != sizeof(it))
 		return err ?: -EUCLEAN;
-	it.nlink = cpu_to_le32(f->kind == FIX_ORPHAN ? 0 : (u32)f->nlink);
-	if (f->kind == FIX_INODE) {
+	switch (f->kind) {
+	case FIX_DROP_INLINE:
+		it.state &= ~cpu_to_le64(TLFS_INODE_INLINE);
+		break;
+	case FIX_FORGET_HISTORY:
+		it.lineage = it.versions = it.history = 0;
+		break;
+	case FIX_INLINE_SIZE:
+		it.size = cpu_to_le64(f->size);
+		break;
+	case FIX_VERSIONS:
+		it.versions = cpu_to_le64(f->size);
+		it.history = cpu_to_le64(f->index);
+		break;
+	case FIX_INODE:
 		it.size = cpu_to_le64(f->size);
 		it.dir_seq = cpu_to_le64(f->dir_seq);
+		it.nlink = cpu_to_le32((u32)f->nlink);
+		break;
+	case FIX_ORPHAN:
+		it.nlink = 0;
+		break;
+	default:
+		it.nlink = cpu_to_le32((u32)f->nlink);
 	}
 	err = put(img, &key, &it, sizeof(it));
+	if (!err && f->kind == FIX_DROP_INLINE)
+		err = drop_items(img, f->ino, TLFS_INLINE_KEY);
 	if (!err && f->kind == FIX_ORPHAN) {
 		__le64 value = cpu_to_le64(f->ino);
 
@@ -115,7 +137,7 @@ static int apply(struct image *img, const struct fix *f)
 	case FIX_DELETE_KEY:
 		return drop(img, &f->key);
 	case FIX_DROP_OBJECT:
-		return drop_object(img, f->key.objectid);
+		return drop_items(img, f->key.objectid, 0);
 	case FIX_REKEY:
 		return rekey(img, &f->key);
 	case FIX_PUT_HISTORY:

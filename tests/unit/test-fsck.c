@@ -230,20 +230,6 @@ static int misplace_root_inode(struct image *img)
 		      tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &moved, &item, sizeof(item), true);
 }
 
-static void test_misplaced_inode(void)
-{
-	char path[600], args[700], out[4096];
-
-	snprintf(path, sizeof(path), "%s/misplaced.img", dir);
-	copy_base(path);
-	edit_main(path, misplace_root_inode);
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, "inode 256: inode item at a wrong key offset"),
-	      "misplaced inode item not reported:\n%s", out);
-	snprintf(args, sizeof(args), "-y %s", path);
-	CHECK(run_fsck(args, out, sizeof(out)) == 1, "repairing the misplaced inode item:\n%s", out);
-	CHECK(run_fsck(path, out, sizeof(out)) == 0, "not clean after moving the inode item back:\n%s", out);
-}
-
 static int add_dangling_entry(struct image *img)
 {
 	u8 de[sizeof(struct tlfs_dirent) + 1];
@@ -254,6 +240,87 @@ static int add_dangling_entry(struct image *img)
 	tlfs_dirent_fill(de, 999, 2, 8, "x", 1);
 	err = tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &hash, de, sizeof(de), false);
 	return err ? err : tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &index, de, sizeof(de), false);
+}
+
+static int detach_root_lineage(struct image *img)
+{
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+	u16 size;
+	int err = tlfs_tree_lookup(&image_block_ops, img, img->main.bnr, img->main.level, &key, &item, sizeof(item),
+				   &size);
+
+	if (err)
+		return err;
+	item.lineage = cpu_to_le64(99);
+	item.versions = cpu_to_le64(1);
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &item, sizeof(item), true);
+}
+
+static int add_inline_file_without_data(struct image *img)
+{
+	struct tlfs_key key = { 999, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+
+	memset(&item, 0, sizeof(item));
+	item.mode = cpu_to_le32(0100644);
+	item.nlink = cpu_to_le32(1);
+	item.size = cpu_to_le64(10);
+	item.state = cpu_to_le64(TLFS_INODE_INLINE);
+	return add_dangling_entry(img) ?:
+	       tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &item, sizeof(item), false);
+}
+
+static int put_item(struct image *img, u64 objectid, u8 type, u64 offset, const void *data, u16 size)
+{
+	struct tlfs_key key = { objectid, type, offset };
+
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, data, size, true);
+}
+
+static int add_inline_file_too_long(struct image *img)
+{
+	__le64 born = cpu_to_le64(1);
+	struct tlfs_inode_item item;
+
+	memset(&item, 0, sizeof(item));
+	item.mode = cpu_to_le32(0100644);
+	item.nlink = cpu_to_le32(1);
+	item.size = cpu_to_le64(5000);
+	item.state = cpu_to_le64(TLFS_INODE_INLINE);
+	return add_dangling_entry(img) ?: put_item(img, 999, TLFS_INODE_KEY, 0, &item, sizeof(item)) ?:
+	       put_item(img, 999, TLFS_INLINE_KEY, TLFS_INLINE_BORN, &born, sizeof(born)) ?:
+	       put_item(img, 999, TLFS_INLINE_KEY, 0, "hello", 5);
+}
+
+static int overcount_root_versions(struct image *img)
+{
+	struct tlfs_lineage_item head = { cpu_to_le64(TLFS_ROOT_INO), cpu_to_le64(1) };
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item item;
+	u16 size;
+	int err = tlfs_tree_lookup(&image_block_ops, img, img->main.bnr, img->main.level, &key, &item, sizeof(item),
+				   &size);
+
+	if (err)
+		return err;
+	item.lineage = cpu_to_le64(5000);
+	item.versions = cpu_to_le64(17592186044417ULL);
+	return put_item(img, TLFS_ROOT_INO, TLFS_INODE_KEY, 0, &item, sizeof(item)) ?:
+	       put_item(img, 5000, TLFS_LINEAGE_KEY, 0, &head, sizeof(head));
+}
+
+static void test_repaired(const char *name, int (*change)(struct image *img), const char *want)
+{
+	char path[600], args[700], out[4096];
+
+	snprintf(path, sizeof(path), "%s/%s.img", dir, name);
+	copy_base(path);
+	edit_main(path, change);
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+	snprintf(args, sizeof(args), "-y %s", path);
+	CHECK(run_fsck(args, out, sizeof(out)) == 1, "repairing %s:\n%s", name, out);
+	CHECK(run_fsck(path, out, sizeof(out)) == 0, "%s not clean after repair:\n%s", name, out);
 }
 
 static int add_extent_to_dir(struct image *img)
@@ -305,7 +372,12 @@ int main(int argc, char **argv)
 	test_namespace("extent", add_extent_to_dir, "inode 256: extents on something that is not a regular file");
 	test_namespace("orphan", add_unlinked_inode, "inode 999: unlinked inode without an orphan record");
 	test_namespace("count", add_unlinked_inode, "branch counts 1 inode(s), found 2");
-	test_misplaced_inode();
+	test_repaired("misplaced", misplace_root_inode, "inode 256: inode item at a wrong key offset");
+	test_repaired("lineage", detach_root_lineage, "inode 256: versions recorded without their lineage");
+	test_repaired("inline", add_inline_file_without_data, "inode 999: inline data disagrees with the inode state");
+	test_repaired("inline-size", add_inline_file_too_long, "inode 999: inline data length disagrees with the file size");
+	test_repaired("versions", overcount_root_versions,
+		      "inode 256: version count 17592186044417, version items end at 0");
 	if (failures)
 		return 1;
 	printf("test-fsck: all passed\n");

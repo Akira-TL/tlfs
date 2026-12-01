@@ -1082,11 +1082,17 @@ static void mark_orphans(struct ns *ns)
 
 static void check_inline(struct ns *ns, const struct ns_inode *n)
 {
-	if (n->inlined != n->inline_born || (!n->inlined && n->inline_bytes))
+	if (n->inlined != n->inline_born || (!n->inlined && n->inline_bytes)) {
 		report_ino(ns->c, n->ino, "inline data disagrees with the inode state");
-	else if (n->inlined && (n->inline_bytes > n->size || n->size > TLFS_INLINE_MAX))
+		plan(ns->c, (struct fix){ .kind = FIX_DROP_INLINE, .ino = n->ino });
+		return;
+	}
+	if (n->inlined && (n->inline_bytes > n->size || n->size > TLFS_INLINE_MAX)) {
 		report_ino(ns->c, n->ino, "inline data length disagrees with the file size");
-	else if (n->inlined && n->block0)
+		plan(ns->c, (struct fix){ .kind = FIX_INLINE_SIZE, .ino = n->ino, .size = n->inline_bytes });
+		return;
+	}
+	if (n->inlined && n->block0)
 		report_ino(ns->c, n->ino, "inline file also maps its first block");
 }
 
@@ -1193,12 +1199,15 @@ static void check_lineages(struct ns *ns)
 		if (!n || n->lineage != l->oid) {
 			report_ino(ns->c, l->oid, "versions without a file that owns them");
 			plan_lineage(ns, l->oid);
+		} else if (l->seen_versions != n->versions || (n->versions && l->last_history != n->history)) {
+			if (l->seen_versions != n->versions)
+				report_count(ns->c, n->ino, "version count %llu, version items end at %llu", n->versions,
+					     l->seen_versions);
+			else
+				report_ino(ns->c, n->ino, "latest history object disagrees with the last version");
+			plan(ns->c, (struct fix){ .kind = FIX_VERSIONS, .ino = n->ino, .size = l->seen_versions,
+						  .index = l->seen_versions ? l->last_history : 0 });
 		}
-		else if (l->seen_versions != n->versions)
-			report_count(ns->c, n->ino, "version count %llu, version items end at %llu", n->versions,
-				     l->seen_versions);
-		else if (n->versions && l->last_history != n->history)
-			report_ino(ns->c, n->ino, "latest history object disagrees with the last version");
 		if (find_inode(ns, l->oid))
 			report_ino(ns->c, l->oid, "lineage shares its number with an inode");
 	}
@@ -1207,8 +1216,10 @@ static void check_lineages(struct ns *ns)
 		const struct ns_lineage *l = n->lineage ? find_item(&n->lineage, ns->lineages, ns->nlineages,
 								    sizeof(*ns->lineages), by_oid) : NULL;
 
-		if (n->lineage ? !l : n->versions)
+		if (n->lineage ? !l : n->versions) {
 			report_ino(ns->c, n->ino, "versions recorded without their lineage");
+			plan(ns->c, (struct fix){ .kind = FIX_FORGET_HISTORY, .ino = n->ino });
+		}
 		else if (l && l->head && l->owner != n->ino)
 			report_ino(ns->c, n->ino, "claims a lineage owned by another file");
 	}
@@ -1634,24 +1645,24 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] [-y] <device>\n");
 		return 2;
 	}
+	unsigned int done = 0;
+
 	rc = check(&c, path);
 	if (!rc && settle_ambiguous(&c, path)) {
-		unsigned int fixed = c.fixed;
-
+		done = c.fixed;
 		finish(&c);
-		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = fixed };
+		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = done };
 		printf("checking again with the kept copies\n");
 		rc = check(&c, path);
 	}
-	for (int round = 0; !rc && c.repair && c.problems > c.fixed && (c.fixes.n || c.pruned) && !c.log_pending &&
-			    round < 3;
+	for (int round = 0; !rc && c.repair && c.problems > c.fixed - done && (c.fixes.n || c.pruned) &&
+			    !c.log_pending && round < 3;
 	     round++) {
-		unsigned int fixed = c.fixed + c.fixes.n;
-
+		done = c.fixed + c.fixes.n;
 		if (c.fixes.n && repair_namespace(path, &c.fixes))
 			break;
 		finish(&c);
-		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = fixed };
+		c = (struct checker){ .fd = -1, .check_data = c.check_data, .repair = true, .fixed = done };
 		printf("checking again after the namespace repairs\n");
 		rc = check(&c, path);
 	}
