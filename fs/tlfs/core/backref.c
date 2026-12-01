@@ -4,12 +4,14 @@
 const char *tlfs_extent_problem(const struct tlfs_key *key, const void *data, u16 size)
 {
 	const struct tlfs_zextent *z = data;
-	u64 blocks = le64_to_cpu(z->ext.blocks), flags = le64_to_cpu(z->ext.flags);
 	bool packed = size == sizeof(*z);
+	u64 blocks, flags;
 	u16 disk, ram;
 
 	if (size != sizeof(z->ext) && !packed)
 		return "extent item has the wrong size";
+	blocks = le64_to_cpu(z->ext.blocks);
+	flags = le64_to_cpu(z->ext.flags);
 	if (!blocks || blocks > key->offset + 1 || !z->ext.bytenr || packed != !!(flags & TLFS_EXTENT_COMPRESSED) ||
 	    (flags & TLFS_EXTENT_FLAG_MASK & ~(u64)(TLFS_EXTENT_UNWRITTEN | TLFS_EXTENT_COMPRESSED)))
 		return "malformed extent";
