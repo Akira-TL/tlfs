@@ -8,6 +8,7 @@
 
 struct pending_dir {
 	struct xarray entries;
+	struct xarray dropped;
 	struct xarray changes;
 	u64 drop_from;
 	u64 drop_to;
@@ -20,7 +21,8 @@ struct pending_item {
 
 static void forget_if_empty(struct tlfs_branch *br, u64 dir, struct pending_dir *pd)
 {
-	if (!xa_empty(&pd->entries) || !xa_empty(&pd->changes) || pd->drop_from < pd->drop_to)
+	if (!xa_empty(&pd->entries) || !xa_empty(&pd->dropped) || !xa_empty(&pd->changes) ||
+	    pd->drop_from < pd->drop_to)
 		return;
 	xa_erase(&br->dir_pending, dir);
 	kfree(pd);
@@ -36,6 +38,7 @@ static struct pending_dir *pending_of(struct tlfs_branch *br, u64 dir)
 	if (!pd)
 		return NULL;
 	xa_init(&pd->entries);
+	xa_init(&pd->dropped);
 	xa_init(&pd->changes);
 	if (xa_is_err(xa_store(&br->dir_pending, dir, pd, GFP_NOFS))) {
 		kfree(pd);
@@ -44,24 +47,31 @@ static struct pending_dir *pending_of(struct tlfs_branch *br, u64 dir)
 	return pd;
 }
 
+static int account(struct tlfs_op *op, u64 dir, struct pending_dir *pd, int err)
+{
+	if (err) {
+		forget_if_empty(op->br, dir, pd);
+		return err;
+	}
+	op->changed = true;
+	if (++op->br->npending >= PENDING_MAX)
+		mod_delayed_work(system_wq, &op->fs->commit_work, 0);
+	return 0;
+}
+
 static int hold(struct tlfs_op *op, u64 dir, struct pending_dir *pd, struct xarray *xa, u64 index, const void *data,
 		u16 len)
 {
-	struct tlfs_branch *br = op->br;
 	struct pending_item *e = kmalloc(struct_size(e, data, len), GFP_NOFS);
 	int err = e ? xa_err(xa_store(xa, index, e, GFP_NOFS)) : -ENOMEM;
 
 	if (err) {
 		kfree(e);
-		forget_if_empty(br, dir, pd);
-		return err;
+	} else {
+		e->len = len;
+		memcpy(e->data, data, len);
 	}
-	e->len = len;
-	memcpy(e->data, data, len);
-	op->changed = true;
-	if (++br->npending >= PENDING_MAX)
-		mod_delayed_work(system_wq, &op->fs->commit_work, 0);
-	return 0;
+	return account(op, dir, pd, err);
 }
 
 int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
@@ -78,14 +88,11 @@ int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent,
 
 static void release(struct tlfs_branch *br, struct xarray *xa, u64 index)
 {
-	kfree(xa_erase(xa, index));
-	br->npending--;
-}
+	void *e = xa_erase(xa, index);
 
-static void drop_pending(struct tlfs_branch *br, u64 dir, struct pending_dir *pd, u64 seq)
-{
-	release(br, &pd->entries, seq);
-	forget_if_empty(br, dir, pd);
+	if (!xa_is_value(e))
+		kfree(e);
+	br->npending--;
 }
 
 int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c, u16 len, u64 trim)
@@ -107,18 +114,23 @@ int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c
 	return err;
 }
 
-bool tlfs_dir_cancel_index(struct tlfs_op *op, u64 dir, u64 seq)
+int tlfs_dir_drop_index(struct tlfs_op *op, u64 dir, u64 seq)
 {
 	struct pending_dir *pd;
-	bool found;
+	int err = 0;
 
 	mutex_lock(&op->br->pending_lock);
 	pd = xa_load(&op->br->dir_pending, dir);
-	found = pd && xa_load(&pd->entries, seq);
-	if (found)
-		drop_pending(op->br, dir, pd, seq);
+	if (pd && xa_load(&pd->entries, seq)) {
+		release(op->br, &pd->entries, seq);
+		forget_if_empty(op->br, dir, pd);
+	} else {
+		pd = pending_of(op->br, dir);
+		err = pd ? xa_err(xa_store(&pd->dropped, seq, xa_mk_value(1), GFP_NOFS)) : -ENOMEM;
+		err = pd ? account(op, dir, pd, err) : err;
+	}
 	mutex_unlock(&op->br->pending_lock);
-	return found;
+	return err;
 }
 
 static int flush_items(struct tlfs_op *op, u64 dir, struct xarray *xa, u8 type, struct tlfs_batch_item *batch)
@@ -131,8 +143,12 @@ static int flush_items(struct tlfs_op *op, u64 dir, struct xarray *xa, u8 type, 
 		unsigned int n = 0, i;
 
 		xa_for_each(xa, index, e) {
-			batch[n++] = (struct tlfs_batch_item){ { dir, type, index }, e->data, e->len, false };
-			if (n == PENDING_BATCH)
+			batch[n] = (struct tlfs_batch_item){ .key = { dir, type, index }, .remove = xa_is_value(e) };
+			if (!xa_is_value(e)) {
+				batch[n].data = e->data;
+				batch[n].size = e->len;
+			}
+			if (++n == PENDING_BATCH)
 				break;
 		}
 		err = tlfs_op_batch(op, batch, n);
@@ -183,6 +199,7 @@ static int flush_dir(struct tlfs_op *op, u64 dir, struct tlfs_batch_item *batch)
 	if (!pd)
 		return 0;
 	err = flush_items(op, dir, &pd->entries, TLFS_DIRINDEX_KEY, batch) ?:
+	      flush_items(op, dir, &pd->dropped, TLFS_DIRINDEX_KEY, batch) ?:
 	      flush_items(op, dir, &pd->changes, TLFS_DIRLOG_KEY, batch) ?: flush_drops(op, dir, pd, batch);
 	forget_if_empty(op->br, dir, pd);
 	return err;
@@ -245,7 +262,8 @@ static void free_items(struct tlfs_branch *br, struct xarray *xa)
 	unsigned long index;
 
 	xa_for_each(xa, index, e) {
-		kfree(e);
+		if (!xa_is_value(e))
+			kfree(e);
 		br->npending--;
 	}
 	xa_destroy(xa);
@@ -254,6 +272,7 @@ static void free_items(struct tlfs_branch *br, struct xarray *xa)
 static void free_dir(struct tlfs_branch *br, struct pending_dir *pd)
 {
 	free_items(br, &pd->entries);
+	free_items(br, &pd->dropped);
 	free_items(br, &pd->changes);
 	kfree(pd);
 }

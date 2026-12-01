@@ -88,7 +88,7 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 
 static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u8 *buf)
 {
-	struct tlfs_key hkey = hash_key(dir, name), ikey = { dir->i_ino, TLFS_DIRINDEX_KEY, 0 };
+	struct tlfs_key hkey = hash_key(dir, name);
 	struct entry e;
 	u16 size, at, len;
 	int err = find_entry(op, dir, name, buf, &e, &size, &at);
@@ -100,9 +100,8 @@ static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr
 	memmove(buf + at, buf + at + len, size - at - len);
 	size -= len;
 	err = size ? tlfs_op_put(op, &hkey, buf, size, true) : tlfs_op_delete(op, &hkey);
-	ikey.offset = e.index;
-	if (!err && !tlfs_dir_cancel_index(op, ikey.objectid, ikey.offset))
-		err = tlfs_op_delete(op, &ikey);
+	if (!err)
+		err = tlfs_dir_drop_index(op, dir->i_ino, e.index);
 	if (!err)
 		dir->i_size -= name->len;
 	return err;
