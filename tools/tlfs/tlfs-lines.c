@@ -48,6 +48,7 @@ static void *must(void *p)
 static int load(int fd, const char *path, uint64_t version, struct version_lines *v)
 {
 	struct tlfs_line_info *info = must(malloc(PAGE_LINES * sizeof(*info)));
+	uint32_t room = PAGE_LINES;
 	size_t used = 0, cap = PAGE_TEXT;
 	struct tlfs_lines_arg arg = { .version = version, .count = PAGE_LINES };
 
@@ -78,6 +79,11 @@ static int load(int fd, const char *path, uint64_t version, struct version_lines
 		arg.start = v->n;
 		if (v->n >= arg.total || !arg.filled)
 			break;
+		if (arg.total - v->n > room) {
+			room = arg.total - v->n;
+			info = must(realloc(info, room * sizeof(*info)));
+		}
+		arg.count = room;
 	}
 	for (uint32_t i = 0; i < v->n; i++)
 		v->l[i].text = v->text + (uintptr_t)v->l[i].text;

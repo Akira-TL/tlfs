@@ -36,5 +36,7 @@ chmod 600 f && chmod 755 . || fail "chmod failed"
 tlfs-test as 1000 tlfs diff f >/tmp/denied 2>&1 && fail "an unprivileged user read the diff"
 tlfs-test as 1000 tlfs blame f >/tmp/denied 2>&1 && fail "an unprivileged user read the blame"
 chmod 644 f && tlfs-test as 1000 tlfs blame f >/dev/null || fail "a user with read permission was refused"
+seq 1 3000 >big && seq 1 3000 | sed 's/^1500$/middle/' >big && settle || fail "writing a 3000 line file"
+tlfs blame big | sed 's/^[^|]*| //' | cmp - big || fail "blame of a file longer than one page of lines"
 cd / && umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }
