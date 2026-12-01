@@ -105,20 +105,16 @@ static int remap(struct inode *src, loff_t pos_in, struct inode *dst, loff_t pos
 
 static void lock_remap(struct inode *src, struct inode *dst)
 {
-	if (src == dst) {
-		inode_lock(dst);
-		filemap_invalidate_lock(dst->i_mapping);
-	} else if (src < dst) {
-		inode_lock_shared(src);
-		inode_lock_nested(dst, I_MUTEX_NONDIR2);
-		down_read(&src->i_mapping->invalidate_lock);
-		down_write_nested(&dst->i_mapping->invalidate_lock, SINGLE_DEPTH_NESTING);
-	} else {
-		inode_lock(dst);
-		inode_lock_shared_nested(src, I_MUTEX_NONDIR2);
-		down_write(&dst->i_mapping->invalidate_lock);
-		down_read_nested(&src->i_mapping->invalidate_lock, SINGLE_DEPTH_NESTING);
-	}
+	lock_two_nondirectories(src, dst);
+	filemap_invalidate_lock_two(src->i_mapping, dst->i_mapping);
+}
+
+static void share_source(struct inode *src, struct inode *dst)
+{
+	if (src == dst)
+		return;
+	downgrade_write(&src->i_mapping->invalidate_lock);
+	downgrade_write(&src->i_rwsem);
 }
 
 static void unlock_remap(struct inode *src, struct inode *dst)
@@ -152,6 +148,7 @@ loff_t tlfs_remap_file_range(struct file *file_in, loff_t pos_in, struct file *f
 	ret = tlfs_unline(src) ?: tlfs_unline(dst);
 	if (!ret)
 		ret = generic_remap_file_range_prep(file_in, pos_in, file_out, pos_out, &len, flags);
+	share_source(src, dst);
 	if (!ret && len)
 		ret = remap(src, pos_in, dst, pos_out, len, dedup);
 	unlock_remap(src, dst);
