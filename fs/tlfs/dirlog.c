@@ -30,7 +30,7 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	struct tlfs_inode *td = TLFS_I(dir);
 	struct tlfs_dir_change *c;
 	struct timespec64 now;
-	struct tlfs_key key;
+	u64 change;
 	u16 size;
 	int err;
 
@@ -57,21 +57,15 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	put_name((u8 *)(c + 1), &c->len1, n1);
 	put_name((u8 *)(c + 1) + le16_to_cpu(c->len1), &c->len2, n2);
 	size = sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2);
-	key = (struct tlfs_key){ dir->i_ino, TLFS_DIRLOG_KEY, td->changes + 1 };
-	err = tlfs_op_put(op, &key, c, size, false);
+	change = td->changes + 1;
+	err = tlfs_dir_delay_change(op, dir->i_ino, change, c, size,
+				    change > TLFS_DIR_CHANGES_KEPT ? change - TLFS_DIR_CHANGES_KEPT : 0);
 	if (!err)
-		tlfs_namelog_note(op, dir, key.offset, c, size, i1 ? i1->i_ino : 0, i2 ? i2->i_ino : 0,
+		tlfs_namelog_note(op, dir, change, c, size, i1 ? i1->i_ino : 0, i2 ? i2->i_ino : 0,
 				  removed ? removed->i_ino : 0);
 	kfree(c);
-	if (err)
-		return err;
-	td->changes++;
-	if (td->changes > TLFS_DIR_CHANGES_KEPT) {
-		key.offset = td->changes - TLFS_DIR_CHANGES_KEPT;
-		err = tlfs_op_delete(op, &key);
-		if (err == -ENOENT)
-			err = 0;
-	}
+	if (!err)
+		td->changes = change;
 	return err;
 }
 
@@ -207,9 +201,10 @@ static long read_removed(struct file *file, struct tlfs_read_removed_arg __user 
 long tlfs_dir_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct inode *dir = file_inode(file);
+	int err = S_ISDIR(dir->i_mode) ? tlfs_dir_settle(dir) : -ENOTTY;
 
-	if (!S_ISDIR(dir->i_mode))
-		return -ENOTTY;
+	if (err)
+		return err;
 	switch (cmd) {
 	case TLFS_IOC_DIR_CHANGES:
 		return list_changes(dir, (struct tlfs_dir_changes_arg __user *)arg);

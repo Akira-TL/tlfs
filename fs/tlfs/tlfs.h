@@ -87,7 +87,7 @@ struct tlfs_branch {
 	struct xarray delayed;
 	struct xarray dir_pending;
 	struct mutex pending_lock;
-	unsigned int npending_dirents;
+	unsigned int npending;
 	struct list_head name_ops;
 	struct xarray name_by_ino;
 	struct xarray name_by_dir;
@@ -484,6 +484,8 @@ int tlfs_flush_all_delayed(struct tlfs_fs *fs);
 void tlfs_delayed_free(struct tlfs_branch *br);
 int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len);
 bool tlfs_dir_cancel_index(struct tlfs_op *op, u64 dir, u64 seq);
+int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c, u16 len, u64 trim);
+void tlfs_dir_forget(struct tlfs_branch *br, u64 dir);
 int tlfs_op_flush_dir_index(struct tlfs_op *op, u64 dir);
 int tlfs_op_flush_all_dir_index(struct tlfs_op *op);
 int tlfs_dir_settle(struct inode *dir);

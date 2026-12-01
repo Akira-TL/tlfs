@@ -604,6 +604,7 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 		return -ENOMEM;
 	err = lineage ? tlfs_op_drop_lineage(op, lineage) : 0;
 	tlfs_delayed_forget(op->br, ino);
+	tlfs_dir_forget(op->br, ino);
 	while (!err) {
 		it->n = 0;
 		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &end, collect_item, it);
