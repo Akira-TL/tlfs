@@ -29,6 +29,15 @@ ioctl$TLFS_IOC_BRANCH(fd fd, cmd const[TLFS_IOC_BRANCH], arg ptr[inout, tlfs_bra
 ioctl$TLFS_IOC_WORKTREE(fd fd_dir, cmd const[TLFS_IOC_WORKTREE], arg ptr[inout, tlfs_worktree_arg])
 ioctl$TLFS_IOC_MERGE(fd fd_dir, cmd const[TLFS_IOC_MERGE], arg ptr[inout, tlfs_merge_arg])
 ioctl$TLFS_IOC_ACL(fd fd, cmd const[TLFS_IOC_ACL], arg ptr[inout, tlfs_acl_arg])
+ioctl$TLFS_IOC_GET_POLICY(fd fd, cmd const[TLFS_IOC_GET_POLICY], arg ptr[out, tlfs_policy_arg])
+ioctl$TLFS_IOC_SET_POLICY(fd fd, cmd const[TLFS_IOC_SET_POLICY], arg ptr[in, tlfs_policy_arg])
+ioctl$TLFS_IOC_AUTO_NEXT(fd fd, cmd const[TLFS_IOC_AUTO_NEXT], arg ptr[inout, tlfs_auto_arg])
+ioctl$TLFS_IOC_DEFRAG(fd fd, cmd const[TLFS_IOC_DEFRAG])
+ioctl$TLFS_IOC_RESIZE(fd fd, cmd const[TLFS_IOC_RESIZE], arg ptr[inout, tlfs_resize_arg])
+ioctl$TLFS_IOC_SCRUB(fd fd, cmd const[TLFS_IOC_SCRUB], arg ptr[out, tlfs_scrub_arg])
+ioctl$TLFS_IOC_CHANGES(fd fd, cmd const[TLFS_IOC_CHANGES], arg ptr[inout, tlfs_changes_arg])
+ioctl$TLFS_IOC_OWNERS(fd fd, cmd const[TLFS_IOC_OWNERS], arg ptr[inout, tlfs_owners_arg])
+ioctl$TLFS_IOC_SEND(fd fd_dir, cmd const[TLFS_IOC_SEND], arg ptr[in, tlfs_send_arg])
 
 tlfs_version_info {
 	version		int64
@@ -217,7 +226,7 @@ tlfs_snapshot_info {
 	time_nsec	int32
 	uid		int32
 	name_len	int32
-	reserved	int32
+	flags		int32
 	name		array[int8, 64]
 }
 
@@ -251,6 +260,7 @@ tlfs_history_arg {
 	limit_blocks	int64
 	snapshots	int64
 	freed_blocks	int64
+	lines_max	int64[4096:262144]
 }
 
 tlfs_branch_info {
@@ -340,8 +350,76 @@ tlfs_revert_by = TLFS_REVERT_BY_VERSION, TLFS_REVERT_BY_TIME, TLFS_REVERT_BY_SNA
 tlfs_snapshot_op = TLFS_SNAPSHOT_CREATE, TLFS_SNAPSHOT_DELETE, TLFS_SNAPSHOT_LIST
 tlfs_history_op = TLFS_HISTORY_GET, TLFS_HISTORY_SET, TLFS_HISTORY_GC
 tlfs_history_flags = TLFS_HISTORY_GC_ALL
-tlfs_branch_op = TLFS_BRANCH_CREATE, TLFS_BRANCH_DELETE, TLFS_BRANCH_LIST
+tlfs_branch_op = TLFS_BRANCH_CREATE, TLFS_BRANCH_DELETE, TLFS_BRANCH_LIST, TLFS_BRANCH_FREEZE
 tlfs_worktree_op = TLFS_WORKTREE_ADD, TLFS_WORKTREE_REMOVE, TLFS_WORKTREE_LIST
 tlfs_worktree_flags = TLFS_WORKTREE_GIT
 tlfs_merge_flags = TLFS_MERGE_CHECK
 tlfs_acl_op = TLFS_ACL_GET, TLFS_ACL_SET, TLFS_ACL_DROP
+
+tlfs_policy_arg {
+	tier	int32[0:2]
+	flags	flags[tlfs_policy_flags, int32]
+	source	int64
+}
+
+tlfs_auto_arg {
+	ino	int64
+	reason	int32
+	len	int32
+	path	array[int8, 1024]
+}
+
+tlfs_resize_arg {
+	blocks	int64
+}
+
+tlfs_scrub_bad {
+	branch	int64
+	ino	int64
+	block	int64
+	bytenr	int64
+}
+
+tlfs_scrub_arg {
+	nodes		int64
+	node_repaired	int64
+	node_failed	int64
+	data_blocks	int64
+	data_errors	int64
+	nbad		int32
+	reserved	int32
+	bad		array[tlfs_scrub_bad, 32]
+}
+
+tlfs_changes_arg {
+	since		int64
+	after		int64
+	generation	int64
+	entries		ptr64[out, array[int64]]
+	count		len[entries, int32]
+	done		int32
+}
+
+tlfs_owner {
+	branch		int64
+	objectid	int64
+	block		int64
+	refs		int32
+	reserved	int32
+}
+
+tlfs_owners_arg {
+	bnr	int64
+	entries	ptr64[out, array[tlfs_owner]]
+	count	len[entries, int32]
+	total	int32
+}
+
+tlfs_send_arg {
+	snap	int64[0:8]
+	parent_snap	int64[0:8]
+	out_fd	fd
+	flags	const[0, int32]
+}
+
+tlfs_policy_flags = TLFS_POLICY_INHERIT, TLFS_POLICY_RECURSIVE, TLFS_POLICY_SET_IN_PLACE, TLFS_POLICY_SET_COMPRESS
