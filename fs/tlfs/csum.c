@@ -65,8 +65,8 @@ static int load_group(struct tlfs_fs *fs, u64 bnr, struct tlfs_csum_item *it)
 {
 	struct tlfs_key key = group_key(bnr);
 	u16 size;
-	int err = tlfs_tree_lookup(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, it,
-				   sizeof(*it), &size);
+	int err = tlfs_tree_lookup_near(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, &key, it,
+					sizeof(*it), &size);
 
 	if (err == -ENOENT)
 		memset(it, 0, sizeof(*it));

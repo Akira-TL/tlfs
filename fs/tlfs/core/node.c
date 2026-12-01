@@ -322,13 +322,25 @@ static int lookup_locked(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, u
 	return err;
 }
 
-int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
-		     const struct tlfs_key *key, void *out, u16 room, u16 *size)
+static int lookup_from(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		       const struct tlfs_key *key, bool near, void *out, u16 room, u16 *size)
 {
 	if (level >= TLFS_MAX_LEVEL)
 		return -EUCLEAN;
 	tlfs_node_lock(ops->locks, ctx, root, level, TLFS_LOCK_READ);
-	return lookup_locked(ops, ctx, root, level, key, false, out, room, size);
+	return lookup_locked(ops, ctx, root, level, key, near, out, room, size);
+}
+
+int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+		     const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return lookup_from(ops, ctx, root, level, key, false, out, room, size);
+}
+
+int tlfs_tree_lookup_near(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level,
+			  const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return lookup_from(ops, ctx, root, level, key, true, out, room, size);
 }
 
 static int lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
