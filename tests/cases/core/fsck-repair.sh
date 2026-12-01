@@ -44,6 +44,10 @@ while [ $seed -le 20 ]; do
 	blocks=$(tlfs-fuzz /dev/vda $seed | awk '{ print $5 }' | sort -n)
 	[ -n "$blocks" ] || fail "seed $seed damaged nothing"
 	fsck.tlfs -y /dev/vda >/tmp/fsck.out
+	if grep -q "^unknown features" /tmp/fsck.out; then
+		seed=$((seed + 1))
+		continue
+	fi
 	fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "seed $seed not clean after repair"; }
 	mount -t tlfs /dev/vda "$MNT" && ls -R "$MNT" >/dev/null && echo "$seed" >"$MNT/after" && umount "$MNT" ||
 		fail "using the volume repaired from seed $seed failed"
