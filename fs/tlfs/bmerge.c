@@ -606,7 +606,7 @@ static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
 	u32 i;
 	u64 b;
 
-	if (r->size > TLFS_LINES_FILE_MAX)
+	if (r->size > READ_ONCE(TLFS_FS(sb)->lines_max))
 		return ERR_PTR(-EFBIG);
 	text = kvzalloc(r->size + 1, GFP_KERNEL);
 	block = text ? kmalloc(TLFS_BLOCK_SIZE, GFP_KERNEL) : NULL;

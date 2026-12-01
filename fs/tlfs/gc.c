@@ -14,6 +14,7 @@ static void fill(struct tlfs_fs *fs, struct tlfs_history_arg *arg)
 
 	arg->percent = le64_to_cpu(fs->super.history_percent) ?: TLFS_HISTORY_PERCENT;
 	arg->keep_versions = READ_ONCE(fs->keep_versions);
+	arg->lines_max = READ_ONCE(fs->lines_max);
 	arg->total_blocks = fs->total_blocks;
 	arg->free_blocks = tlfs_space_disk_free(fs);
 	tlfs_volume_counts(fs, &inodes, &arg->history_blocks, &arg->line_bytes);
@@ -26,13 +27,16 @@ static int set_rules(struct tlfs_fs *fs, const struct tlfs_history_arg *arg)
 	struct tlfs_op op;
 	int err;
 
-	if (!arg->percent || arg->percent > PERCENT_MAX)
+	if (!arg->percent || arg->percent > PERCENT_MAX || arg->lines_max < TLFS_LINES_FILE_MIN ||
+	    arg->lines_max > TLFS_LINES_FILE_MAX)
 		return -EINVAL;
 	err = tlfs_op_begin(&fs->main, &op);
 	if (err)
 		return err;
 	fs->super.history_percent = cpu_to_le64(arg->percent);
 	WRITE_ONCE(fs->keep_versions, arg->keep_versions);
+	fs->super.lines_max = cpu_to_le64(arg->lines_max);
+	WRITE_ONCE(fs->lines_max, arg->lines_max);
 	WRITE_ONCE(fs->history_limit, fs->total_blocks * arg->percent / 100);
 	fs->changed = true;
 	err = tlfs_op_end(&op, 0);

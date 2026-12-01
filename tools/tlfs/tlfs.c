@@ -17,6 +17,7 @@
 #include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
+#include "size.h"
 #include "tlfs-lines.h"
 #include "tlfs-memory.h"
 #include "tlfs-changes.h"
@@ -56,7 +57,7 @@ static int usage(void)
 			"       tlfs send [-p parent branch] <read-only branch> <directory> >stream\n"
 			"       tlfs receive <directory> <stream\n"
 			"       tlfs worktree merge [-n] <from directory> <into directory>\n"
-			"       tlfs gc [-a] [-p percent] [-k versions] <any path on the volume>\n"
+			"       tlfs gc [-a] [-p percent] [-k versions] [-l line-limit] <any path on the volume>\n"
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
 			"       tlfs blame [-v version] <file>\n"
@@ -569,8 +570,8 @@ static void print_history(const struct tlfs_history_arg *h)
 	printf("history %llu KiB  lines %llu KiB  limit %llu KiB (%llu%%)\n",
 	       (unsigned long long)h->history_blocks * kib, (unsigned long long)h->line_bytes / 1024,
 	       (unsigned long long)h->limit_blocks * kib, (unsigned long long)h->percent);
-	printf("keep-versions %llu  snapshots %llu\n", (unsigned long long)h->keep_versions,
-	       (unsigned long long)h->snapshots);
+	printf("keep-versions %llu  snapshots %llu  line-max %llu KiB\n", (unsigned long long)h->keep_versions,
+	       (unsigned long long)h->snapshots, (unsigned long long)h->lines_max / 1024);
 }
 
 static int cmd_df(const char *path)
@@ -587,6 +588,7 @@ static int cmd_gc(int argc, char **argv)
 {
 	struct tlfs_history_arg h = { .op = TLFS_HISTORY_GET };
 	const char *percent = NULL, *keep = NULL, *path;
+	unsigned long long lines = 0;
 	bool all = false;
 	int i = 0;
 
@@ -597,13 +599,15 @@ static int cmd_gc(int argc, char **argv)
 			percent = argv[++i];
 		else if (!strcmp(argv[i], "-k") && i + 2 < argc)
 			keep = argv[++i];
+		else if (!strcmp(argv[i], "-l") && i + 2 < argc && !parse_size(argv[i + 1], &lines))
+			i++;
 		else
 			return usage();
 	}
 	if (i != argc - 1)
 		return usage();
 	path = argv[i];
-	if (percent || keep) {
+	if (percent || keep || lines) {
 		if (history_call(path, &h))
 			return 1;
 		h.op = TLFS_HISTORY_SET;
@@ -611,6 +615,8 @@ static int cmd_gc(int argc, char **argv)
 			h.percent = strtoull(percent, NULL, 0);
 		if (keep)
 			h.keep_versions = strtoull(keep, NULL, 0);
+		if (lines)
+			h.lines_max = lines;
 		if (history_call(path, &h))
 			return 1;
 	} else {

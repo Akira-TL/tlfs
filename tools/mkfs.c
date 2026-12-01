@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "disk.h"
+#include "size.h"
 
 #define MIN_BLOCKS 64
 
@@ -154,7 +155,16 @@ static int write_trees(int fd, const struct layout *l)
 	return write_node(fd, l->main_tree, b.block);
 }
 
-static int write_super(int fd, const struct layout *l, const char *label)
+struct options {
+	const char *label;
+	const char *path;
+	u64 size;
+	u64 lines_max;
+	bool force;
+	bool keep;
+};
+
+static int write_super(int fd, const struct layout *l, const struct options *o)
 {
 	static u8 zero[TLFS_BLOCK_SIZE];
 	u8 block[TLFS_BLOCK_SIZE];
@@ -181,8 +191,9 @@ static int write_super(int fd, const struct layout *l, const char *label)
 	sb->next_branch = cpu_to_le64(TLFS_MAIN_BRANCH + 1);
 	sb->free_blocks = cpu_to_le64(l->total - META_END(l));
 	memcpy(sb->uuid, l->uuid, sizeof(sb->uuid));
-	if (label)
-		strncpy(sb->label, label, sizeof(sb->label) - 1);
+	sb->lines_max = cpu_to_le64(o->lines_max);
+	if (o->label)
+		strncpy(sb->label, o->label, sizeof(sb->label) - 1);
 	tlfs_block_seal(block);
 	err = write_block(fd, TLFS_SB_FIRST + 1, block);
 	return err ? err : write_block(fd, TLFS_SB_FIRST, zero);
@@ -244,13 +255,15 @@ static int wipe_signatures(int fd)
 	return 0;
 }
 
-struct options {
-	const char *label;
-	const char *path;
-	u64 size;
-	bool force;
-	bool keep;
-};
+static bool bad_lines_max(const char *s, u64 *out)
+{
+	unsigned long long n;
+
+	if (parse_size(s, &n) || n < TLFS_LINES_FILE_MIN || n > TLFS_LINES_FILE_MAX)
+		return true;
+	*out = n;
+	return false;
+}
 
 static int parse_args(int argc, char **argv, struct options *o)
 {
@@ -261,6 +274,8 @@ static int parse_args(int argc, char **argv, struct options *o)
 			o->label = argv[++i];
 		else if (!strcmp(a, "-s") && i + 1 < argc)
 			o->size = strtoull(argv[++i], NULL, 0);
+		else if (!strcmp(a, "-l") && i + 1 < argc && bad_lines_max(argv[++i], &o->lines_max))
+			return -1;
 		else if (!strcmp(a, "-b") && i + 1 < argc && strtoul(argv[++i], NULL, 0) != TLFS_BLOCK_SIZE)
 			return -1;
 		else if (!strcmp(a, "-f") || !strcmp(a, "-F"))
@@ -295,7 +310,8 @@ int main(int argc, char **argv)
 	int fd, err;
 
 	if (parse_args(argc, argv, &o)) {
-		fprintf(stderr, "usage: mkfs.tlfs [-f] [-K] [-q] [-b 4096] [-s bytes] [-L label] <device>\n");
+		fprintf(stderr, "usage: mkfs.tlfs [-f] [-K] [-q] [-b 4096] [-s bytes] [-l line-limit] [-L label] "
+				"<device>\n");
 		return 2;
 	}
 	path = o.path;
@@ -335,7 +351,7 @@ int main(int argc, char **argv)
 	if (!err && fsync(fd))
 		err = -errno;
 	if (!err)
-		err = write_super(fd, &l, o.label);
+		err = write_super(fd, &l, &o);
 	if (!err && fsync(fd))
 		err = -errno;
 	if (err) {

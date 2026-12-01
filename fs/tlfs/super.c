@@ -76,6 +76,8 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->next_snapshot = le64_to_cpu(best.next_snapshot) ?: 1;
 	fs->next_seq = le64_to_cpu(best.next_seq);
 	fs->keep_versions = le64_to_cpu(best.keep_versions);
+	fs->lines_max = clamp_val(le64_to_cpu(best.lines_max) ?: TLFS_LINES_FILE_MAX, TLFS_LINES_FILE_MIN,
+				  TLFS_LINES_FILE_MAX);
 	for (i = 0; i < MAXQUOTAS; i++)
 		fs->quota_ino[i] = le64_to_cpu(best.quota_ino[i]);
 	fs->history_limit = fs->total_blocks * (le64_to_cpu(best.history_percent) ?: TLFS_HISTORY_PERCENT) / 100;

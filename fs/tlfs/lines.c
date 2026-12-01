@@ -700,7 +700,7 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct t
 	int err;
 
 	memset(p, 0, sizeof(*p));
-	if (size > TLFS_LINES_FILE_MAX)
+	if (size > READ_ONCE(TLFS_FS(inode->i_sb)->lines_max))
 		return 0;
 	p->t.buf = kvmalloc(size + 1, GFP_KERNEL);
 	if (!p->t.buf)
@@ -874,7 +874,7 @@ void tlfs_lines_queue(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 
-	if (!S_ISREG(inode->i_mode) || IS_ENCRYPTED(inode) || i_size_read(inode) > TLFS_LINES_FILE_MAX ||
+	if (!S_ISREG(inode->i_mode) || IS_ENCRYPTED(inode) || i_size_read(inode) > READ_ONCE(fs->lines_max) ||
 	    READ_ONCE(fs->stopping) || tlfs_no_history(inode))
 		return;
 	if (!xa_is_err(xa_store(&TLFS_BR(inode)->lines_pending, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
@@ -1246,7 +1246,7 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		return err;
 	if ((o->flags & TLFS_LINES_NOEOL) && pos)
 		pos -= crlf ? 2 : 1;
-	if (pos > TLFS_LINES_FILE_MAX)
+	if (pos > READ_ONCE(br->fs->lines_max))
 		return -EFBIG;
 	f->p.t.len = pos;
 	err = split(&f->p.t);
@@ -1404,7 +1404,7 @@ static int line_version(struct tlfs_branch *br, u64 lineage, u64 version, struct
 	if (err)
 		return err == -ENOENT ? -ESTALE : err;
 	if (!(le64_to_cpu(item->flags) & TLFS_VERSION_LINES))
-		return le64_to_cpu(item->size) > TLFS_LINES_FILE_MAX ? -EFBIG : -EILSEQ;
+		return le64_to_cpu(item->size) > READ_ONCE(br->fs->lines_max) ? -EFBIG : -EILSEQ;
 	return 0;
 }
 

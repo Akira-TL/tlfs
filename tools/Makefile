@@ -4,7 +4,7 @@ CFLAGS += -O2 -g -Wall -Wextra -Werror -std=gnu11 -I../include -Icommon
 LDFLAGS += -static
 CORE := ../fs/tlfs/core/node.c ../fs/tlfs/core/tree.c ../fs/tlfs/core/dirent.c ../fs/tlfs/core/backref.c \
 	../fs/tlfs/core/region.c
-COMMON := common/disk.c common/crc32c.c $(CORE)
+COMMON := common/disk.c common/crc32c.c common/size.c $(CORE)
 UNIT := ../tests/unit
 HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h */*.h $(UNIT)/*.h)
 

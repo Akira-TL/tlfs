@@ -136,7 +136,8 @@ struct tlfs_super {
 	__le64 feature_compat;
 	__le64 feature_ro_compat;
 	__le64 rc_ext;
-	__le64 reserved[17];
+	__le64 lines_max;
+	__le64 reserved[16];
 };
 
 struct tlfs_rc_region {
@@ -396,6 +397,7 @@ struct tlfs_dir_change {
 #define TLFS_LINE_MAX		512
 #define TLFS_LINE_PARTS		8
 #define TLFS_LINES_FILE_MAX	(256 * 1024)
+#define TLFS_LINES_FILE_MIN	4096
 
 struct tlfs_line_rec {
 	__le32 line_id;

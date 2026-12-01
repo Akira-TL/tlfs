@@ -180,6 +180,7 @@ struct tlfs_fs {
 	u64 next_seq;
 	u64 history_limit;
 	u64 keep_versions;
+	u64 lines_max;
 	u64 quota_ino[MAXQUOTAS];
 	struct work_struct history_work;
 	atomic64_t history_events;

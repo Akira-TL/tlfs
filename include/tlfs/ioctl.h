@@ -304,6 +304,7 @@ struct tlfs_history_arg {
 	__u64 limit_blocks;
 	__u64 snapshots;
 	__u64 freed_blocks;
+	__u64 lines_max;
 };
 
 #define TLFS_BRANCH_CREATE	1

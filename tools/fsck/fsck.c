@@ -1332,6 +1332,14 @@ static void check_csum_owners(struct checker *c)
 	}
 }
 
+static void check_lines_max(struct checker *c)
+{
+	u64 n = le64_to_cpu(c->sb.lines_max);
+
+	if (n && (n < TLFS_LINES_FILE_MIN || n > TLFS_LINES_FILE_MAX))
+		report(c, TLFS_SB_FIRST, "line record size limit out of range");
+}
+
 static void compare_refcounts(struct checker *c)
 {
 	u64 free_blocks = space_compare(&c->sp, report_cb, c);
@@ -1501,6 +1509,7 @@ static int check(struct checker *c, const char *path)
 	c->data_start = TLFS_DATA_START(le64_to_cpu(c->sb.rc_pages));
 	c->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c->sb.feature_incompat));
 	c->backrefs_on = le64_to_cpu(c->sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
+	check_lines_max(c);
 	if (space_init(&c->sp, c->fd, &c->sb))
 		report(c, le64_to_cpu(c->sb.rc_ext), "refcount regions damaged, checked the base table only");
 	walk(c, le64_to_cpu(c->sb.root_tree), c->sb.root_level, NULL, NULL, branch_leaf);
