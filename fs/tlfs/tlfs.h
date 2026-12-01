@@ -87,7 +87,6 @@ struct tlfs_branch {
 	struct xarray delayed;
 	struct xarray dir_pending;
 	struct mutex pending_lock;
-	unsigned int npending;
 	struct list_head name_ops;
 	struct xarray name_by_ino;
 	struct xarray name_by_dir;
@@ -156,6 +155,7 @@ struct tlfs_fs {
 	struct completion kobj_done;
 	unsigned int commit_secs;
 	struct delayed_work commit_work;
+	atomic_long_t deferred;
 
 	struct tlfs_tree roots;
 	struct tlfs_branch main;
@@ -437,6 +437,8 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_meta_space(struct tlfs_fs *fs);
 bool tlfs_space_tight(struct tlfs_fs *fs);
+void tlfs_defer(struct tlfs_fs *fs, long bytes);
+bool tlfs_defer_full(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b);

@@ -653,6 +653,28 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - (s64)fs->reserve_blocks;
 }
 
+#define DEFER_MAX (16L << 20)
+
+static bool over_budget(struct tlfs_fs *fs, s64 deferred)
+{
+	s64 floor = fs->reserve_blocks / 32;
+
+	if (deferred <= floor * TLFS_BLOCK_SIZE)
+		return false;
+	return deferred > min_t(s64, (floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 8) * TLFS_BLOCK_SIZE, DEFER_MAX);
+}
+
+void tlfs_defer(struct tlfs_fs *fs, long bytes)
+{
+	if (over_budget(fs, atomic_long_add_return(bytes, &fs->deferred)))
+		mod_delayed_work(system_wq, &fs->commit_work, 0);
+}
+
+bool tlfs_defer_full(struct tlfs_fs *fs)
+{
+	return over_budget(fs, atomic_long_read(&fs->deferred));
+}
+
 bool tlfs_space_tight(struct tlfs_fs *fs)
 {
 	u64 r = fs->reserve_blocks;

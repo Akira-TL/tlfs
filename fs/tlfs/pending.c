@@ -4,7 +4,7 @@
 #include "tlfs.h"
 
 #define PENDING_BATCH 256
-#define PENDING_MAX 8192
+#define DROP_BYTES (sizeof(struct tlfs_item) + sizeof(struct tlfs_dirent))
 
 struct pending_dir {
 	struct xarray entries;
@@ -47,15 +47,14 @@ static struct pending_dir *pending_of(struct tlfs_branch *br, u64 dir)
 	return pd;
 }
 
-static int account(struct tlfs_op *op, u64 dir, struct pending_dir *pd, int err)
+static int account(struct tlfs_op *op, u64 dir, struct pending_dir *pd, int err, long bytes)
 {
 	if (err) {
 		forget_if_empty(op->br, dir, pd);
 		return err;
 	}
 	op->changed = true;
-	if (++op->br->npending >= PENDING_MAX)
-		mod_delayed_work(system_wq, &op->fs->commit_work, 0);
+	tlfs_defer(op->fs, bytes);
 	return 0;
 }
 
@@ -71,7 +70,7 @@ static int hold(struct tlfs_op *op, u64 dir, struct pending_dir *pd, struct xarr
 		e->len = len;
 		memcpy(e->data, data, len);
 	}
-	return account(op, dir, pd, err);
+	return account(op, dir, pd, err, sizeof(struct tlfs_item) + len);
 }
 
 int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
@@ -86,13 +85,12 @@ int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent,
 	return err;
 }
 
-static void release(struct tlfs_branch *br, struct xarray *xa, u64 index)
+static void release(struct xarray *xa, u64 index)
 {
 	void *e = xa_erase(xa, index);
 
 	if (!xa_is_value(e))
 		kfree(e);
-	br->npending--;
 }
 
 int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c, u16 len, u64 trim)
@@ -104,11 +102,12 @@ int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c
 	pd = pending_of(op->br, dir);
 	err = pd ? hold(op, dir, pd, &pd->changes, change, c, len) : -ENOMEM;
 	if (!err && trim && xa_load(&pd->changes, trim)) {
-		release(op->br, &pd->changes, trim);
+		release(&pd->changes, trim);
 	} else if (!err && trim) {
 		if (pd->drop_from == pd->drop_to)
 			pd->drop_from = trim;
 		pd->drop_to = trim + 1;
+		tlfs_defer(op->fs, DROP_BYTES);
 	}
 	mutex_unlock(&op->br->pending_lock);
 	return err;
@@ -122,12 +121,12 @@ int tlfs_dir_drop_index(struct tlfs_op *op, u64 dir, u64 seq)
 	mutex_lock(&op->br->pending_lock);
 	pd = xa_load(&op->br->dir_pending, dir);
 	if (pd && xa_load(&pd->entries, seq)) {
-		release(op->br, &pd->entries, seq);
+		release(&pd->entries, seq);
 		forget_if_empty(op->br, dir, pd);
 	} else {
 		pd = pending_of(op->br, dir);
 		err = pd ? xa_err(xa_store(&pd->dropped, seq, xa_mk_value(1), GFP_NOFS)) : -ENOMEM;
-		err = pd ? account(op, dir, pd, err) : err;
+		err = pd ? account(op, dir, pd, err, DROP_BYTES) : err;
 	}
 	mutex_unlock(&op->br->pending_lock);
 	return err;
@@ -153,7 +152,7 @@ static int flush_items(struct tlfs_op *op, u64 dir, struct xarray *xa, u8 type, 
 		}
 		err = tlfs_op_batch(op, batch, n);
 		for (i = 0; !err && i < n; i++)
-			release(op->br, xa, batch[i].key.offset);
+			release(xa, batch[i].key.offset);
 	}
 	return err;
 }
@@ -256,24 +255,22 @@ int tlfs_dir_settle(struct inode *dir)
 	return err ?: tlfs_op_end(&op, tlfs_op_flush_dir_index(&op, dir->i_ino));
 }
 
-static void free_items(struct tlfs_branch *br, struct xarray *xa)
+static void free_items(struct xarray *xa)
 {
 	struct pending_item *e;
 	unsigned long index;
 
-	xa_for_each(xa, index, e) {
+	xa_for_each(xa, index, e)
 		if (!xa_is_value(e))
 			kfree(e);
-		br->npending--;
-	}
 	xa_destroy(xa);
 }
 
-static void free_dir(struct tlfs_branch *br, struct pending_dir *pd)
+static void free_dir(struct pending_dir *pd)
 {
-	free_items(br, &pd->entries);
-	free_items(br, &pd->dropped);
-	free_items(br, &pd->changes);
+	free_items(&pd->entries);
+	free_items(&pd->dropped);
+	free_items(&pd->changes);
 	kfree(pd);
 }
 
@@ -284,7 +281,7 @@ void tlfs_dir_forget(struct tlfs_branch *br, u64 dir)
 	mutex_lock(&br->pending_lock);
 	pd = xa_erase(&br->dir_pending, dir);
 	if (pd)
-		free_dir(br, pd);
+		free_dir(pd);
 	mutex_unlock(&br->pending_lock);
 }
 
@@ -294,6 +291,6 @@ void tlfs_dir_pending_free(struct tlfs_branch *br)
 	unsigned long dir;
 
 	xa_for_each(&br->dir_pending, dir, pd)
-		free_dir(br, pd);
+		free_dir(pd);
 	xa_destroy(&br->dir_pending);
 }

@@ -335,7 +335,7 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 
 int tlfs_tx_begin(struct tlfs_fs *fs)
 {
-	if (!READ_ONCE(fs->merging) && tlfs_space_tight(fs))
+	if (!READ_ONCE(fs->merging) && (tlfs_space_tight(fs) || tlfs_defer_full(fs)))
 		tlfs_commit(fs);
 	if (!down_read_trylock(&fs->commit_lock)) {
 		u64 start = TLFS_TRACE_START(tlfs_tx_wait);
@@ -555,6 +555,7 @@ static int freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	tlfs_log_new_tx(fs);
 	fs->generation++;
 	fs->changed = false;
+	atomic_long_set(&fs->deferred, 0);
 	WRITE_ONCE(fs->writing, true);
 	tlfs_node_locks_trim(fs);
 	up_write(&fs->commit_lock);

@@ -691,6 +691,7 @@ static int defer_delete(struct tlfs_op *op, struct inode *inode)
 	tlfs_delayed_forget(op->br, inode->i_ino);
 	tlfs_dir_forget(op->br, inode->i_ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
+	tlfs_defer(op->fs, sizeof(struct tlfs_item) + sizeof(struct tlfs_inode_item));
 	return 0;
 }
 
