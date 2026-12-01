@@ -15,6 +15,7 @@ elif [ $# -eq 0 ]; then
   mapfile -t all < <(cases "$root/tests/cases")
 fi
 if [ -n "${all+x}" ] && [ "$shards" -gt 1 ]; then
+  rm -rf "$work"-*
   for ((s = 0; s < shards; s++)); do
     part=()
     for ((i = s; i < ${#all[@]}; i += shards)); do part+=("${all[i]}"); done
