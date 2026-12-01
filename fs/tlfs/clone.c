@@ -53,7 +53,7 @@ static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u6
 			err = tlfs_ext_hold(op.fs, &p[i], p[i].first, end, 1) ?:
 			      tlfs_set_ext(&op, dst, x.first, x.first + x.count, &x);
 	}
-	return tlfs_op_end(&op, err);
+	return tlfs_op_end(&op, err ?: tlfs_op_write_inode(&op, dst, false));
 }
 
 static int finish(struct inode *dst, u64 end, bool dedup)
