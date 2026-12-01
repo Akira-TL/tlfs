@@ -289,7 +289,7 @@ static int log_state(struct tlfs_fs *fs, struct log_writer *w, u64 ino, struct i
 	if (log_item(w, &(struct tlfs_key){ ino, TLFS_INODE_KEY, 0 }, it, sizeof(*it)) ||
 	    !tlfs_log_add(w, TLFS_LOG_DROP_EXTENTS, ino, 0))
 		return w->err;
-	return S_ISREG(le32_to_cpu(it->mode)) ? tlfs_log_extents(fs, w, ino) : 0;
+	return S_ISREG(le32_to_cpu(it->mode)) ? tlfs_log_extents(fs, w, ino, 0, U64_MAX) : 0;
 }
 
 static int log_items(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 target)

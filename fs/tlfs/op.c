@@ -38,6 +38,7 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 	struct tlfs_extmap *m = key->type == TLFS_EXTENT_KEY ? xa_load(&op->br->maps, key->objectid) : NULL;
 	struct tlfs_ext x;
 
+	tlfs_log_note_extent(op->br, key);
 	if (!m)
 		return;
 	if (list_empty(&m->op_link)) {

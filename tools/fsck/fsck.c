@@ -1385,6 +1385,8 @@ static bool record_ok(u16 type, const void *payload, u16 len)
 		return len == sizeof(struct tlfs_inode_item);
 	case TLFS_LOG_DROP_EXTENTS:
 		return true;
+	case TLFS_LOG_DROP_RANGE:
+		return len == sizeof(struct tlfs_log_range);
 	case TLFS_LOG_EXTENTS:
 		return len % sizeof(struct tlfs_log_extent) == 0;
 	case TLFS_LOG_VERSION:

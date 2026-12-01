@@ -18,6 +18,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	spin_lock_init(&br->count_lock);
 	xa_init(&br->name_changed);
 	xa_init(&br->vers_changed);
+	xa_init(&br->ext_changed);
 	xa_init(&br->lines_pending);
 	xa_init(&br->delayed);
 	xa_init(&br->dir_pending);
@@ -85,6 +86,7 @@ static void branch_free(struct tlfs_branch *br)
 	uncount(br);
 	xa_destroy(&br->name_changed);
 	xa_destroy(&br->vers_changed);
+	tlfs_log_forget_extents(br);
 	xa_destroy(&br->lines_pending);
 	tlfs_delayed_free(br);
 	xa_destroy(&br->orphans);

@@ -82,6 +82,7 @@ struct tlfs_branch {
 	struct rcu_head rcu;
 	struct xarray name_changed;
 	struct xarray vers_changed;
+	struct xarray ext_changed;
 	struct xarray lines_pending;
 	struct xarray delayed;
 	struct xarray dir_pending;
@@ -781,6 +782,8 @@ int tlfs_log_replay(struct tlfs_fs *fs);
 void tlfs_log_release(struct tlfs_fs *fs);
 void tlfs_log_new_tx(struct tlfs_fs *fs);
 void tlfs_log_free(struct tlfs_fs *fs);
+void tlfs_log_note_extent(struct tlfs_branch *br, const struct tlfs_key *key);
+void tlfs_log_forget_extents(struct tlfs_branch *br);
 int tlfs_endio_init(struct tlfs_fs *fs);
 void tlfs_endio_exit(struct tlfs_fs *fs);
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);

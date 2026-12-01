@@ -102,6 +102,11 @@ static void dump_block(const u8 *block, u64 bnr)
 			       (unsigned long long)le64_to_cpu(v->item.history));
 		} else if (type == TLFS_LOG_DROP_EXTENTS) {
 			printf("  drop extents of %llu\n", ino);
+		} else if (type == TLFS_LOG_DROP_RANGE) {
+			const struct tlfs_log_range *r = (const void *)(rec + 1);
+
+			printf("  drop extents of %llu ending in %llu..%llu\n", ino, (unsigned long long)le64_to_cpu(r->first),
+			       (unsigned long long)le64_to_cpu(r->end));
 		} else {
 			const struct tlfs_log_extent *x = (const void *)(rec + 1);
 

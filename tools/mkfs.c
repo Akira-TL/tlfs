@@ -15,7 +15,7 @@
 
 #define INCOMPAT                                                                                              \
 	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE | TLFS_FEATURE_INCOMPAT_DATA_CSUM |        \
-	 TLFS_FEATURE_INCOMPAT_DUP_META)
+	 TLFS_FEATURE_INCOMPAT_DUP_META | TLFS_FEATURE_INCOMPAT_LOG_RANGE)
 #define NODE_BLOCKS TLFS_NODE_BLOCKS(INCOMPAT)
 #define META_END(l) ((l)->main_tree + NODE_BLOCKS)
 
