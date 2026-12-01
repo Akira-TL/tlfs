@@ -448,6 +448,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	xa_init(&fs->dirty);
 	tlfs_node_locks_init(fs);
 	xa_init(&fs->rc_cache);
+	xa_init_flags(&fs->rc_full, XA_FLAGS_TRACK_FREE);
 	xa_init(&fs->goals);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);

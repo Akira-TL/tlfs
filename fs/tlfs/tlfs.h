@@ -197,6 +197,7 @@ struct tlfs_fs {
 	struct xarray goals;
 	atomic_t dir_rotor;
 	struct xarray rc_cache;
+	struct xarray rc_full;
 	u64 pinned_count;
 	u64 retiring_count;
 	u64 reserved_count;
