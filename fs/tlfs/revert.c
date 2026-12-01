@@ -417,13 +417,6 @@ static void forget_dentries(struct dentry *parent, struct plan_dir *p)
 	}
 }
 
-static int cmp_inode(const void *a, const void *b)
-{
-	u64 x = (*(struct inode *const *)a)->i_ino, y = (*(struct inode *const *)b)->i_ino;
-
-	return x < y ? -1 : x > y;
-}
-
 int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_point *at, struct tlfs_revert_arg *arg)
 {
 	struct inode *dir = file_inode(file);
@@ -457,7 +450,7 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 			locked[n++] = p.acts[i].inode;
 		for (i = 0; i < p.nfiles; i++)
 			locked[n++] = p.files[i].inode;
-		sort(locked, n, sizeof(*locked), cmp_inode, NULL);
+		sort(locked, n, sizeof(*locked), tlfs_lock_order, NULL);
 		for (i = 1, n = n ? 1 : 0; i < p.nacts + p.nfiles; i++)
 			if (locked[i] != locked[n - 1])
 				locked[n++] = locked[i];

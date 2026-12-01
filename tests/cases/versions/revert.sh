@@ -62,5 +62,11 @@ expect_eq "$(cat d/a d/b d/c | tr '\n' ' ')" "a1 b1 c1 " "contents after the dir
 tlfs revert -t "$after" d >/dev/null || fail "reverting the directory revert failed"
 expect_eq "$(ls d | tr '\n' ' ')" "a c2 new " "names after reverting the directory revert"
 expect_eq "$(cat d/a d/c2 d/new | tr '\n' ' ')" "a2 c1 n " "contents after reverting the directory revert"
+mkdir e && echo x >e/f && settle && sleep 1 || fail "setup of e failed"
+before=$(date +%s)
+sleep 2
+mv e/f e/f2 && echo y >e/f && mkdir e/s && settle && sleep 1 || fail "changing e failed"
+tlfs revert -t "$before" e >/tmp/out || fail "reverting a renamed file and a new directory in e failed"
+expect_eq "$(ls e | tr '\n' ' ')" "f " "names after reverting a renamed file and a new directory"
 cd / && umount "$MNT" || fail "umount after directory revert failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after directory reverts"; }

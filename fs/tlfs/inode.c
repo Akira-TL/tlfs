@@ -364,6 +364,16 @@ struct inode *tlfs_iget(struct super_block *sb, u64 ino)
 	return tlfs_iget_br(&TLFS_FS(sb)->main, ino);
 }
 
+int tlfs_lock_order(const void *a, const void *b)
+{
+	const struct inode *p = *(struct inode *const *)a, *q = *(struct inode *const *)b;
+	bool pd = S_ISDIR(p->i_mode), qd = S_ISDIR(q->i_mode);
+
+	if (pd != qd)
+		return pd ? -1 : 1;
+	return p->i_ino < q->i_ino ? -1 : p->i_ino > q->i_ino;
+}
+
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
 {
 	struct super_block *sb = br->fs->sb;

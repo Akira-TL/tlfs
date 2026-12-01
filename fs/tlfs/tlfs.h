@@ -466,6 +466,7 @@ int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visi
 
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);
+int tlfs_lock_order(const void *a, const void *b);
 struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup_rcu(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino);

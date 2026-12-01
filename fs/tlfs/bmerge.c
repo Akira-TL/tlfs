@@ -516,13 +516,6 @@ static int run_action(struct tlfs_op *op, struct plan *p, const struct action *a
 	}
 }
 
-static int cmp_inode_ptr(const void *x, const void *y)
-{
-	u64 a = (*(struct inode *const *)x)->i_ino, b = (*(struct inode *const *)y)->i_ino;
-
-	return a < b ? -1 : a > b;
-}
-
 struct held {
 	struct inode **v;
 	u32 n;
@@ -712,7 +705,7 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 	}
 	if (err)
 		goto out;
-	sort(h.v, h.n, sizeof(*h.v), cmp_inode_ptr, NULL);
+	sort(h.v, h.n, sizeof(*h.v), tlfs_lock_order, NULL);
 	mutex_lock(&fs->edit_lock);
 	for (i = 0; i < h.n; i++)
 		down_write_nest_lock(&h.v[i]->i_rwsem, &fs->edit_lock);
