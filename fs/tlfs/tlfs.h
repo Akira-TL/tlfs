@@ -482,6 +482,8 @@ void tlfs_delayed_forget(struct tlfs_branch *br, u64 ino);
 int tlfs_op_flush_delayed(struct tlfs_op *op);
 int tlfs_flush_all_delayed(struct tlfs_fs *fs);
 void tlfs_delayed_free(struct tlfs_branch *br);
+int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len);
+bool tlfs_dir_cancel_index(struct tlfs_op *op, u64 dir, u64 seq);
 int tlfs_op_flush_dir_index(struct tlfs_op *op, u64 dir);
 int tlfs_op_flush_all_dir_index(struct tlfs_op *op);
 int tlfs_dir_settle(struct inode *dir);
