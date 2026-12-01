@@ -464,28 +464,10 @@ int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode)
 	return tlfs_op_write_inode(op, inode, false);
 }
 
-void tlfs_volume_counts(struct tlfs_fs *fs, u64 *inodes, u64 *history, u64 *lines)
-{
-	struct tlfs_branch *br;
-	unsigned long id;
-
-	*inodes = *history = *lines = 0;
-	rcu_read_lock();
-	xa_for_each(&fs->branches, id, br) {
-		*inodes += READ_ONCE(br->inode_count) - min(READ_ONCE(br->inode_count), READ_ONCE(br->inherited_inodes));
-		*history += READ_ONCE(br->history_blocks) -
-			    min(READ_ONCE(br->history_blocks), READ_ONCE(br->inherited_history));
-		*lines += READ_ONCE(br->line_bytes) - min(READ_ONCE(br->line_bytes), READ_ONCE(br->inherited_lines));
-	}
-	rcu_read_unlock();
-}
-
 u64 tlfs_history_used(struct tlfs_fs *fs)
 {
-	u64 inodes, history, lines;
-
-	tlfs_volume_counts(fs, &inodes, &history, &lines);
-	return history + lines / TLFS_BLOCK_SIZE;
+	return atomic64_read(&fs->totals[TLFS_TALLY_HISTORY]) +
+	       atomic64_read(&fs->totals[TLFS_TALLY_LINES]) / TLFS_BLOCK_SIZE;
 }
 
 static bool want_trim(struct tlfs_fs *fs)
@@ -606,6 +588,7 @@ static void forget_inherited(struct tlfs_branch *br, u64 seq, u64 history, u64 l
 		return;
 	br->inherited_history -= min(br->inherited_history, history - min(history, br->history_blocks));
 	br->inherited_lines -= min(br->inherited_lines, lines - min(lines, br->line_bytes));
+	tlfs_br_recount(br);
 }
 
 struct trim_pass {

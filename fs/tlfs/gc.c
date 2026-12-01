@@ -10,14 +10,13 @@
 
 static void fill(struct tlfs_fs *fs, struct tlfs_history_arg *arg)
 {
-	u64 inodes;
-
 	arg->percent = le64_to_cpu(fs->super.history_percent) ?: TLFS_HISTORY_PERCENT;
 	arg->keep_versions = READ_ONCE(fs->keep_versions);
 	arg->lines_max = READ_ONCE(fs->lines_max);
 	arg->total_blocks = fs->total_blocks;
 	arg->free_blocks = tlfs_space_disk_free(fs);
-	tlfs_volume_counts(fs, &inodes, &arg->history_blocks, &arg->line_bytes);
+	arg->history_blocks = atomic64_read(&fs->totals[TLFS_TALLY_HISTORY]);
+	arg->line_bytes = atomic64_read(&fs->totals[TLFS_TALLY_LINES]);
 	arg->limit_blocks = READ_ONCE(fs->history_limit);
 	arg->snapshots = tlfs_snapshot_count(fs);
 }

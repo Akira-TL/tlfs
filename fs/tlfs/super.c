@@ -71,6 +71,7 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 	fs->main.inode_count = le64_to_cpu(best.inode_count);
 	fs->main.history_blocks = le64_to_cpu(best.history_blocks);
 	fs->main.line_bytes = le64_to_cpu(best.line_bytes);
+	tlfs_br_recount(&fs->main);
 	fs->next_group = le64_to_cpu(best.next_group) ?: 1;
 	fs->next_conflict = le64_to_cpu(best.next_conflict) ?: 1;
 	fs->next_snapshot = le64_to_cpu(best.next_snapshot) ?: 1;
@@ -92,18 +93,17 @@ static int read_super(struct super_block *sb, struct tlfs_fs *fs)
 
 static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 {
-	u64 inodes, history, lines;
 	struct super_block *sb = dentry->d_sb;
 	struct tlfs_fs *fs = TLFS_FS(sb);
+	u64 history = tlfs_history_used(fs);
 
 	buf->f_type = TLFS_SUPER_MAGIC;
 	buf->f_bsize = TLFS_BLOCK_SIZE;
 	buf->f_blocks = fs->total_blocks;
-	buf->f_bfree = fs->free_blocks + tlfs_history_used(fs);
-	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0) + tlfs_history_used(fs);
+	buf->f_bfree = fs->free_blocks + history;
+	buf->f_bavail = max_t(s64, tlfs_avail_blocks(fs), 0) + history;
 	buf->f_ffree = buf->f_bavail;
-	tlfs_volume_counts(fs, &inodes, &history, &lines);
-	buf->f_files = inodes + buf->f_ffree;
+	buf->f_files = atomic64_read(&fs->totals[TLFS_TALLY_INODES]) + buf->f_ffree;
 	buf->f_namelen = TLFS_NAME_LEN;
 	buf->f_fsid = u64_to_fsid(huge_encode_dev(sb->s_bdev->bd_dev));
 	return 0;

@@ -31,8 +31,56 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	atomic_set(&br->inodes, 0);
 }
 
+static u64 own(u64 count, u64 inherited)
+{
+	return count - min(count, inherited);
+}
+
+static void recount(struct tlfs_branch *br)
+{
+	u64 now[TLFS_TALLIES] = {
+		[TLFS_TALLY_INODES] = own(br->inode_count, br->inherited_inodes),
+		[TLFS_TALLY_HISTORY] = own(br->history_blocks, br->inherited_history),
+		[TLFS_TALLY_LINES] = own(br->line_bytes, br->inherited_lines),
+	};
+	unsigned int i;
+
+	for (i = 0; i < TLFS_TALLIES; i++) {
+		atomic64_add(now[i] - br->counted[i], &br->fs->totals[i]);
+		br->counted[i] = now[i];
+	}
+}
+
+void tlfs_br_add(struct tlfs_branch *br, u64 *count, s64 delta)
+{
+	spin_lock(&br->count_lock);
+	*count = delta < 0 ? *count - min_t(u64, *count, -delta) : *count + delta;
+	recount(br);
+	spin_unlock(&br->count_lock);
+}
+
+void tlfs_br_recount(struct tlfs_branch *br)
+{
+	spin_lock(&br->count_lock);
+	recount(br);
+	spin_unlock(&br->count_lock);
+}
+
+static void uncount(struct tlfs_branch *br)
+{
+	unsigned int i;
+
+	spin_lock(&br->count_lock);
+	for (i = 0; i < TLFS_TALLIES; i++) {
+		atomic64_sub(br->counted[i], &br->fs->totals[i]);
+		br->counted[i] = 0;
+	}
+	spin_unlock(&br->count_lock);
+}
+
 static void branch_free(struct tlfs_branch *br)
 {
+	uncount(br);
 	xa_destroy(&br->name_changed);
 	xa_destroy(&br->vers_changed);
 	xa_destroy(&br->lines_pending);
@@ -120,6 +168,7 @@ int tlfs_branches_load(struct tlfs_fs *fs)
 		}
 		main |= br == &fs->main;
 		from_item(br, &it);
+		tlfs_br_recount(br);
 		err = xa_err(xa_store(&fs->branches, key.objectid, br, GFP_KERNEL));
 		if (err) {
 			branch_free(br);
@@ -229,6 +278,7 @@ int tlfs_branch_create(struct tlfs_fs *fs, struct tlfs_branch *parent, const cha
 		br->inherited_inodes = parent->inode_count;
 		br->inherited_history = parent->history_blocks;
 		br->inherited_lines = parent->line_bytes;
+		tlfs_br_recount(br);
 		br->fresh = true;
 		fs->changed = true;
 		err = xa_err(xa_store(&fs->branches, br->id, br, GFP_NOFS));
@@ -377,11 +427,4 @@ long tlfs_branch_ioctl(struct file *file, struct tlfs_branch_arg __user *uarg)
 	if (!err && copy_to_user(uarg, &arg, sizeof(arg)))
 		err = -EFAULT;
 	return err;
-}
-
-void tlfs_br_add(struct tlfs_branch *br, u64 *count, s64 delta)
-{
-	spin_lock(&br->count_lock);
-	*count = delta < 0 ? *count - min_t(u64, *count, -delta) : *count + delta;
-	spin_unlock(&br->count_lock);
 }

@@ -27,6 +27,11 @@ limit=$(tlfs df . | awk '/limit/ { print $8 }')
 used=$(tlfs df . | awk '/limit/ { print $2 + $5 }')
 [ "$used" -le "$limit" ] || fail "history $used KiB stays above the limit $limit KiB"
 sync && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after cleanup in two branches"; }
-cd / && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
+usage() { sync && tlfs df "$MNT" | awk '/limit/ { print $2, $5 }'; }
+remounted() { before=$(usage) && cd / && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
+	expect_eq "$(usage)" "$before" "history and line usage recounted from disk $1"; }
+remounted "with two branches"
 cmp "$MNT/wt/h" /tmp/branch && cmp "$MNT/s/h" /tmp/main || fail "content after remount"
+tlfs worktree remove --delete-branch "$MNT/wt" >/dev/null || fail "deleting the branch"
+remounted "after deleting a branch"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after remount"; }

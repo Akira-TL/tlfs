@@ -54,6 +54,8 @@ struct tlfs_tree {
 
 struct tlfs_fs;
 
+enum { TLFS_TALLY_INODES, TLFS_TALLY_HISTORY, TLFS_TALLY_LINES, TLFS_TALLIES };
+
 struct tlfs_branch {
 	struct tlfs_fs *fs;
 	u64 id;
@@ -76,6 +78,7 @@ struct tlfs_branch {
 	u64 inherited_inodes;
 	u64 inherited_history;
 	u64 inherited_lines;
+	u64 counted[TLFS_TALLIES];
 	struct rcu_head rcu;
 	struct xarray name_changed;
 	struct xarray vers_changed;
@@ -105,6 +108,7 @@ struct tlfs_writeout {
 };
 
 struct tlfs_fs {
+	atomic64_t totals[TLFS_TALLIES];
 	struct super_block *sb;
 	struct tlfs_super super;
 
@@ -594,6 +598,7 @@ struct tlfs_history_arg;
 struct tlfs_branch_arg;
 void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id);
 void tlfs_br_add(struct tlfs_branch *br, u64 *count, s64 delta);
+void tlfs_br_recount(struct tlfs_branch *br);
 int tlfs_branches_load(struct tlfs_fs *fs);
 int tlfs_branches_save(struct tlfs_fs *fs);
 void tlfs_branches_free(struct tlfs_fs *fs);
@@ -629,7 +634,6 @@ int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const str
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
 int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born);
 u64 tlfs_history_used(struct tlfs_fs *fs);
-void tlfs_volume_counts(struct tlfs_fs *fs, u64 *inodes, u64 *history, u64 *lines);
 int tlfs_lookup_version(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_version_item *item);
 int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 size);
 long tlfs_read_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size,
