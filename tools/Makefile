@@ -40,7 +40,7 @@ $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)
 
 $(OUT)/tlfs: tlfs/tlfs.c tlfs/tlfs-lines.c tlfs/tlfs-lines.h tlfs/tlfs-memory.c tlfs/tlfs-memory.h \
 		tlfs/tlfs-scrub.c tlfs/tlfs-scrub.h tlfs/tlfs-changes.c tlfs/tlfs-changes.h \
-		tlfs/tlfs-owners.c tlfs/tlfs-owners.h tlfs/tlfs-send.c tlfs/tlfs-send.h | $(OUT)
+		tlfs/tlfs-owners.c tlfs/tlfs-owners.h tlfs/tlfs-send.c tlfs/tlfs-send.h common/size.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 .PHONY: all

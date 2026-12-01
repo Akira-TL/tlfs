@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef TLFS_TOOLS_SIZE_H
+#define TLFS_TOOLS_SIZE_H
+
+int parse_size(const char *s, unsigned long long *bytes);
+
+#endif

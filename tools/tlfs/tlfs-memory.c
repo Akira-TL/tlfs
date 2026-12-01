@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -9,6 +8,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include "size.h"
 #include "tlfs-memory.h"
 
 #define MARK "# tlfs memory\n"
@@ -25,27 +25,6 @@ static int fail(const char *path, const char *what)
 {
 	fprintf(stderr, "tlfs: %s: %s%s%s\n", path, what, errno ? ": " : "", errno ? strerror(errno) : "");
 	return 1;
-}
-
-static int parse_limit(const char *s, unsigned long long *bytes)
-{
-	unsigned long long n;
-	char *end;
-
-	errno = 0;
-	n = strtoull(s, &end, 10);
-	if (errno || end == s || !n)
-		return -1;
-	switch (toupper((unsigned char)*end)) {
-	case 'K': n <<= 10; end++; break;
-	case 'M': n <<= 20; end++; break;
-	case 'G': n <<= 30; end++; break;
-	default: break;
-	}
-	if (*end)
-		return -1;
-	*bytes = n;
-	return 0;
 }
 
 static void escape(const char *in, char *out, size_t room)
@@ -131,7 +110,7 @@ static int memory_on(const char *dir, const char *limit)
 	unsigned long long bytes;
 	struct stat st;
 
-	if (!limit || parse_limit(limit, &bytes)) {
+	if (!limit || parse_size(limit, &bytes)) {
 		errno = 0;
 		return fail(dir, "a memory limit such as 512M or 2G is required");
 	}
