@@ -218,6 +218,32 @@ static int bump_root_nlink(struct image *img)
 	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &item, sizeof(item), true);
 }
 
+static int misplace_root_inode(struct image *img)
+{
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_INODE_KEY, 0 }, moved = { TLFS_ROOT_INO, TLFS_INODE_KEY, 255 };
+	struct tlfs_inode_item item;
+	u16 size;
+	int err = tlfs_tree_lookup(&image_block_ops, img, img->main.bnr, img->main.level, &key, &item, sizeof(item),
+				   &size);
+
+	return err ?: tlfs_tree_delete(&image_tx_ops, img, img->generation, &img->main, &key) ?:
+		      tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &moved, &item, sizeof(item), true);
+}
+
+static void test_misplaced_inode(void)
+{
+	char path[600], args[700], out[4096];
+
+	snprintf(path, sizeof(path), "%s/misplaced.img", dir);
+	copy_base(path);
+	edit_main(path, misplace_root_inode);
+	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, "inode 256: inode item at a wrong key offset"),
+	      "misplaced inode item not reported:\n%s", out);
+	snprintf(args, sizeof(args), "-y %s", path);
+	CHECK(run_fsck(args, out, sizeof(out)) == 1, "repairing the misplaced inode item:\n%s", out);
+	CHECK(run_fsck(path, out, sizeof(out)) == 0, "not clean after moving the inode item back:\n%s", out);
+}
+
 static int add_dangling_entry(struct image *img)
 {
 	u8 de[sizeof(struct tlfs_dirent) + 1];
@@ -279,6 +305,7 @@ int main(int argc, char **argv)
 	test_namespace("extent", add_extent_to_dir, "inode 256: extents on something that is not a regular file");
 	test_namespace("orphan", add_unlinked_inode, "inode 999: unlinked inode without an orphan record");
 	test_namespace("count", add_unlinked_inode, "branch counts 1 inode(s), found 2");
+	test_misplaced_inode();
 	if (failures)
 		return 1;
 	printf("test-fsck: all passed\n");

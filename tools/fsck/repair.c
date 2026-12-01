@@ -96,6 +96,15 @@ static int fix_inode(struct image *img, const struct fix *f)
 	return err;
 }
 
+static int rekey(struct image *img, const struct tlfs_key *from)
+{
+	struct tlfs_key to = { from->objectid, from->type, 0 };
+	u8 buf[TLFS_MAX_ITEM];
+	u16 size;
+
+	return lookup(img, from, buf, sizeof(buf), &size) ?: put(img, &to, buf, size) ?: drop(img, from);
+}
+
 static int apply(struct image *img, const struct fix *f)
 {
 	u8 de[sizeof(struct tlfs_dirent) + TLFS_NAME_LEN];
@@ -107,6 +116,8 @@ static int apply(struct image *img, const struct fix *f)
 		return drop(img, &f->key);
 	case FIX_DROP_OBJECT:
 		return drop_object(img, f->key.objectid);
+	case FIX_REKEY:
+		return rekey(img, &f->key);
 	case FIX_PUT_HISTORY:
 		return put(img, &f->key, &(struct tlfs_history_item){ cpu_to_le64(f->ino), cpu_to_le64(f->index) },
 			   sizeof(struct tlfs_history_item));

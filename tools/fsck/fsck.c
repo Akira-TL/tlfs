@@ -620,6 +620,16 @@ static void add_version(struct ns *ns, const struct tlfs_key *key, const u8 *dat
 	ns->vrefs[ns->nvrefs++] = (struct vref){ le64_to_cpu(v->seq), key->objectid, key->offset };
 }
 
+static bool stray_inode_item(struct ns *ns, const struct tlfs_key *key)
+{
+	bool second = ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key->objectid;
+
+	report_ino(ns->c, key->objectid, second ? "second inode item at a wrong key offset" :
+						"inode item at a wrong key offset");
+	plan(ns->c, (struct fix){ .kind = second ? FIX_DELETE_KEY : FIX_REKEY, .key = *key });
+	return second;
+}
+
 static void add_head(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
 {
 	const struct tlfs_lineage_item *li = (const struct tlfs_lineage_item *)data;
@@ -928,6 +938,8 @@ static void collect(struct ns *ns, u64 root, unsigned int level)
 			continue;
 		}
 		if (key.type == TLFS_INODE_KEY) {
+			if (key.offset && stray_inode_item(ns, &key))
+				continue;
 			add_inode(ns, key.objectid, data, size);
 			last_ino = key.objectid;
 		} else if (key.objectid != last_ino && key.objectid >= TLFS_ROOT_INO) {

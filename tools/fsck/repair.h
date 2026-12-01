@@ -20,6 +20,7 @@ enum fix_kind {
 	FIX_ORPHAN,
 	FIX_PUT_INDEX,
 	FIX_PUT_HISTORY,
+	FIX_REKEY,
 };
 
 struct fix {
