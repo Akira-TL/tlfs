@@ -38,5 +38,9 @@ tlfs-test as 1000 tlfs blame f >/tmp/denied 2>&1 && fail "an unprivileged user r
 chmod 644 f && tlfs-test as 1000 tlfs blame f >/dev/null || fail "a user with read permission was refused"
 seq 1 3000 >big && seq 1 3000 | sed 's/^1500$/middle/' >big && settle || fail "writing a 3000 line file"
 tlfs blame big | sed 's/^[^|]*| //' | cmp - big || fail "blame of a file longer than one page of lines"
+awk 'NR % 5 == 0 { print "x" $0; next } { print }' big >/tmp/big3 && cat /tmp/big3 >big && settle ||
+	fail "rewriting every fifth line"
+from_v1=$(tlfs blame big | awk '{ split($0, p, "|"); split(p[1], w, " ") } w[1] == "v1" { c++ } END { print c }')
+expect_eq "$from_v1" "2400" "untouched lines keep their origin after 600 scattered changes"
 cd / && umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }

@@ -197,44 +197,96 @@ static int grow_order(struct tlfs_order *o, u32 want)
 	return 0;
 }
 
-static int apply_part(struct tlfs_order *o, const u8 *data, u16 size)
+struct replay {
+	struct tlfs_order *o;
+	u64 *old;
+	u32 old_n;
+	u32 old_cap;
+	u32 r;
+};
+
+static int reserve(struct tlfs_order *o, u32 more)
+{
+	u32 want = o->n + more;
+
+	return want > o->cap ? grow_order(o, max(want, min_t(u32, max(o->cap * 2, 64U), MAX_LINES * 2))) : 0;
+}
+
+static int copy_old(struct replay *p, u32 count)
+{
+	int err = reserve(p->o, count);
+
+	if (err)
+		return err;
+	memcpy(p->o->rec + p->o->n, p->old + p->r, count * sizeof(u64));
+	p->o->n += count;
+	p->r += count;
+	return 0;
+}
+
+static void begin_version(struct replay *p)
+{
+	struct tlfs_order *o = p->o;
+	u64 *rec = o->rec;
+	u32 cap = o->cap;
+
+	p->old_n = o->n;
+	o->rec = p->old;
+	o->cap = p->old_cap;
+	o->n = 0;
+	p->old = rec;
+	p->old_cap = cap;
+	p->r = 0;
+}
+
+static int end_version(struct replay *p)
+{
+	return copy_old(p, p->old_n - p->r);
+}
+
+static int apply_part(struct replay *p, const u8 *data, u16 size)
 {
 	const struct tlfs_linever *h = (const struct tlfs_linever *)data;
-	const u8 *p = data + sizeof(*h), *end = data + size;
+	const u8 *at = data + sizeof(*h), *end = data + size;
+	struct tlfs_order *o = p->o;
 	u32 i, count = le16_to_cpu(h->count);
-	int err;
+	int err = 0;
 
-	for (i = 0; i < count; i++) {
-		const struct tlfs_line_hunk *k = (const struct tlfs_line_hunk *)p;
+	if (h->kind == TLFS_LINEVER_CHECKPOINT)
+		p->r = p->old_n;
+	for (i = 0; !err && i < count; i++) {
+		const struct tlfs_line_hunk *k = (const struct tlfs_line_hunk *)at;
 		u32 pos, del, ins;
 
 		if (h->kind == TLFS_LINEVER_CHECKPOINT) {
-			if (p + 8 > end)
+			if (at + 8 > end)
 				return -EUCLEAN;
-			err = grow_order(o, o->n + 1 > o->cap ? max(o->cap * 2, 64U) : o->cap);
-			if (err)
-				return err;
-			o->rec[o->n++] = get_unaligned_le64(p);
-			p += 8;
+			err = reserve(o, 1);
+			if (!err)
+				o->rec[o->n++] = get_unaligned_le64(at);
+			at += 8;
 			continue;
 		}
-		if (p + sizeof(*k) > end)
+		if (at + sizeof(*k) > end)
 			return -EUCLEAN;
 		pos = le32_to_cpu(k->pos);
 		del = le32_to_cpu(k->del);
 		ins = le32_to_cpu(k->ins);
-		p += sizeof(*k);
-		if (pos > o->n || del > o->n - pos || p + (u64)ins * 8 > end)
+		at += sizeof(*k);
+		if (pos < o->n || pos - o->n > p->old_n - p->r || at + (u64)ins * 8 > end)
 			return -EUCLEAN;
-		err = grow_order(o, o->n - del + ins > o->cap ? max(o->cap * 2, o->n - del + ins) : o->cap);
+		err = copy_old(p, pos - o->n);
+		if (!err && del > p->old_n - p->r)
+			err = -EUCLEAN;
+		if (!err)
+			err = reserve(o, ins);
 		if (err)
-			return err;
-		memmove(o->rec + pos + ins, o->rec + pos + del, (o->n - pos - del) * sizeof(u64));
-		for (; ins; ins--, pos++, p += 8)
-			o->rec[pos] = get_unaligned_le64(p);
-		o->n = o->n - del + le32_to_cpu(k->ins);
+			break;
+		p->r += del;
+		for (; ins; ins--, at += 8)
+			o->rec[o->n++] = get_unaligned_le64(at);
 	}
-	return 0;
+	return err;
 }
 
 static int read_parts(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, u8 *buf,
@@ -264,10 +316,10 @@ static int read_parts(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u
 
 static int order_part(void *ctx, const u8 *data, u16 size)
 {
-	struct tlfs_order *o = ctx;
+	struct replay *p = ctx;
 
-	o->flags = ((const struct tlfs_linever *)data)->flags;
-	return apply_part(o, data, size);
+	p->o->flags = ((const struct tlfs_linever *)data)->flags;
+	return apply_part(p, data, size);
 }
 
 static int head_part(void *ctx, const u8 *data, u16 size)
@@ -286,6 +338,7 @@ static int version_kind(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage,
 int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o)
 {
 	u8 *buf = kmalloc(PART_ROOM, GFP_KERNEL);
+	struct replay p = { .o = o };
 	u64 from = version;
 	u8 kind = 0;
 	int err;
@@ -303,8 +356,11 @@ int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64
 		}
 		from--;
 	}
-	for (; !err && from <= version; from++)
-		err = read_parts(br, op, lineage, from, buf, order_part, o);
+	for (; !err && from <= version; from++) {
+		begin_version(&p);
+		err = read_parts(br, op, lineage, from, buf, order_part, &p) ?: end_version(&p);
+	}
+	kvfree(p.old);
 	kfree(buf);
 	if (err)
 		tlfs_free_order(o);
@@ -433,7 +489,8 @@ struct step {
 	bool ins;
 };
 
-static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct tlfs_hunk **list, u32 *count, u32 *cap)
+static int myers(const u64 *a, int n, const u64 *b, int m, u32 abase, u32 bbase, struct tlfs_hunk **list, u32 *count,
+		 u32 *cap)
 {
 	int max = min(n + m, DIFF_LIMIT), width = 2 * max + 3, off = max + 1, d, k, x = 0, y, found = -1;
 	int *v = kvcalloc((size_t)(max + 1) * width, sizeof(int), GFP_KERNEL);
@@ -469,7 +526,7 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct tlfs
 	if (found < 0) {
 		kvfree(v);
 		kfree(steps);
-		return tlfs_add_hunk(list, count, cap, (struct tlfs_hunk){ base, n, base, m });
+		return tlfs_add_hunk(list, count, cap, (struct tlfs_hunk){ abase, n, bbase, m });
 	}
 	x = n;
 	y = m;
@@ -488,13 +545,13 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct tlfs
 	for (i = 0; i < found && !err; i++) {
 		struct step *s = &steps[i];
 
-		if ((cur.del || cur.ins) && (s->x != cur.old_pos - base + cur.del || s->y != cur.new_pos - base + cur.ins)) {
+		if ((cur.del || cur.ins) && (s->x != cur.old_pos - abase + cur.del || s->y != cur.new_pos - bbase + cur.ins)) {
 			err = tlfs_add_hunk(list, count, cap, cur);
 			cur = (struct tlfs_hunk){ 0 };
 		}
 		if (!cur.del && !cur.ins) {
-			cur.old_pos = base + s->x;
-			cur.new_pos = base + s->y;
+			cur.old_pos = abase + s->x;
+			cur.new_pos = bbase + s->y;
 		}
 		if (s->ins)
 			cur.ins++;
@@ -505,9 +562,158 @@ static int myers(const u64 *a, int n, const u64 *b, int m, u32 base, struct tlfs
 	return err ? err : tlfs_add_hunk(list, count, cap, cur);
 }
 
+struct span {
+	const u64 *a;
+	const u64 *b;
+	struct tlfs_hunk **list;
+	u32 *count;
+	u32 cap;
+};
+
+static int diff_gap(struct span *sp, u32 as, u32 ae, u32 bs, u32 be)
+{
+	while (as < ae && bs < be && sp->a[as] == sp->b[bs])
+		as++, bs++;
+	while (as < ae && bs < be && sp->a[ae - 1] == sp->b[be - 1])
+		ae--, be--;
+	if (as == ae && bs == be)
+		return 0;
+	return myers(sp->a + as, ae - as, sp->b + bs, be - bs, as, bs, sp->list, sp->count, &sp->cap);
+}
+
+struct keyed {
+	u64 hash;
+	u32 at;
+};
+
+static int by_hash(const void *x, const void *y)
+{
+	const struct keyed *p = x, *q = y;
+
+	return p->hash != q->hash ? (p->hash < q->hash ? -1 : 1) : (p->at > q->at) - (p->at < q->at);
+}
+
+static struct keyed *sorted(const u64 *h, u32 from, u32 to)
+{
+	struct keyed *k = kvmalloc_array(to - from + 1, sizeof(*k), GFP_KERNEL);
+	u32 i;
+
+	if (!k)
+		return NULL;
+	for (i = from; i < to; i++)
+		k[i - from] = (struct keyed){ h[i], i };
+	sort(k, to - from, sizeof(*k), by_hash, NULL);
+	return k;
+}
+
+static u32 run_of(const struct keyed *k, u32 i, u32 n)
+{
+	u32 j = i + 1;
+
+	while (j < n && k[j].hash == k[i].hash)
+		j++;
+	return j - i;
+}
+
+struct match {
+	u32 a;
+	u32 b;
+};
+
+static u32 unique_pairs(const struct keyed *ka, u32 na, const struct keyed *kb, u32 nb, struct match *pairs)
+{
+	u32 i = 0, j = 0, n = 0;
+
+	while (i < na && j < nb) {
+		u32 ra, rb;
+
+		if (ka[i].hash < kb[j].hash) {
+			i += run_of(ka, i, na);
+			continue;
+		}
+		if (ka[i].hash > kb[j].hash) {
+			j += run_of(kb, j, nb);
+			continue;
+		}
+		ra = run_of(ka, i, na);
+		rb = run_of(kb, j, nb);
+		if (ra == 1 && rb == 1)
+			pairs[n++] = (struct match){ ka[i].at, kb[j].at };
+		i += ra;
+		j += rb;
+	}
+	return n;
+}
+
+static int by_old(const void *x, const void *y)
+{
+	const struct match *p = x, *q = y;
+
+	return (p->a > q->a) - (p->a < q->a);
+}
+
+static u32 longest_rise(const struct match *pairs, u32 n, u32 *tail, u32 *prev)
+{
+	u32 i, len = 0, k;
+
+	for (i = 0; i < n; i++) {
+		u32 lo = 0, hi = len;
+
+		while (lo < hi) {
+			u32 mid = (lo + hi) / 2;
+
+			if (pairs[tail[mid]].b < pairs[i].b)
+				lo = mid + 1;
+			else
+				hi = mid;
+		}
+		prev[i] = lo ? tail[lo - 1] : U32_MAX;
+		tail[lo] = i;
+		len = max(len, lo + 1);
+	}
+	for (k = len ? tail[len - 1] : U32_MAX, i = len; i--; k = prev[k])
+		tail[i] = k;
+	return len;
+}
+
+static int anchored(struct span *sp, u32 as, u32 ae, u32 bs, u32 be)
+{
+	struct keyed *ka = sorted(sp->a, as, ae), *kb = sorted(sp->b, bs, be);
+	struct match *pairs = NULL;
+	u32 *tail = NULL, *prev = NULL, n = 0, len = 0, i;
+	int err = -ENOMEM;
+
+	if (ka && kb)
+		pairs = kvmalloc_array(min(ae - as, be - bs) + 1, sizeof(*pairs), GFP_KERNEL);
+	if (pairs) {
+		n = unique_pairs(ka, ae - as, kb, be - bs, pairs);
+		tail = kvmalloc_array(n + 1, sizeof(u32), GFP_KERNEL);
+		prev = kvmalloc_array(n + 1, sizeof(u32), GFP_KERNEL);
+	}
+	if (tail && prev) {
+		sort(pairs, n, sizeof(*pairs), by_old, NULL);
+		len = longest_rise(pairs, n, tail, prev);
+		err = 0;
+	}
+	for (i = 0; !err && i <= len; i++) {
+		u32 ao = i < len ? pairs[tail[i]].a : ae, bo = i < len ? pairs[tail[i]].b : be;
+
+		err = diff_gap(sp, as, ao, bs, bo);
+		as = ao + 1;
+		bs = bo + 1;
+	}
+	kvfree(ka);
+	kvfree(kb);
+	kvfree(pairs);
+	kvfree(tail);
+	kvfree(prev);
+	return err;
+}
+
 static int diff(const struct tlfs_order *o, const struct tlfs_text *t, struct tlfs_hunk **list, u32 *count)
 {
-	u32 p = 0, s = 0, cap = 0;
+	struct span sp = { o->hash, t->hash, list, count, 0 };
+	u32 p = 0, s = 0;
 
 	*list = NULL;
 	*count = 0;
@@ -517,7 +723,7 @@ static int diff(const struct tlfs_order *o, const struct tlfs_text *t, struct tl
 		s++;
 	if (p + s == o->n && p + s == t->n)
 		return 0;
-	return myers(o->hash + p, o->n - p - s, t->hash + p, t->n - p - s, p, list, count, &cap);
+	return anchored(&sp, p, o->n - s, p, t->n - s);
 }
 
 struct writer {
