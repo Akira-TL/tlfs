@@ -23,6 +23,8 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	xa_init(&br->dir_pending);
 	mutex_init(&br->pending_lock);
 	INIT_LIST_HEAD(&br->name_ops);
+	xa_init(&br->name_by_ino);
+	xa_init(&br->name_by_dir);
 	mutex_init(&br->names_lock);
 	xa_init(&br->orphans);
 	mutex_init(&br->delayed_lock);

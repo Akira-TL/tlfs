@@ -88,6 +88,8 @@ struct tlfs_branch {
 	struct mutex pending_lock;
 	unsigned int npending_dirents;
 	struct list_head name_ops;
+	struct xarray name_by_ino;
+	struct xarray name_by_dir;
 	struct mutex names_lock;
 	unsigned int nname_ops;
 	struct xarray orphans;

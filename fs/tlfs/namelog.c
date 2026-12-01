@@ -6,9 +6,18 @@
 #define NAME_OPS_MAX 4096
 #define CLOSURE_OPS_MAX 512
 #define CLOSURE_INODES_MAX 64
+#define PENDING XA_MARK_0
+
+enum { REF_DIR, REF_INO, REF_INO2, REF_REMOVED, REFS };
+
+struct name_ref {
+	struct list_head link;
+	struct name_op *op;
+};
 
 struct name_op {
 	struct list_head link;
+	struct name_ref refs[REFS];
 	u64 id;
 	u8 kind;
 	bool birth;
@@ -22,6 +31,37 @@ struct name_op {
 	u8 data[];
 };
 
+static int index_ref(struct xarray *index, u64 key, struct name_op *n, struct name_ref *r)
+{
+	struct list_head *bucket;
+
+	INIT_LIST_HEAD(&r->link);
+	r->op = n;
+	if (!key)
+		return 0;
+	bucket = xa_load(index, key);
+	if (!bucket) {
+		bucket = kmalloc(sizeof(*bucket), GFP_NOFS);
+		if (!bucket)
+			return -ENOMEM;
+		INIT_LIST_HEAD(bucket);
+		if (xa_err(xa_store(index, key, bucket, GFP_NOFS))) {
+			kfree(bucket);
+			return -ENOMEM;
+		}
+	}
+	list_add_tail(&r->link, bucket);
+	return 0;
+}
+
+static int index_op(struct tlfs_branch *br, struct name_op *n)
+{
+	return index_ref(&br->name_by_dir, n->dir, n, &n->refs[REF_DIR]) ?:
+	       index_ref(&br->name_by_ino, n->ino, n, &n->refs[REF_INO]) ?:
+	       index_ref(&br->name_by_ino, n->ino2, n, &n->refs[REF_INO2]) ?:
+	       index_ref(&br->name_by_ino, n->removed, n, &n->refs[REF_REMOVED]);
+}
+
 static void record(struct tlfs_op *op, struct name_op *n)
 {
 	struct tlfs_branch *br = op->br;
@@ -29,9 +69,19 @@ static void record(struct tlfs_op *op, struct name_op *n)
 	mutex_lock(&br->names_lock);
 	n->id = atomic64_inc_return(&op->fs->next_name_op);
 	list_add_tail(&n->link, &br->name_ops);
-	if (++br->nname_ops > NAME_OPS_MAX)
+	if (++br->nname_ops > NAME_OPS_MAX || index_op(br, n))
 		op->fs->names_lost = true;
 	mutex_unlock(&br->names_lock);
+}
+
+static void drop_index(struct xarray *index)
+{
+	struct list_head *bucket;
+	unsigned long key;
+
+	xa_for_each(index, key, bucket)
+		kfree(bucket);
+	xa_destroy(index);
 }
 
 static struct name_op *new_op(struct tlfs_op *op, u8 kind, u64 dir, u16 len)
@@ -93,6 +143,8 @@ void tlfs_namelog_reset(struct tlfs_branch *br)
 	list_for_each_entry_safe(n, next, &br->name_ops, link)
 		kfree(n);
 	INIT_LIST_HEAD(&br->name_ops);
+	drop_index(&br->name_by_ino);
+	drop_index(&br->name_by_dir);
 	br->nname_ops = 0;
 	mutex_unlock(&br->names_lock);
 }
@@ -110,40 +162,43 @@ static bool in(struct closure *c, u64 ino)
 	return ino && xa_load(&c->inodes, ino);
 }
 
-static int add_inode(struct closure *c, u64 ino, bool *grew)
+static int add(struct closure *c, struct xarray *set, u64 key)
 {
-	if (!ino || in(c, ino))
+	int err;
+
+	if (!key || xa_load(set, key))
 		return 0;
-	if (++c->ninodes > CLOSURE_INODES_MAX)
+	if (set == &c->inodes && ++c->ninodes > CLOSURE_INODES_MAX)
 		return -EAGAIN;
-	*grew = true;
-	return xa_err(xa_store(&c->inodes, ino, xa_mk_value(1), GFP_NOFS));
+	err = xa_err(xa_store(set, key, xa_mk_value(1), GFP_NOFS));
+	if (!err)
+		xa_set_mark(set, key, PENDING);
+	return err;
 }
 
 static bool new_dir(struct tlfs_branch *br, u64 dir)
 {
-	struct name_op *n;
+	struct list_head *bucket = xa_load(&br->name_by_ino, dir);
+	struct name_ref *r;
 
-	list_for_each_entry(n, &br->name_ops, link)
-		if (n->birth && n->ino == dir)
-			return true;
+	if (bucket)
+		list_for_each_entry(r, bucket, link)
+			if (r->op->birth && r->op->ino == dir)
+				return true;
 	return false;
 }
 
-static int take(struct tlfs_branch *br, struct closure *c, struct name_op *n, bool *grew)
+static int take(struct tlfs_branch *br, struct closure *c, struct name_op *n)
 {
 	int err;
 
 	if (++c->nops > CLOSURE_OPS_MAX)
 		return -EAGAIN;
-	*grew = true;
-	err = xa_err(xa_store(&c->ops, n->id, n, GFP_NOFS));
-	if (!err && !xa_load(&c->dirs, n->dir))
-		err = xa_err(xa_store(&c->dirs, n->dir, xa_mk_value(1), GFP_NOFS));
+	err = xa_err(xa_store(&c->ops, n->id, n, GFP_NOFS)) ?: add(c, &c->dirs, n->dir);
 	if (!err && n->kind != TLFS_DIR_OP_NOTE)
-		err = add_inode(c, n->ino, grew);
+		err = add(c, &c->inodes, n->ino);
 	if (!err && new_dir(br, n->dir))
-		err = add_inode(c, n->dir, grew);
+		err = add(c, &c->inodes, n->dir);
 	return err;
 }
 
@@ -153,18 +208,39 @@ static bool involves(struct closure *c, const struct name_op *n)
 	       (n->kind == TLFS_DIR_OP_NOTE && (in(c, n->ino2) || in(c, n->removed))));
 }
 
+static int visit(struct tlfs_branch *br, struct closure *c, struct list_head *bucket)
+{
+	struct name_ref *r;
+	int err = 0;
+
+	if (bucket)
+		list_for_each_entry(r, bucket, link)
+			if (!xa_load(&c->ops, r->op->id) && involves(c, r->op) && (err = take(br, c, r->op)))
+				break;
+	return err;
+}
+
+static bool pending(struct xarray *set, unsigned long *key)
+{
+	*key = 0;
+	if (!xa_find(set, key, ULONG_MAX, PENDING))
+		return false;
+	xa_clear_mark(set, *key, PENDING);
+	return true;
+}
+
 static int close_over(struct tlfs_branch *br, struct closure *c, u64 ino)
 {
-	bool grew = false;
-	int err = add_inode(c, ino, &grew);
+	int err = add(c, &c->inodes, ino);
+	unsigned long key;
 
-	while (!err && grew) {
-		struct name_op *n;
-
-		grew = false;
-		list_for_each_entry(n, &br->name_ops, link)
-			if (!xa_load(&c->ops, n->id) && involves(c, n) && (err = take(br, c, n, &grew)))
-				break;
+	while (!err) {
+		if (pending(&c->inodes, &key))
+			err = visit(br, c, xa_load(&br->name_by_ino, key));
+		else if (pending(&c->dirs, &key))
+			err = visit(br, c, xa_load(&br->name_by_dir, key));
+		else
+			break;
 	}
 	return err;
 }
