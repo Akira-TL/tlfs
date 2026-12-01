@@ -261,7 +261,7 @@ int tlfs_root_enter(const struct tlfs_lock_ops *l, void *ctx, const struct tlfs_
 	}
 }
 
-#define READ_AHEAD 8
+#define READ_AHEAD 32
 
 void tlfs_node_read_ahead(const struct tlfs_block_ops *ops, void *ctx, const void *block, unsigned int from)
 {
