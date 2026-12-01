@@ -319,7 +319,7 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 			end = min(end, x.first);
 	}
 	map->length = (end - block) << TLFS_BLOCK_SHIFT;
-	if ((flags & IOMAP_REPORT) && map->type != IOMAP_HOLE && !(map->flags & IOMAP_F_PRIVATE)) {
+	if ((flags & (IOMAP_REPORT | IOMAP_UNSHARE)) && map->type == IOMAP_MAPPED && !(map->flags & IOMAP_F_PRIVATE)) {
 		bool shared;
 
 		map->length = tlfs_shared_run(TLFS_FS(inode->i_sb), map->addr >> TLFS_BLOCK_SHIFT, end - block,
@@ -860,15 +860,6 @@ static void tlfs_readahead(struct readahead_control *rac)
 		tlfs_packed_readahead(rac);
 	else
 		iomap_ahead(rac);
-}
-
-static int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span)
-{
-	struct inode *inode = file_inode(file);
-
-	if (tlfs_compress_set(inode) || packed_span(inode, 0, i_size_read(inode)))
-		return -EINVAL;
-	return iomap_swapfile_activate(sis, file, span, &tlfs_iomap_ops);
 }
 
 const struct address_space_operations tlfs_aops = {

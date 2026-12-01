@@ -142,6 +142,42 @@ static unsigned int owners_of(struct tlfs_fs *fs, const struct tlfs_holders *h, 
 	return n;
 }
 
+static bool listed(const u64 *objs, unsigned int n, u64 id)
+{
+	while (n--)
+		if (objs[n] == id)
+			return true;
+	return false;
+}
+
+int tlfs_held_only_by(struct tlfs_fs *fs, struct tlfs_branch *br, u64 bnr, u64 n, const u64 *objs, unsigned int nobjs)
+{
+	struct tlfs_owner own[16];
+	u64 b = bnr;
+	int err = fs->backrefs_on ? 0 : -EOPNOTSUPP;
+
+	while (!err && b < bnr + n) {
+		u64 group = b / TLFS_BACKREF_BLOCKS, end = min(bnr + n, (group + 1) * TLFS_BACKREF_BLOCKS);
+		struct tlfs_holders h = { 0 };
+		unsigned int items;
+
+		down_read(&fs->roots.lock);
+		err = load_group(fs, group, &h, &items);
+		up_read(&fs->roots.lock);
+		for (; !err && b < end; b++) {
+			unsigned int k, total = owners_of(fs, &h, b, own, ARRAY_SIZE(own));
+
+			if (total > ARRAY_SIZE(own))
+				err = -EBUSY;
+			for (k = 0; !err && k < total; k++)
+				if (own[k].branch != br->id || !listed(objs, nobjs, own[k].objectid))
+					err = -EBUSY;
+		}
+		tlfs_holders_free(&h);
+	}
+	return err;
+}
+
 long tlfs_owners_ioctl(struct file *file, struct tlfs_owners_arg __user *uarg)
 {
 	struct tlfs_fs *fs = TLFS_FS(file_inode(file)->i_sb);

@@ -552,6 +552,10 @@ int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void
 int tlfs_backref_save(struct tlfs_fs *fs);
 void tlfs_backref_free(struct tlfs_fs *fs);
 long tlfs_owners_ioctl(struct file *file, struct tlfs_owners_arg __user *arg);
+int tlfs_held_only_by(struct tlfs_fs *fs, struct tlfs_branch *br, u64 bnr, u64 n, const u64 *objs,
+		      unsigned int nobjs);
+struct swap_info_struct;
+int tlfs_swap_activate(struct swap_info_struct *sis, struct file *file, sector_t *span);
 bool tlfs_br_maps(struct tlfs_branch *br, u64 objectid, u64 block, u64 bnr);
 int tlfs_sync_volume(struct super_block *sb);
 u64 tlfs_take_id(struct tlfs_fs *fs, u64 *counter);
