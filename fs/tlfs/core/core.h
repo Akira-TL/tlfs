@@ -35,6 +35,7 @@ struct tlfs_block_ops {
 	int (*get)(void *ctx, u64 bnr, const void **data, void **handle);
 	void (*put)(void *ctx, void *handle);
 	void (*readahead)(void *ctx, u64 bnr);
+	bool (*cached)(void *ctx, u64 bnr);
 	const struct tlfs_lock_ops *locks;
 };
 
@@ -118,6 +119,9 @@ int tlfs_root_enter(const struct tlfs_lock_ops *l, void *ctx, const struct tlfs_
 		    enum tlfs_lock_mode mode, u64 *bnr, unsigned int *level);
 int tlfs_tree_lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 			const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_tree_lookup_near_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+			     const struct tlfs_key *key, void *out, u16 room, u16 *size);
+void tlfs_node_read_ahead(const struct tlfs_block_ops *ops, void *ctx, const void *block, unsigned int from);
 int tlfs_tree_scan_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
 		      const struct tlfs_key *after, u64 since, tlfs_visit_fn visit, void *arg);
 int tlfs_tree_range_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,

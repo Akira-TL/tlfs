@@ -3,7 +3,6 @@
 
 #define LEAF_MAX_ITEMS	(TLFS_LEAF_SPACE / sizeof(struct tlfs_item))
 #define MERGE_BELOW	(TLFS_LEAF_SPACE / 4)
-#define READ_AHEAD	8
 
 struct entry {
 	struct tlfs_key key;
@@ -1016,15 +1015,6 @@ static void successor(struct tlfs_key *k)
 	}
 }
 
-static void read_ahead(const struct tlfs_block_ops *ops, void *ctx, const void *block, unsigned int from,
-		       unsigned int n)
-{
-	unsigned int i;
-
-	for (i = from; ops->readahead && i < n && i < from + READ_AHEAD; i++)
-		ops->readahead(ctx, tlfs_node_child(block, i));
-}
-
 static int visit_leaf(const void *block, unsigned int slot, tlfs_visit_fn visit, void *arg)
 {
 	unsigned int n = tlfs_node_nritems(block);
@@ -1089,7 +1079,7 @@ static int scan_from(const struct tlfs_block_ops *ops, void *ctx, const struct t
 			break;
 		}
 		if (ahead && level == 1)
-			read_ahead(ops, ctx, block, slot + 1, n);
+			tlfs_node_read_ahead(ops, ctx, block, slot + 1);
 		child = tlfs_node_child(block, slot);
 		ops->put(ctx, handle);
 		tlfs_node_lock(ops->locks, ctx, child, level - 1, TLFS_LOCK_READ);

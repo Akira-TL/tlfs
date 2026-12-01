@@ -459,6 +459,7 @@ int tlfs_op_delete(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_op_take(struct tlfs_op *op, const struct tlfs_key *key);
 int tlfs_op_batch(struct tlfs_op *op, const struct tlfs_batch_item *items, unsigned int n);
 int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size);
+int tlfs_br_lookup_near(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size);
 int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out,
 			u16 room, u16 *size);
 int tlfs_br_next(struct tlfs_branch *br, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,

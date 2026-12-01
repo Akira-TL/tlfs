@@ -195,8 +195,17 @@ static void node_readahead(void *ctx, u64 bnr)
 		sb_breadahead(fs->sb, bnr);
 }
 
+static bool node_cached(void *ctx, u64 bnr)
+{
+	struct buffer_head *bh = sb_find_get_block(((struct tlfs_fs *)ctx)->sb, bnr);
+	bool cached = bh && buffer_uptodate(bh);
+
+	brelse(bh);
+	return cached;
+}
+
 const struct tlfs_block_ops tlfs_bh_ops = {
-	.get = bh_get, .put = bh_put, .readahead = node_readahead, .locks = &node_lock_ops,
+	.get = bh_get, .put = bh_put, .readahead = node_readahead, .cached = node_cached, .locks = &node_lock_ops,
 };
 
 static int tx_get(void *ctx, u64 bnr, void **data, void **handle)

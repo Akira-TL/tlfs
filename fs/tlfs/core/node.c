@@ -261,8 +261,18 @@ int tlfs_root_enter(const struct tlfs_lock_ops *l, void *ctx, const struct tlfs_
 	}
 }
 
+#define READ_AHEAD 8
+
+void tlfs_node_read_ahead(const struct tlfs_block_ops *ops, void *ctx, const void *block, unsigned int from)
+{
+	unsigned int n = tlfs_node_nritems(block), i;
+
+	for (i = from; ops->readahead && i < n && i < from + READ_AHEAD; i++)
+		ops->readahead(ctx, tlfs_node_child(block, i));
+}
+
 static int lookup_locked(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, unsigned int level,
-			 const struct tlfs_key *key, void *out, u16 room, u16 *size)
+			 const struct tlfs_key *key, bool near, void *out, u16 room, u16 *size)
 {
 	int err;
 
@@ -298,7 +308,10 @@ static int lookup_locked(const struct tlfs_block_ops *ops, void *ctx, u64 bnr, u
 			err = -ENOENT;
 			break;
 		}
-		child = tlfs_node_child(block, miss ? slot - 1 : slot);
+		slot = miss ? slot - 1 : slot;
+		child = tlfs_node_child(block, slot);
+		if (near && level == 1 && ops->cached && !ops->cached(ctx, child))
+			tlfs_node_read_ahead(ops, ctx, block, slot + 1);
 		ops->put(ctx, handle);
 		tlfs_node_lock(ops->locks, ctx, child, level - 1, TLFS_LOCK_READ);
 		tlfs_node_unlock(ops->locks, ctx, bnr, level, TLFS_LOCK_READ);
@@ -315,17 +328,29 @@ int tlfs_tree_lookup(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsi
 	if (level >= TLFS_MAX_LEVEL)
 		return -EUCLEAN;
 	tlfs_node_lock(ops->locks, ctx, root, level, TLFS_LOCK_READ);
-	return lookup_locked(ops, ctx, root, level, key, out, room, size);
+	return lookup_locked(ops, ctx, root, level, key, false, out, room, size);
 }
 
-int tlfs_tree_lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
-			const struct tlfs_key *key, void *out, u16 room, u16 *size)
+static int lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+		     const struct tlfs_key *key, bool near, void *out, u16 room, u16 *size)
 {
 	unsigned int level;
 	u64 bnr;
 	int err = tlfs_root_enter(ops->locks, ctx, root, TLFS_LOCK_READ, &bnr, &level);
 
-	return err ?: lookup_locked(ops, ctx, bnr, level, key, out, room, size);
+	return err ?: lookup_locked(ops, ctx, bnr, level, key, near, out, room, size);
+}
+
+int tlfs_tree_lookup_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+			const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return lookup_at(ops, ctx, root, key, false, out, room, size);
+}
+
+int tlfs_tree_lookup_near_at(const struct tlfs_block_ops *ops, void *ctx, const struct tlfs_root *root,
+			     const struct tlfs_key *key, void *out, u16 room, u16 *size)
+{
+	return lookup_at(ops, ctx, root, key, true, out, room, size);
 }
 
 u64 tlfs_fsid(const struct tlfs_super *sb)
