@@ -177,6 +177,7 @@ struct tlfs_fs {
 	u64 next_group;
 	u64 next_conflict;
 	u64 next_snapshot;
+	u32 snapshots;
 	struct list_head watchers;
 	struct mutex edit_lock;
 	struct delayed_work lines_work;
@@ -631,6 +632,7 @@ long tlfs_send_ioctl(struct file *file, struct tlfs_send_arg __user *uarg);
 struct inode *tlfs_worktree_enter(struct inode *link);
 bool tlfs_worktree_uses(struct tlfs_fs *fs, u64 branch);
 long tlfs_history_ioctl(struct file *file, struct tlfs_history_arg __user *uarg);
+void tlfs_snapshot_load(struct tlfs_fs *fs);
 u32 tlfs_snapshot_count(struct tlfs_fs *fs);
 void tlfs_history_work(struct work_struct *work);
 int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);

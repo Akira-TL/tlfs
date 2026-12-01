@@ -74,7 +74,7 @@ static int find_snap(struct tlfs_fs *fs, struct tlfs_op *op, const char *name, u
 	return err;
 }
 
-u32 tlfs_snapshot_count(struct tlfs_fs *fs)
+void tlfs_snapshot_load(struct tlfs_fs *fs)
 {
 	struct tlfs_key after = { TLFS_SNAP_OBJECTID, TLFS_SNAP_KEY - 1, ~0ULL }, key;
 	u8 buf[SNAP_ROOM];
@@ -83,7 +83,12 @@ u32 tlfs_snapshot_count(struct tlfs_fs *fs)
 
 	while (!next_snap(fs, NULL, &after, &key, buf, &size))
 		n++;
-	return n;
+	fs->snapshots = n;
+}
+
+u32 tlfs_snapshot_count(struct tlfs_fs *fs)
+{
+	return READ_ONCE(fs->snapshots);
 }
 
 int tlfs_snapshot_point(struct tlfs_fs *fs, u64 id, struct tlfs_point *at)
@@ -137,8 +142,10 @@ static int create(struct file *file, const char *name, u32 len, u64 *id)
 		*id = fs->next_snapshot;
 		key = (struct tlfs_key){ TLFS_SNAP_OBJECTID, TLFS_SNAP_KEY, *id };
 		err = tlfs_op_put(&op, &key, buf, sizeof(*s) + len, false);
-		if (!err)
-			fs->next_snapshot++;
+	}
+	if (!err) {
+		fs->next_snapshot++;
+		WRITE_ONCE(fs->snapshots, fs->snapshots + 1);
 	}
 	err = tlfs_op_end(&op, err);
 	return err ? err : tlfs_commit(fs);
@@ -159,6 +166,8 @@ static int delete(struct file *file, const char *name, u32 len)
 	err = find_snap(fs, &op, name, len, &key);
 	if (!err)
 		err = tlfs_op_delete(&op, &key);
+	if (!err)
+		WRITE_ONCE(fs->snapshots, fs->snapshots - 1);
 	err = tlfs_op_end(&op, err);
 	if (!err)
 		tlfs_history_check(fs);

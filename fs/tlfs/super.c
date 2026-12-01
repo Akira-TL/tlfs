@@ -514,6 +514,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = tlfs_auto_load(fs);
 	if (err)
 		return err;
+	tlfs_snapshot_load(fs);
 	if (!sb_rdonly(sb)) {
 		struct tlfs_branch *br;
 		unsigned long id;
