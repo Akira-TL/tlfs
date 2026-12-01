@@ -128,6 +128,8 @@ static void set_ops(struct inode *inode)
 		inode->i_op = &tlfs_file_inode_operations;
 		inode->i_fop = &tlfs_file_operations;
 		inode->i_mapping->a_ops = &tlfs_aops;
+		if (TLFS_FS(inode->i_sb)->data_csum)
+			mapping_set_stable_writes(inode->i_mapping);
 		break;
 	case S_IFLNK:
 		inode->i_op = IS_ENCRYPTED(inode) ? &tlfs_crypt_symlink_inode_operations :
