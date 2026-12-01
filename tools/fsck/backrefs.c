@@ -83,7 +83,8 @@ void backrefs_check(struct backrefs *b, int fd, const struct tlfs_super *sb, spa
 	d->root = le64_to_cpu(sb->root_tree);
 	d->level = sb->root_level;
 	d->key = (struct tlfs_key){ TLFS_BACKREF_OBJECTID, TLFS_BACKREF_KEY - 1, ~0ULL };
-	qsort(b->recs, b->n, sizeof(*b->recs), by_group);
+	if (b->n)
+		qsort(b->recs, b->n, sizeof(*b->recs), by_group);
 	next_item(d);
 	while (i < b->n || d->have) {
 		u64 dg = d->have ? d->key.offset >> TLFS_BACKREF_SLOT_BITS : ~0ULL;
