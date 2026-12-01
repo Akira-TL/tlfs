@@ -61,8 +61,8 @@ run() {
     -nographic -no-reboot -kernel "$kernel" \
     -append "console=ttyS0 root=/dev/vda rw init=/opt/tlfs/init.sh panic=-1 loglevel=4" \
     -drive file="$image",if=virtio,format=raw,cache=unsafe,snapshot=on \
-    -drive file="$run/test.img",if=virtio,format=raw,cache=unsafe,discard=unmap \
-    -drive file="$run/scratch.img",if=virtio,format=raw,cache=unsafe,discard=unmap \
+    -drive file="$run/test.img",if=virtio,format=raw,cache=unsafe,discard=unmap${TLFS_DISK_OPTS:-} \
+    -drive file="$run/scratch.img",if=virtio,format=raw,cache=unsafe,discard=unmap${TLFS_DISK_OPTS:-} \
     -drive file="$run/payload.tar",if=virtio,format=raw,readonly=on \
     -drive file="$run/results.tar",if=virtio,format=raw \
     -drive file="$run/logwrites.img",if=virtio,format=raw,cache=unsafe \
