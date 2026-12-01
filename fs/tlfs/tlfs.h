@@ -198,6 +198,7 @@ struct tlfs_fs {
 	u64 retiring_count;
 	u64 reserved_count;
 	u64 rc_cached;
+	unsigned long evict_cursor;
 
 	struct xarray dirty;
 	struct xarray node_locks[TLFS_MAX_LEVEL];

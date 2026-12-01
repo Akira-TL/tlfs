@@ -8,6 +8,8 @@
 
 #define PER TLFS_RC_PER_PAGE
 #define DIRTY XA_MARK_0
+#define RETIRING XA_MARK_1
+#define EVICT_SCAN 64
 static unsigned int rc_cache_pages = 4096;
 module_param(rc_cache_pages, uint, 0644);
 MODULE_PARM_DESC(rc_cache_pages, "refcount pages kept in memory before clean ones are evicted");
@@ -727,7 +729,7 @@ void tlfs_for_each_pinned(struct tlfs_fs *fs, void (*fn)(struct tlfs_fs *fs, u64
 	unsigned int i;
 
 	mutex_lock(&fs->alloc_lock);
-	xa_for_each(&fs->rc_cache, p, rp)
+	xa_for_each_marked(&fs->rc_cache, p, rp, DIRTY)
 		for_each_set_bit(i, rp->pinned, PER)
 			fn(fs, (u64)p * PER + i);
 	mutex_unlock(&fs->alloc_lock);
@@ -740,14 +742,16 @@ int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	int err;
 
 	mutex_lock(&fs->alloc_lock);
-	err = prepare_intent(fs, w) ?: prepare_pages(fs, w);
-	xa_for_each(&fs->rc_cache, p, rp) {
+	xa_for_each_marked(&fs->rc_cache, p, rp, DIRTY) {
+		if (!bitmap_empty(rp->pinned, PER))
+			xa_set_mark(&fs->rc_cache, p, RETIRING);
 		bitmap_or(rp->retiring, rp->retiring, rp->pinned, PER);
 		bitmap_zero(rp->pinned, PER);
 		bitmap_zero(rp->fresh, PER);
 	}
 	fs->retiring_count += fs->pinned_count;
 	fs->pinned_count = 0;
+	err = prepare_intent(fs, w) ?: prepare_pages(fs, w);
 	mutex_unlock(&fs->alloc_lock);
 	return err;
 }
@@ -865,11 +869,18 @@ static bool idle(const struct rc_page *rp)
 
 static void evict_clean(struct tlfs_fs *fs)
 {
+	unsigned long limit = READ_ONCE(rc_cache_pages), p = fs->evict_cursor, scan;
 	struct rc_page *rp;
-	unsigned long p;
 
-	xa_for_each(&fs->rc_cache, p, rp) {
-		if (fs->rc_cached <= READ_ONCE(rc_cache_pages))
+	if (fs->rc_cached <= limit)
+		return;
+	for (scan = fs->rc_cached - limit + EVICT_SCAN; scan && fs->rc_cached > limit; scan--, p++) {
+		rp = xa_find(&fs->rc_cache, &p, ULONG_MAX, XA_PRESENT);
+		if (!rp) {
+			p = 0;
+			rp = xa_find(&fs->rc_cache, &p, ULONG_MAX, XA_PRESENT);
+		}
+		if (!rp)
 			break;
 		if (xa_get_mark(&fs->rc_cache, p, DIRTY) || !idle(rp))
 			continue;
@@ -877,6 +888,7 @@ static void evict_clean(struct tlfs_fs *fs)
 		kfree_rcu(rp, rcu);
 		fs->rc_cached--;
 	}
+	fs->evict_cursor = p;
 }
 
 void tlfs_space_retire(struct tlfs_fs *fs)
@@ -885,10 +897,11 @@ void tlfs_space_retire(struct tlfs_fs *fs)
 	unsigned long p;
 
 	mutex_lock(&fs->alloc_lock);
-	xa_for_each(&fs->rc_cache, p, rp) {
+	xa_for_each_marked(&fs->rc_cache, p, rp, RETIRING) {
 		if (fs->discard)
 			discard_retiring(fs, p, rp);
 		bitmap_zero(rp->retiring, PER);
+		xa_clear_mark(&fs->rc_cache, p, RETIRING);
 	}
 	fs->free_blocks += fs->retiring_count;
 	fs->retiring_count = 0;
