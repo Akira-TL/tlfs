@@ -18,6 +18,10 @@ tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
 umount "$MNT" || fail "umount failed"
 fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "crash image not clean"; }
 grep -q "pending log: [1-9]" /tmp/fsck.out || fail "fsck did not see the pending log"
+blockdev --setro /dev/vda || fail "setting the crash image read-only"
+mount -t tlfs -o ro /dev/vda "$MNT" 2>/dev/null && fail "a log needing replay was mounted from a read-only device"
+mount -t tlfs -o ro,norecovery /dev/vda "$MNT" && umount "$MNT" || fail "norecovery on a read-only device"
+blockdev --setrw /dev/vda || fail "setting the crash image writable"
 before=$(dmesg | wc -l)
 mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"
 dmesg | tail -n +$((before + 1)) | grep -q "replayed" || fail "log not replayed"

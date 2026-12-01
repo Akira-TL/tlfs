@@ -697,6 +697,15 @@ int tlfs_log_inode(struct inode *inode)
 	return err;
 }
 
+static void free_chain(u8 **blocks, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		kfree(blocks[i]);
+	kfree(blocks);
+}
+
 int tlfs_log_replay(struct tlfs_fs *fs)
 {
 	unsigned int n = 0, records = 0, i;
@@ -718,6 +727,11 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 			anchors[0].seq, anchors[a].seq);
 	if (err || !found)
 		return err;
+	if (n && bdev_read_only(fs->sb->s_bdev)) {
+		tlfs_err(fs->sb, "the log needs replay but the device is read-only; mount with norecovery to skip it");
+		free_chain(blocks, n);
+		return -EROFS;
+	}
 	err = visit_extents(fs, blocks, n, true);
 	if (!err)
 		err = tlfs_op_begin(&fs->main, &op);
@@ -735,9 +749,7 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 		xa_destroy(&r.inodes);
 	}
 	visit_extents(fs, blocks, n, false);
-	for (i = 0; i < n; i++)
-		kfree(blocks[i]);
-	kfree(blocks);
+	free_chain(blocks, n);
 	if (err) {
 		tlfs_err(fs->sb, "log replay failed (%d)", err);
 		return err;

@@ -230,7 +230,7 @@
 - 引用计数从 0 加到 1 时：原本是“待提交后释放”的块取消该标记，原本是预留块则消耗预留，否则空闲计数减一（回放与重新引用都依赖这一点）。
 - `commit=秒数` 挂载选项设周期提交间隔（默认 5 秒）。
 - `inplace` 挂载选项允许原地覆盖（见 [versions.md](versions.md)「目录策略」）；不给时策略里的原地覆盖不生效。
-- `norecovery` 挂载选项（同 ext4、XFS）：挂载时不回放单文件日志，只能与 `ro` 一起用（否则 `EINVAL`），之后重新挂成读写返回 `EROFS`。
+- `norecovery` 挂载选项（同 ext4、XFS）：挂载时不回放单文件日志，只能与 `ro` 一起用（否则 `EINVAL`），之后重新挂成读写返回 `EROFS`。日志里有待回放的记录而块设备只读时，不加 `norecovery` 的挂载返回 `EROFS`（回放要写盘；btrfs 对需要回放的日志树同样拒绝）。没有待回放的记录时只读设备照常挂载：元数据靠写时复制保持一致，没有 `fsync` 过的改动随下线丢弃，不需要恢复，所以 xfstests generic/050 里 tlfs 与 btrfs、f2fs 一样按“没有元数据日志”判定（`tests/xfstests/tlfs.patch`）。
 - `autopolicy` 挂载选项打开自动判断（见 [versions.md](versions.md)「目录策略」）；不给时不统计、不判断。
 - `volatile` 挂载选项允许“易失”档（见 [versions.md](versions.md)「目录策略」）：易失档的文件与目录 `fsync` 直接返回，不写回、不写日志、不提交（参考 ZFS 数据集的 `sync=disabled`）；`syncfs`、卸载与周期提交照常。不给这个选项时，设易失档返回 `EOPNOTSUPP`，已设易失档的文件按“不记历史”处理、`fsync` 照常持久。
 - 载入 inode 时文件大小超过 `s_maxbytes`（2 的 63 次方减 1）就当作元数据损坏拒绝（同 XFS 读 inode 时校验大小），`fsck.tlfs` 同样报出；否则大小在内存里会变成负数。
