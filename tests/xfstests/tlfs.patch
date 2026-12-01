@@ -83,6 +83,18 @@ index 11e839d..b0e5e96 100644
  	*)
  		_fail "_fsv_scratch_corrupt_merkle_tree() unimplemented on $FSTYP"
  		;;
+diff --git a/tests/generic/050 b/tests/generic/050
+--- a/tests/generic/050
++++ b/tests/generic/050
+@@ -34,7 +34,7 @@
+ 	# Mounting with quota on XFS requires a writable fs, which means
+ 	# we expect to fail the ro blockdev test with with EPERM.
+ 	features="xfsquota"
+-elif [ "$FSTYP" = "btrfs" ]; then
++elif [ "$FSTYP" = "btrfs" ] || [ "$FSTYP" = "tlfs" ]; then
+ 	# Btrfs' log tree is not the traditional journal to protect metadata
+ 	# (that is done by metadata COW), the log tree is to speed up fsync()
+ 	# without syncing the full fs.
 diff --git a/tests/generic/500 b/tests/generic/500
 index c5492a0..61b678a 100755
 --- a/tests/generic/500
