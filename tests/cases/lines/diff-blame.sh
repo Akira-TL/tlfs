@@ -43,6 +43,20 @@ seq 1 5 >/tmp/g1 && sed 's/^3$/three/' /tmp/g1 >/tmp/g2 && cp /tmp/g1 g && cp /t
 diff -u /tmp/g1 /tmp/g2 | tail -n +3 >/tmp/want
 tlfs diff g | tail -n +3 | cmp - /tmp/want || fail "diff right after a save, before the background conversion"
 tlfs blame g | sed 's/^[^|]*| //' | cmp - /tmp/g2 || fail "blame right after a save"
+
+lines_kib() { tlfs df . | awk '/lines/ { print $5 }'; }
+settle
+before=$(lines_kib)
+mkdir once && for i in $(seq 1 50); do seq 1 200 | sed "s/^/file $i line /" >once/f$i || fail "writing once/f$i"; done
+settle && sleep 3
+expect_eq "$(lines_kib)" "$before" "line records of files saved once"
+expect_eq "$(tlfs log once/f7 | grep -c ' lines$')" "0" "a file saved once is not converted in the background"
+expect_eq "$(tlfs blame once/f7 | awk '{ print $1 }' | sort -u)" "v1" "blame of a file saved once"
+tlfs blame once/f7 | sed 's/^[^|]*| //' | cmp - once/f7 || fail "content in the blame of a file saved once"
+sed -i 's/^file 7 line 100$/changed/' once/f7 && settle || fail "second save of once/f7"
+expect_eq "$(tlfs log once/f7 | grep -c ' lines$')" "2" "both versions converted after the second save"
+expect_eq "$(tlfs diff once/f7 | grep -c '^[-+][^-+]')" "2" "diff after the second save"
+expect_eq "$(tlfs blame once/f7 | sed -n 100p | awk '{ print $1 }')" "v2" "blame of the changed line"
 awk 'NR % 5 == 0 { print "x" $0; next } { print }' big >/tmp/big3 && cat /tmp/big3 >big && settle ||
 	fail "rewriting every fifth line"
 from_v1=$(tlfs blame big | awk '{ split($0, p, "|"); split(p[1], w, " ") } w[1] == "v1" { c++ } END { print c }')
