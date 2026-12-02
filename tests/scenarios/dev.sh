@@ -65,9 +65,9 @@ same "git sees the merged changes" "$(git -C src status --porcelain | wc -l)" 4
 check "removing the worktree" tlfs worktree remove --delete-branch wt
 
 tlfs snapshot create before src >/dev/null || bad "snapshot"
-rm -rf src/Documentation
+rm src/Makefile && sed -i 1d src/refs.c || bad "changes after the snapshot"
 check "reverting to the snapshot" tlfs revert -s before src
-same "Documentation back after the revert" "$(git -C src status --porcelain -- Documentation | wc -l)" 0
+same "files back after the revert" "$(git -C src status --porcelain -- Makefile refs.c | wc -l)" 0
 tlfs snapshot delete before src >/dev/null
 tlfs df "$mnt" | sed "s/^/metric $name df /"
 tlfs gc -k 0 "$mnt" >/dev/null && tlfs gc -a "$mnt" >/dev/null || bad "collecting history"
