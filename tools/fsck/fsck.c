@@ -898,84 +898,92 @@ static void check_histories(struct ns *ns)
 		}
 }
 
+struct collector {
+	struct ns *ns;
+	u64 last_ino;
+};
+
+static int collect_item(void *arg, const struct tlfs_key *at, const void *raw, u16 size)
+{
+	struct collector *col = arg;
+	struct ns *ns = col->ns;
+	const struct tlfs_key key = *at;
+	const u8 *data = raw;
+
+	if (key.objectid == TLFS_HISTORY_OBJECTID && key.type == TLFS_HISTORY_KEY) {
+		add_index(ns, &key, data, size);
+		return 0;
+	}
+	if (key.objectid == TLFS_SNAP_OBJECTID && key.type == TLFS_SNAP_KEY) {
+		add_snapshot(ns, &key, data, size);
+		return 0;
+	}
+	if (key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
+		ns->orphans = grow(ns->orphans, &ns->cap_orphans, ns->norphans, sizeof(u64));
+		ns->orphans[ns->norphans++] = key.offset;
+		return 0;
+	}
+	if (key.type == TLFS_VERSION_KEY) {
+		add_version(ns, &key, data, size);
+		return 0;
+	}
+	if (key.type == TLFS_LINEAGE_KEY) {
+		add_head(ns, &key, data, size);
+		return 0;
+	}
+	if (key.type == TLFS_CONFLICT_KEY) {
+		hold_versions(lineage_of(ns, key.objectid), &key, data, size);
+		if (!size || size > TLFS_CONFLICT_PART ||
+		    (!(key.offset & 0xff) && (size < sizeof(struct tlfs_conflict) ||
+					       !data[0] || data[0] > TLFS_CONFLICT_RESOLVED)))
+			report_ino(ns->c, key.objectid, "conflict record is malformed");
+		return 0;
+	}
+	if (key.type == TLFS_LINE_KEY || key.type == TLFS_LINEVER_KEY || key.type == TLFS_LINESTATE_KEY) {
+		add_line_item(ns, &key, data, size);
+		return 0;
+	}
+	if (key.type == TLFS_INODE_KEY) {
+		if (key.offset && stray_inode_item(ns, &key))
+			return 0;
+		add_inode(ns, key.objectid, data, size);
+		col->last_ino = key.objectid;
+	} else if (key.objectid != col->last_ino && key.objectid >= TLFS_ROOT_INO) {
+		add_loose(ns, &key, data, size);
+		return 0;
+	}
+	if (key.type == TLFS_DIRENT_KEY)
+		add_hash_item(ns, &key, data, size);
+	else if (key.type == TLFS_DIRINDEX_KEY)
+		add_index_item(ns, &key, data, size);
+	else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+		add_extent(ns, &key, data, size);
+	else if (key.type == TLFS_XATTR_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+		check_xattr(ns, &key, data, size);
+	else if (key.type == TLFS_ACL_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+		check_acl(ns, &key, data, size);
+	else if (key.type == TLFS_CRYPT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid &&
+		 (key.offset || !size || size > TLFS_CRYPT_CONTEXT_MAX))
+		report_ino(ns->c, key.objectid, "encryption context item is malformed");
+	else if ((key.type == TLFS_VERITY_KEY || key.type == TLFS_VERITY_DESC_KEY) && ns->ninodes &&
+		 ns->inodes[ns->ninodes - 1].ino == key.objectid &&
+		 (!size || size > TLFS_INLINE_CHUNK || key.offset % TLFS_INLINE_CHUNK))
+		report_ino(ns->c, key.objectid, "verity item is malformed");
+	else if (key.type == TLFS_GRAVE_KEY)
+		add_grave(ns, &key, data, size);
+	else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+		add_dirlog(ns, &key, data, size);
+	else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
+		add_inline(ns, &key, size);
+	return 0;
+}
+
 static void collect(struct ns *ns, u64 root, unsigned int level)
 {
-	struct tlfs_key after = { 0, 0, 0 }, key;
-	static u8 data[TLFS_BLOCK_SIZE];
-	u64 last_ino = 0;
-	u16 size;
-	int err;
+	struct tlfs_key after = { 0, 0, 0 };
+	struct collector col = { ns, 0 };
 
-	while (!(err = tlfs_tree_next(&file_block_ops, &ns->c->fd, root, level, &after, &key, data,
-				      sizeof(data), &size))) {
-		after = key;
-		if (key.objectid == TLFS_HISTORY_OBJECTID && key.type == TLFS_HISTORY_KEY) {
-			add_index(ns, &key, data, size);
-			continue;
-		}
-		if (key.objectid == TLFS_SNAP_OBJECTID && key.type == TLFS_SNAP_KEY) {
-			add_snapshot(ns, &key, data, size);
-			continue;
-		}
-		if (key.objectid == TLFS_ORPHAN_OBJECTID && key.type == TLFS_ORPHAN_KEY) {
-			ns->orphans = grow(ns->orphans, &ns->cap_orphans, ns->norphans, sizeof(u64));
-			ns->orphans[ns->norphans++] = key.offset;
-			continue;
-		}
-		if (key.type == TLFS_VERSION_KEY) {
-			add_version(ns, &key, data, size);
-			continue;
-		}
-		if (key.type == TLFS_LINEAGE_KEY) {
-			add_head(ns, &key, data, size);
-			continue;
-		}
-		if (key.type == TLFS_CONFLICT_KEY) {
-			hold_versions(lineage_of(ns, key.objectid), &key, data, size);
-			if (!size || size > TLFS_CONFLICT_PART ||
-			    (!(key.offset & 0xff) && (size < sizeof(struct tlfs_conflict) ||
-						       !data[0] || data[0] > TLFS_CONFLICT_RESOLVED)))
-				report_ino(ns->c, key.objectid, "conflict record is malformed");
-			continue;
-		}
-		if (key.type == TLFS_LINE_KEY || key.type == TLFS_LINEVER_KEY || key.type == TLFS_LINESTATE_KEY) {
-			add_line_item(ns, &key, data, size);
-			continue;
-		}
-		if (key.type == TLFS_INODE_KEY) {
-			if (key.offset && stray_inode_item(ns, &key))
-				continue;
-			add_inode(ns, key.objectid, data, size);
-			last_ino = key.objectid;
-		} else if (key.objectid != last_ino && key.objectid >= TLFS_ROOT_INO) {
-			add_loose(ns, &key, data, size);
-			continue;
-		}
-		if (key.type == TLFS_DIRENT_KEY)
-			add_hash_item(ns, &key, data, size);
-		else if (key.type == TLFS_DIRINDEX_KEY)
-			add_index_item(ns, &key, data, size);
-		else if (key.type == TLFS_EXTENT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			add_extent(ns, &key, data, size);
-		else if (key.type == TLFS_XATTR_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			check_xattr(ns, &key, data, size);
-		else if (key.type == TLFS_ACL_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			check_acl(ns, &key, data, size);
-		else if (key.type == TLFS_CRYPT_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid &&
-			 (key.offset || !size || size > TLFS_CRYPT_CONTEXT_MAX))
-			report_ino(ns->c, key.objectid, "encryption context item is malformed");
-		else if ((key.type == TLFS_VERITY_KEY || key.type == TLFS_VERITY_DESC_KEY) && ns->ninodes &&
-			 ns->inodes[ns->ninodes - 1].ino == key.objectid &&
-			 (!size || size > TLFS_INLINE_CHUNK || key.offset % TLFS_INLINE_CHUNK))
-			report_ino(ns->c, key.objectid, "verity item is malformed");
-		else if (key.type == TLFS_GRAVE_KEY)
-			add_grave(ns, &key, data, size);
-		else if (key.type == TLFS_DIRLOG_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			add_dirlog(ns, &key, data, size);
-		else if (key.type == TLFS_INLINE_KEY && ns->ninodes && ns->inodes[ns->ninodes - 1].ino == key.objectid)
-			add_inline(ns, &key, size);
-	}
-	if (err != -ENOENT)
+	if (tlfs_tree_scan(&file_block_ops, &ns->c->fd, root, level, &after, collect_item, &col) != -ENOENT)
 		report(ns->c, root, "cannot iterate the branch tree");
 }
 
