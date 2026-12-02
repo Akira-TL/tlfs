@@ -271,8 +271,8 @@ static int map_inline(struct inode *inode, struct iomap *iomap)
 	return 0;
 }
 
-static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
-			    struct iomap *iomap, struct iomap *srcmap)
+static int map_range(struct inode *inode, loff_t pos, loff_t length, unsigned int flags, struct iomap *iomap,
+		     struct iomap *srcmap)
 {
 	u64 block = pos >> TLFS_BLOCK_SHIFT, end = (pos + length + TLFS_BLOCK_SIZE - 1) >> TLFS_BLOCK_SHIFT;
 	bool write = flags & (IOMAP_WRITE | IOMAP_ZERO);
@@ -340,6 +340,20 @@ static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsi
 	return 0;
 }
 
+static int tlfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length, unsigned int flags,
+			    struct iomap *iomap, struct iomap *srcmap)
+{
+	bool direct_write = (flags & (IOMAP_DIRECT | IOMAP_WRITE)) == (IOMAP_DIRECT | IOMAP_WRITE);
+	int err;
+
+	if (direct_write)
+		down_read(&TLFS_I(inode)->zero_sem);
+	err = map_range(inode, pos, length, flags, iomap, srcmap);
+	if (direct_write)
+		up_read(&TLFS_I(inode)->zero_sem);
+	return err;
+}
+
 static int tlfs_iomap_end(struct inode *inode, loff_t pos, loff_t length, ssize_t written, unsigned int flags,
 			  struct iomap *iomap)
 {
@@ -367,6 +381,46 @@ static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 	if (!in_place(ioend))
 		tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
 			       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
+}
+
+#define ZERO_AHEAD 8
+
+static bool block_idle(struct inode *inode, u64 block)
+{
+	struct folio *folio = filemap_get_folio(inode->i_mapping, (block << TLFS_BLOCK_SHIFT) >> PAGE_SHIFT);
+	bool idle = IS_ERR(folio);
+
+	if (!idle) {
+		idle = !folio_test_locked(folio) && !folio_test_dirty(folio) && !folio_test_writeback(folio);
+		folio_put(folio);
+	}
+	return idle;
+}
+
+static unsigned long zero_ahead(struct iomap_ioend *ioend)
+{
+	struct inode *inode = ioend->io_inode;
+	struct tlfs_inode *ti = TLFS_I(inode);
+	u64 from = DIV_ROUND_UP(ioend->io_offset + ioend->io_size, TLFS_BLOCK_SIZE), end = from, b;
+	u64 eof = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
+	struct tlfs_ext x = { 0 };
+
+	if (from >= eof)
+		return 0;
+	down_write(&ti->zero_sem);
+	if (!atomic_read(&inode->i_dio_count) && !tlfs_file_extent(inode, from, &x) && x.first <= from &&
+	    (x.flags & TLFS_EXTENT_UNWRITTEN) && !tlfs_packed(&x))
+		end = min3(x.first + x.count, from + ZERO_AHEAD, eof);
+	for (b = from; b < end && block_idle(inode, b); b++)
+		;
+	if (b > from && (!tlfs_sole_owner(TLFS_FS(inode->i_sb), x.bytenr + from - x.first, b - from) ||
+			 blkdev_issue_zeroout(inode->i_sb->s_bdev,
+					      (x.bytenr + from - x.first) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+					      (b - from) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS,
+					      BLKDEV_ZERO_NOUNMAP)))
+		b = from;
+	up_write(&ti->zero_sem);
+	return b - from;
 }
 
 static int mark_written(struct tlfs_op *op, struct inode *inode, u64 first, u64 end)
@@ -429,7 +483,11 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 		else
 			err = tlfs_set_range(op, inode, first, first + count, bytenr, tlfs_stamp(inode, 0));
 	} else if (count) {
-		err = mark_written(op, inode, first, first + count);
+		unsigned long zeroed = (unsigned long)ioend->io_private;
+
+		if (zeroed)
+			tlfs_csum_written(op->fs, &ioend->io_bio, bytenr + count, zeroed, false);
+		err = mark_written(op, inode, first, first + count + zeroed);
 	}
 	atomic64_inc(&TLFS_I(inode)->map_seq);
 	if (count)
@@ -443,8 +501,12 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 	struct tlfs_fs *fs = br->fs;
 	struct iomap_ioend *ioend, *next;
 	struct tlfs_op op;
-	int start_err = tlfs_op_begin_shared(br, &op, NULL, NULL), err = start_err;
+	int start_err, err;
 
+	list_for_each_entry(ioend, batch, io_list)
+		ioend->io_private = (void *)(!ioend->io_error && in_place(ioend) ? zero_ahead(ioend) : 0UL);
+	start_err = tlfs_op_begin_shared(br, &op, NULL, NULL);
+	err = start_err;
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
 			tlfs_op_hold(&op, ioend->io_inode, NULL);
@@ -518,7 +580,7 @@ void tlfs_endio_exit(struct tlfs_fs *fs)
 		destroy_workqueue(fs->endio_wq);
 }
 
-static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
+static bool map_in_place_locked(struct inode *inode, u64 pos, struct iomap *map)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 block = pos >> TLFS_BLOCK_SHIFT, n;
@@ -540,6 +602,16 @@ static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
 	map->addr = (x.bytenr + block - x.first) << TLFS_BLOCK_SHIFT;
 	map->length = n << TLFS_BLOCK_SHIFT;
 	return true;
+}
+
+static bool map_in_place(struct inode *inode, u64 pos, struct iomap *map)
+{
+	bool mapped;
+
+	down_read(&TLFS_I(inode)->zero_sem);
+	mapped = map_in_place_locked(inode, pos, map);
+	up_read(&TLFS_I(inode)->zero_sem);
+	return mapped;
 }
 
 static bool gone(struct inode *inode)

@@ -36,3 +36,19 @@ before=$(where "$MNT/vm/img")
 rewrite "$MNT/vm/img" 20
 [ "$(where "$MNT/vm/img")" != "$before" ] || fail "a file with -C was still rewritten in place"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after in-place rewrites"; }
+mount -t tlfs -o commit=600,inplace "$DISK" "$MNT" || fail "remount for preallocated writes failed"
+: >"$MNT/vm/pre" && tlfs-test falloc "$MNT/vm/pre" 0 0 1048576 && head -c 1048576 /dev/zero >/tmp/pre ||
+	fail "preallocating failed"
+i=0
+while [ $i -lt 20 ]; do
+	dd if=/dev/urandom of=/tmp/b bs=4k count=1 2>/dev/null &&
+		dd if=/tmp/b of=/tmp/pre bs=4k seek=$((i * 3)) conv=notrunc 2>/dev/null &&
+		dd if=/tmp/b of="$MNT/vm/pre" bs=4k seek=$((i * 3)) conv=notrunc,fsync 2>/dev/null ||
+		fail "writing preallocated block $i"
+	i=$((i + 1))
+done
+cmp "$MNT/vm/pre" /tmp/pre || fail "preallocated file before the shutdown"
+tlfs-test shutdown "$MNT" 2 && umount "$MNT" && mount -t tlfs -o commit=600,inplace "$DISK" "$MNT" ||
+	fail "remount after shutting down over preallocated writes"
+cmp "$MNT/vm/pre" /tmp/pre || fail "preallocated file after replay"
+umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after preallocated writes"; }

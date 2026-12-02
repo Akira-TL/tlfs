@@ -292,6 +292,7 @@ struct tlfs_inode {
 	bool verity;
 	bool verity_building;
 	struct rw_semaphore xattr_sem;
+	struct rw_semaphore zero_sem;
 	struct mutex seal_mutex;
 	struct list_head seal_link;
 	struct tlfs_author closer;
