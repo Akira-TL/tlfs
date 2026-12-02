@@ -446,6 +446,24 @@ int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode 
 	return w->err;
 }
 
+static void mark_logged_csums(struct tlfs_fs *fs, const struct log_writer *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < w->n; i++) {
+		const u8 *block = w->blocks[i];
+		u32 used = le32_to_cpu(((const struct tlfs_log_block *)block)->used), pos = LOG_HEADER;
+
+		while (pos < used) {
+			const struct tlfs_log_record *rec = (const struct tlfs_log_record *)(block + pos);
+
+			if (le16_to_cpu(rec->type) == TLFS_LOG_CSUM)
+				tlfs_csum_logged(fs, rec);
+			pos += sizeof(*rec) + le16_to_cpu(rec->len);
+		}
+	}
+}
+
 static int log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
@@ -491,6 +509,7 @@ static int log_inode(struct inode *inode)
 		fs->log_head = head;
 		tlfs_namelog_logged(&w);
 		spans_logged(w.br, inode->i_ino, seq);
+		mark_logged_csums(fs, &w);
 		if (changed)
 			xa_cmpxchg(&w.br->vers_changed, inode->i_ino, changed, xa_mk_value(TLFS_I(inode)->versions),
 				   GFP_NOFS);

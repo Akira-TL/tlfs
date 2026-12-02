@@ -9,6 +9,7 @@
 #define GROUP_MASK ((u64)TLFS_CSUM_PER_ITEM - 1)
 #define PRESENT TLFS_CSUM_PRESENT
 #define CLEARED (1UL << 33)
+#define LOGGED (1UL << 34)
 #define LOG_CSUMS                                                                                         \
 	((TLFS_BLOCK_SIZE - sizeof(struct tlfs_log_block) - sizeof(struct tlfs_log_record) -               \
 	  sizeof(struct tlfs_log_csum)) / sizeof(__le32))
@@ -234,7 +235,7 @@ int tlfs_csum_log(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 bnr, u6
 	if (!crc)
 		return -ENOMEM;
 	xa_for_each_range(&fs->csums, index, entry, bnr, bnr + count - 1) {
-		if (!(xa_to_value(entry) & PRESENT))
+		if ((xa_to_value(entry) & (PRESENT | LOGGED)) != PRESENT)
 			continue;
 		if (n && (index != start + n || n == LOG_CSUMS)) {
 			log_run(w, ino, start, crc, n);
@@ -247,6 +248,19 @@ int tlfs_csum_log(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 bnr, u6
 	log_run(w, ino, start, crc, n);
 	kfree(crc);
 	return w->err;
+}
+
+void tlfs_csum_logged(struct tlfs_fs *fs, const struct tlfs_log_record *rec)
+{
+	const struct tlfs_log_csum *x = (const void *)(rec + 1);
+	unsigned int n = (le16_to_cpu(rec->len) - sizeof(*x)) / sizeof(__le32), i;
+	u64 bnr = le64_to_cpu(x->bytenr);
+
+	for (i = 0; i < n; i++) {
+		unsigned long v = PRESENT | le32_to_cpu(x->crc[i]);
+
+		xa_cmpxchg(&fs->csums, bnr + i, xa_mk_value(v), xa_mk_value(v | LOGGED), GFP_NOFS);
+	}
 }
 
 int tlfs_csum_replay(struct tlfs_fs *fs, const struct tlfs_log_record *rec)

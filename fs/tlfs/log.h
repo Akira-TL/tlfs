@@ -22,6 +22,7 @@ void *tlfs_log_add(struct log_writer *w, u16 type, u64 ino, u16 payload);
 int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 first, u64 end);
 int tlfs_csum_log(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 bnr, u64 count);
 int tlfs_csum_replay(struct tlfs_fs *fs, const struct tlfs_log_record *rec);
+void tlfs_csum_logged(struct tlfs_fs *fs, const struct tlfs_log_record *rec);
 int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode);
 int tlfs_namelog_write(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode);
 void tlfs_namelog_logged(struct log_writer *w);
