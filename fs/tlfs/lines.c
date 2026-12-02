@@ -1478,7 +1478,7 @@ static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u6
 
 		memcpy(page_address(page), data + off, n);
 		memset(page_address(page) + n, 0, TLFS_BLOCK_SIZE - n);
-		bio_init(&bio, bdev, &bv, 1, REQ_OP_WRITE);
+		bio_init(&bio, bdev, &bv, 1, REQ_OP_WRITE | REQ_META);
 		bio.bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 		__bio_add_page(&bio, page, TLFS_BLOCK_SIZE, 0);
 		err = submit_bio_wait(&bio);

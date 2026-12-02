@@ -65,7 +65,7 @@ static void check_node(struct scrub *s, u64 bnr, const void *data)
 		if (!scrub_io(fs, s->pages, 1, bnr + copy, REQ_OP_READ) && !memcmp(buf, data, TLFS_BLOCK_SIZE))
 			continue;
 		memcpy(buf, data, TLFS_BLOCK_SIZE);
-		if (writable(fs) && !scrub_io(fs, s->pages, 1, bnr + copy, REQ_OP_WRITE)) {
+		if (writable(fs) && !scrub_io(fs, s->pages, 1, bnr + copy, REQ_OP_WRITE | REQ_META)) {
 			tlfs_err(fs->sb, "block %llu: damaged, rewritten by scrub", bnr + copy);
 			atomic64_inc(&fs->node_fixes);
 		} else {

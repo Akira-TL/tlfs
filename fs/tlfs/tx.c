@@ -22,10 +22,11 @@ static int node_io(struct tlfs_fs *fs, struct buffer_head *bh, u64 at, blk_opf_t
 
 static bool read_copy(struct tlfs_fs *fs, struct buffer_head *bh, u64 bnr)
 {
-	if (fs->node_blocks < 2 || node_io(fs, bh, bnr + 1, REQ_OP_READ) || tlfs_node_read_problem(bh->b_data, bnr))
+	if (fs->node_blocks < 2 || node_io(fs, bh, bnr + 1, REQ_OP_READ | REQ_META) ||
+	    tlfs_node_read_problem(bh->b_data, bnr))
 		return false;
 	set_buffer_uptodate(bh);
-	if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || node_io(fs, bh, bnr, REQ_OP_WRITE))
+	if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || node_io(fs, bh, bnr, REQ_OP_WRITE | REQ_META))
 		tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", bnr);
 	else
 		atomic64_inc(&fs->node_fixes);
@@ -380,7 +381,7 @@ void tlfs_submit_bhs(struct buffer_head **bhs, unsigned int n)
 	blk_start_plug(&plug);
 	for (i = 0; i < n; i++) {
 		mark_buffer_dirty(bhs[i]);
-		write_dirty_buffer(bhs[i], 0);
+		write_dirty_buffer(bhs[i], REQ_META);
 	}
 	blk_finish_plug(&plug);
 }
@@ -574,7 +575,7 @@ static int write_out(struct tlfs_fs *fs, struct tlfs_writeout *w)
 		err = blkdev_issue_flush(fs->sb->s_bdev);
 	if (!err) {
 		mark_buffer_dirty(w->super);
-		err = __sync_dirty_buffer(w->super, REQ_SYNC | REQ_PREFLUSH | REQ_FUA);
+		err = __sync_dirty_buffer(w->super, REQ_SYNC | REQ_PREFLUSH | REQ_FUA | REQ_META);
 	}
 	return err;
 }
