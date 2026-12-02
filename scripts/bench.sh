@@ -5,7 +5,8 @@ suite=${1:-compare}
 [ -f "$root/tests/bench/$suite.sh" ] || { echo "usage: $0 [compare|build|parallel|profile|compress]"; exit 2; }
 out=${TLFS_BENCH_DIR:-$root/logs/bench}/$suite
 mkdir -p "$out"
-TLFS_JOB="$root/tests/bench/$suite.sh" TLFS_FILES="$root/tests/bench/common.sh" TLFS_RUN="$out/run" \
+TLFS_DISCARD="${TLFS_DISCARD:-ignore}" \
+  TLFS_JOB="$root/tests/bench/$suite.sh" TLFS_FILES="$root/tests/bench/common.sh" TLFS_RUN="$out/run" \
   TLFS_SMP="${TLFS_SMP:-4}" bash "$root/scripts/xfstests.sh" >"$out/run.log" 2>&1
 grep -a "^tlfsxfs: bench " "$out/run.log" | awk '
   function median(k,    i, j, x, c) {
