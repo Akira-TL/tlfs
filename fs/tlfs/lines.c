@@ -1061,7 +1061,7 @@ static bool converting(struct tlfs_fs *fs)
 	return !READ_ONCE(fs->shutdown) && !READ_ONCE(fs->stopping);
 }
 
-static int convert_inode(struct inode *inode)
+int tlfs_lines_convert(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage), v, latest = READ_ONCE(TLFS_I(inode)->versions);
@@ -1121,7 +1121,7 @@ void tlfs_lines_work(struct work_struct *work)
 	}
 	mutex_unlock(&fs->branch_lock);
 	for (i = 0; i < n; i++) {
-		err = convert_inode(todo[i]);
+		err = tlfs_lines_convert(todo[i]);
 		if (err && err != -EIO && err != -ENOSPC && err != -EROFS && !READ_ONCE(fs->shutdown) &&
 		    !READ_ONCE(fs->error))
 			tlfs_err(fs->sb, "inode %llu: line conversion failed (%d)", (u64)todo[i]->i_ino, err);
@@ -1291,6 +1291,24 @@ static u64 intro_of(const struct intro *t, u32 n, u64 rec)
 	return lo ? t[lo - 1].version : 0;
 }
 
+static int lines_for_read(struct file *file, u64 lineage, u64 version, struct tlfs_version_item *item)
+{
+	int err = tlfs_lookup_version(TLFS_BR(file_inode(file)), lineage, version, item);
+
+	if (err || (le64_to_cpu(item->flags) & TLFS_VERSION_LINES))
+		return err;
+	err = mnt_want_write_file(file);
+	if (!err) {
+		err = tlfs_lines_convert(file_inode(file));
+		mnt_drop_write_file(file);
+		if (!err)
+			err = tlfs_lookup_version(TLFS_BR(file_inode(file)), lineage, version, item);
+	}
+	if (err && err != -EROFS)
+		return err;
+	return le64_to_cpu(item->flags) & TLFS_VERSION_LINES ? 0 : -ENODATA;
+}
+
 long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 {
 	struct inode *inode = file_inode(file);
@@ -1310,9 +1328,7 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 		return -EFAULT;
 	if (!arg.version || arg.version > READ_ONCE(TLFS_I(inode)->versions))
 		return -ENOENT;
-	err = tlfs_lookup_version(TLFS_BR(file_inode(file)), lineage, arg.version, &item);
-	if (!err && !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
-		err = -ENODATA;
+	err = lines_for_read(file, lineage, arg.version, &item);
 	if (!err)
 		err = tlfs_load_order(TLFS_BR(file_inode(file)), NULL, lineage, arg.version, &o);
 	if (!err)
@@ -1632,7 +1648,7 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	if (!ti->versions || !f->req.base || f->req.base > ti->versions)
 		return -ESTALE;
 	f->base = f->req.base;
-	err = convert_inode(inode);
+	err = tlfs_lines_convert(inode);
 	if (!err)
 		err = line_version(TLFS_BR(f->inode), ti->lineage, ti->versions, &item);
 	if (!err && f->req.base != ti->versions)
@@ -1852,7 +1868,7 @@ static int resolve_ours(struct file *file, const struct tlfs_conflict *h, const 
 	struct tlfs_order o = { 0 };
 	u64 version, group, anchor = le64_to_cpu(h->anchor);
 	u32 start, count = 0, lines = 0;
-	int err = job ? convert_inode(inode) : -ENOMEM;
+	int err = job ? tlfs_lines_convert(inode) : -ENOMEM;
 
 	version = READ_ONCE(TLFS_I(inode)->versions);
 	if (!err)

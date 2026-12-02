@@ -660,6 +660,7 @@ int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 si
 long tlfs_read_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size,
 		     const struct tlfs_read_version_arg *arg);
 void tlfs_lines_queue(struct inode *inode);
+int tlfs_lines_convert(struct inode *inode);
 struct tlfs_lines_arg;
 long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg);
 struct tlfs_edit_arg;

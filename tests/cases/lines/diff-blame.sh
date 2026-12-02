@@ -38,6 +38,11 @@ tlfs-test as 1000 tlfs blame f >/tmp/denied 2>&1 && fail "an unprivileged user r
 chmod 644 f && tlfs-test as 1000 tlfs blame f >/dev/null || fail "a user with read permission was refused"
 seq 1 3000 >big && seq 1 3000 | sed 's/^1500$/middle/' >big && settle || fail "writing a 3000 line file"
 tlfs blame big | sed 's/^[^|]*| //' | cmp - big || fail "blame of a file longer than one page of lines"
+
+seq 1 5 >/tmp/g1 && sed 's/^3$/three/' /tmp/g1 >/tmp/g2 && cp /tmp/g1 g && cp /tmp/g2 g || fail "saving g"
+diff -u /tmp/g1 /tmp/g2 | tail -n +3 >/tmp/want
+tlfs diff g | tail -n +3 | cmp - /tmp/want || fail "diff right after a save, before the background conversion"
+tlfs blame g | sed 's/^[^|]*| //' | cmp - /tmp/g2 || fail "blame right after a save"
 awk 'NR % 5 == 0 { print "x" $0; next } { print }' big >/tmp/big3 && cat /tmp/big3 >big && settle ||
 	fail "rewriting every fifth line"
 from_v1=$(tlfs blame big | awk '{ split($0, p, "|"); split(p[1], w, " ") } w[1] == "v1" { c++ } END { print c }')

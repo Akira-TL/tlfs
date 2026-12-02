@@ -662,9 +662,9 @@ static void merge_text(struct plan *p, const struct action *a, struct source *s,
 {
 	char *text = read_text(target->i_sb, &s->runs);
 	char *base = IS_ERR(text) ? ERR_CAST(text) : read_text(target->i_sb, &s->base);
-	u64 v = IS_ERR(base) ? 0 : version_with(target, base, s->base.size);
+	int err = PTR_ERR_OR_ZERO(base) ?: tlfs_lines_convert(target);
+	u64 v = err ? 0 : version_with(target, base, s->base.size);
 	u32 found = 0;
-	int err = PTR_ERR_OR_ZERO(base);
 
 	if (!err)
 		err = v ? tlfs_merge_text(target, v, text, s->runs.size, &found) : -ENOENT;
