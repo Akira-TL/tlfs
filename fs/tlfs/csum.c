@@ -34,8 +34,10 @@ static void note(struct tlfs_fs *fs, u64 bnr, unsigned long value)
 
 	xa_lock(&fs->csums);
 	old = __xa_store(&fs->csums, bnr, xa_mk_value(value), GFP_NOFS);
-	if (!xa_is_err(old))
+	if (!xa_is_err(old) && (value & PRESENT))
 		__xa_set_mark(&fs->csums, bnr, UNLOGGED);
+	else if (!xa_is_err(old))
+		__xa_clear_mark(&fs->csums, bnr, UNLOGGED);
 	xa_unlock(&fs->csums);
 	if (xa_is_err(old))
 		tlfs_abort(fs, -ENOMEM);
