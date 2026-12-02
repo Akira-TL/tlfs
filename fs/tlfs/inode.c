@@ -700,7 +700,10 @@ static int defer_delete(struct tlfs_op *op, struct inode *inode)
 static int delete_items(struct inode *inode)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
+	int err = S_ISDIR(inode->i_mode) ? tlfs_release_graves(inode) : 0;
+
+	if (!err)
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 
 	if (err)
 		return err;

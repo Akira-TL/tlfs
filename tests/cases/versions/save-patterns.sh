@@ -39,6 +39,17 @@ expect_eq "$(tlfs log d/f | wc -l)" "7" "history of a deleted file after remount
 want d/f 6 s
 check "recreating after remount"
 
+history() { sync && tlfs df . | awk '/limit/ { print $2 }'; }
+before=$(history)
+mkdir -p tree/sub || fail "mkdir tree failed"
+for i in $(seq 1 40); do
+	head -c 65536 /dev/urandom >tree/sub/f$i && head -c 65536 /dev/urandom >tree/sub/f$i || fail "saving tree/sub/f$i"
+done
+expect_eq "$(tlfs log tree/sub/f40 | wc -l)" "2" "versions in the tree"
+rm -rf tree || fail "removing the tree failed"
+expect_eq "$(history)" "$before" "history after removing a tree with versioned files"
+check "removing a tree"
+
 echo one >k && echo two >k || fail "saving k failed"
 tlfs-test fsync k || fail "fsync of k failed"
 rm k && echo three >k || fail "recreating k failed"

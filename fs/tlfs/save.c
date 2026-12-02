@@ -5,6 +5,8 @@
 
 #include "tlfs.h"
 
+#define TLFS_GRAVE_BATCH 16
+
 struct tlfs_moved {
 	struct list_head link;
 	unsigned long when;
@@ -125,6 +127,46 @@ static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
 	if (err)
 		return err == -ENOENT ? 0 : err;
 	return tlfs_op_delete_inode(op, ino, le64_to_cpu(it.lineage), true);
+}
+
+static int release_batch(struct tlfs_op *op, struct inode *dir, struct tlfs_key *after)
+{
+	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
+	struct tlfs_key key;
+	u16 size;
+	int n, err;
+
+	for (n = 0; n < TLFS_GRAVE_BATCH; n++) {
+		err = tlfs_op_next(op, after, &key, buf, sizeof(buf), &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != dir->i_ino || key.type != TLFS_GRAVE_KEY)))
+			return 0;
+		if (err)
+			return err;
+		*after = key;
+		err = tlfs_op_delete(op, &key);
+		if (!err && size >= sizeof(struct tlfs_grave))
+			err = release_retired(op, dir->i_sb, le64_to_cpu(((struct tlfs_grave *)buf)->ino));
+		if (err)
+			return err;
+	}
+	return 1;
+}
+
+int tlfs_release_graves(struct inode *dir)
+{
+	struct tlfs_key after = { dir->i_ino, TLFS_GRAVE_KEY - 1, ~0ULL };
+	struct tlfs_op op;
+	int more;
+
+	do {
+		more = tlfs_op_begin_shared(TLFS_BR(dir), &op, dir, NULL);
+		if (more)
+			return more;
+		more = release_batch(&op, dir, &after);
+		more = tlfs_op_end(&op, min(more, 0)) ?: more;
+	} while (more > 0);
+	return more;
 }
 
 static bool worth_keeping(struct tlfs_op *op, struct inode *inode)

@@ -782,6 +782,7 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
 bool tlfs_fresh(struct inode *inode);
 int tlfs_retire(struct inode *inode);
+int tlfs_release_graves(struct inode *dir);
 int tlfs_zero_eof(struct inode *inode, loff_t old, loff_t upto);
 long tlfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len);
 loff_t tlfs_llseek(struct file *file, loff_t offset, int whence);
