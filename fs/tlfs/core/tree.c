@@ -268,10 +268,12 @@ static void first_key(const void *block, struct tlfs_key *key)
 		memset(key, 0, sizeof(*key));
 }
 
-static unsigned int split_point(const struct leaf *l)
+static unsigned int split_point(const struct leaf *l, unsigned int slot)
 {
 	unsigned int i, half = leaf_bytes(l) / 2, bytes = 0;
 
+	if (slot + 1 == l->n)
+		return slot;
 	for (i = 0; i + 1 < l->n; i++) {
 		bytes += sizeof(struct tlfs_item) + l->e[i].size;
 		if (bytes >= half)
@@ -280,7 +282,7 @@ static unsigned int split_point(const struct leaf *l)
 	return l->n - 1;
 }
 
-static int store_leaf(const struct tx *tx, void *block, struct leaf *l, struct change *out)
+static int store_leaf(const struct tx *tx, void *block, struct leaf *l, unsigned int slot, struct change *out)
 {
 	void *right, *right_handle;
 	unsigned int cut;
@@ -293,7 +295,7 @@ static int store_leaf(const struct tx *tx, void *block, struct leaf *l, struct c
 		first_key(block, &out->first);
 		return 0;
 	}
-	cut = split_point(l);
+	cut = split_point(l, slot);
 	err = new_node(tx, 0, &out->right, &right, &right_handle);
 	if (err)
 		return err;
@@ -524,7 +526,7 @@ static int leaf_split_insert(const struct tx *tx, void *block, unsigned int slot
 	memmove(l->e + slot + 1, l->e + slot, (l->n - slot) * sizeof(l->e[0]));
 	l->e[slot] = (struct entry){ *rq->key, rq->size, rq->data };
 	l->n++;
-	err = store_leaf(tx, block, l, out);
+	err = store_leaf(tx, block, l, slot, out);
 	tlfs_free(l);
 	return err;
 }
