@@ -12,6 +12,18 @@ pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-de
 sudo debootstrap --variant=minbase --components=main,universe --include=$pkgs noble root https://mirrors.tuna.tsinghua.edu.cn/ubuntu
 ```
 
+真实场景（`scripts/scenarios.sh`）另外要在根目录里装 git、PostgreSQL 与编译依赖，并放进源码包，装完重建根镜像：
+
+```bash
+printf '#!/bin/sh\nexit 101\n' | sudo tee root/usr/sbin/policy-rc.d && sudo chmod +x root/usr/sbin/policy-rc.d
+sudo cp /etc/resolv.conf root/etc/resolv.conf && sudo mount -t proc proc root/proc
+sudo chroot root env DEBIAN_FRONTEND=noninteractive apt-get install -y git postgresql postgresql-contrib flex bison libelf-dev zlib1g-dev bc cpio libssl-dev
+sudo umount root/proc && sudo mkdir -p root/opt/src
+curl -L -o /tmp/git.tar.gz https://github.com/git/git/archive/refs/tags/v2.47.1.tar.gz && sudo cp /tmp/git.tar.gz root/opt/src/
+sudo tar -C <内核源码的上一级> --exclude=<目录名>/.git -czf root/opt/src/linux.tar.gz <目录名>
+../../tlfs/scripts/xfstests.sh image
+```
+
 2. 在 tlfs 仓库根目录执行 `scripts/xfstests.sh setup`：拉取 xfstests 上游源码（已有则复用），打上 `tests/xfstests/tlfs.patch`，复制进根文件系统并在 chroot 里编译，建测试用户 `fsgqa`、`fsgqa2`、`123456-fsgqa`，放入测试机启动脚本，最后打成 `logs/xfstests/root.img`。改了补丁或启动脚本后重跑这一步。只改了根目录里的其他内容（如补装软件包、构建基准的 `/opt/bench`）时，`scripts/xfstests.sh image` 只重建根镜像，不重编 xfstests。
 
 ## 运行

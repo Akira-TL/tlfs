@@ -53,7 +53,7 @@ run() {
   cp "$root"/tests/xfstests/tlfs/* "$run/payload/opt/xfstests/tests/tlfs/"
   env | grep -E "^TLFS_(REPLAY|FSX|FUZZ|STRESS)_" | sed "s/^/export /" >"$run/payload/opt/tlfs/env" || true
   tar -C "$run/payload" -cf "$run/payload.tar" .
-  truncate -s 4G "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
+  truncate -s "${TLFS_DISK_SIZE:-4G}" "$run/test.img" "$run/scratch.img" "$run/logwrites.img"
   truncate -s 256M "$run/results.tar"
   local start; start=$(date +%s)
   timeout --foreground "${TLFS_TIMEOUT:-600}" qemu-system-x86_64 \
