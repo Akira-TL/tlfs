@@ -9,7 +9,7 @@
 #define GROUP_MASK ((u64)TLFS_CSUM_PER_ITEM - 1)
 #define PRESENT TLFS_CSUM_PRESENT
 #define CLEARED (1UL << 33)
-#define LOGGED (1UL << 34)
+#define UNLOGGED XA_MARK_0
 #define LOG_CSUMS                                                                                         \
 	((TLFS_BLOCK_SIZE - sizeof(struct tlfs_log_block) - sizeof(struct tlfs_log_record) -               \
 	  sizeof(struct tlfs_log_csum)) / sizeof(__le32))
@@ -30,7 +30,14 @@ static u32 block_crc(struct folio *folio, size_t offset)
 
 static void note(struct tlfs_fs *fs, u64 bnr, unsigned long value)
 {
-	if (xa_is_err(xa_store(&fs->csums, bnr, xa_mk_value(value), GFP_NOFS)))
+	void *old;
+
+	xa_lock(&fs->csums);
+	old = __xa_store(&fs->csums, bnr, xa_mk_value(value), GFP_NOFS);
+	if (!xa_is_err(old))
+		__xa_set_mark(&fs->csums, bnr, UNLOGGED);
+	xa_unlock(&fs->csums);
+	if (xa_is_err(old))
 		tlfs_abort(fs, -ENOMEM);
 }
 
@@ -223,7 +230,8 @@ static void log_run(struct log_writer *w, u64 ino, u64 bnr, const u32 *crc, unsi
 
 int tlfs_csum_log(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 bnr, u64 count)
 {
-	unsigned long index = bnr;
+	XA_STATE(xas, &fs->csums, bnr);
+	unsigned long index;
 	unsigned int n = 0;
 	u64 start = bnr;
 	void *entry;
@@ -234,17 +242,23 @@ int tlfs_csum_log(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 bnr, u6
 	crc = kmalloc_array(LOG_CSUMS, sizeof(*crc), GFP_NOFS);
 	if (!crc)
 		return -ENOMEM;
-	xa_for_each_range(&fs->csums, index, entry, bnr, bnr + count - 1) {
-		if ((xa_to_value(entry) & (PRESENT | LOGGED)) != PRESENT)
+	rcu_read_lock();
+	xas_for_each_marked(&xas, entry, bnr + count - 1, UNLOGGED) {
+		if (xas_retry(&xas, entry) || !(xa_to_value(entry) & PRESENT))
 			continue;
+		index = xas.xa_index;
 		if (n && (index != start + n || n == LOG_CSUMS)) {
+			xas_pause(&xas);
+			rcu_read_unlock();
 			log_run(w, ino, start, crc, n);
+			rcu_read_lock();
 			n = 0;
 		}
 		if (!n)
 			start = index;
 		crc[n++] = (u32)xa_to_value(entry);
 	}
+	rcu_read_unlock();
 	log_run(w, ino, start, crc, n);
 	kfree(crc);
 	return w->err;
@@ -257,9 +271,12 @@ void tlfs_csum_logged(struct tlfs_fs *fs, const struct tlfs_log_record *rec)
 	u64 bnr = le64_to_cpu(x->bytenr);
 
 	for (i = 0; i < n; i++) {
-		unsigned long v = PRESENT | le32_to_cpu(x->crc[i]);
+		void *v = xa_mk_value(PRESENT | le32_to_cpu(x->crc[i]));
 
-		xa_cmpxchg(&fs->csums, bnr + i, xa_mk_value(v), xa_mk_value(v | LOGGED), GFP_NOFS);
+		xa_lock(&fs->csums);
+		if (xa_load(&fs->csums, bnr + i) == v)
+			__xa_clear_mark(&fs->csums, bnr + i, UNLOGGED);
+		xa_unlock(&fs->csums);
 	}
 }
 
