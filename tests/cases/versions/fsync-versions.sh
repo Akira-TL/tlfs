@@ -14,4 +14,10 @@ expect_eq "$(tlfs log "$MNT/g" | wc -l)" "1" "no version from the fsync itself"
 : >>"$MNT/g" && settle || fail "closing g after the remount"
 expect_eq "$(tlfs log "$MNT/g" | wc -l)" "2" "content written before the shutdown sealed on the next close"
 expect_eq "$(tlfs cat -v 2 "$MNT/g" | tr '\n' ' ')" "one two " "second version holds the synced content"
+dd if=/dev/urandom of="$MNT/h" bs=4096 count=256 2>/dev/null && cp "$MNT/h" /tmp/h1 && settle ||
+	fail "first save of h"
+tlfs-test sync-rewrite "$MNT/h" 200 && cp "$MNT/h" /tmp/h2 || fail "rewriting h with fsync in one open"
+tlfs-test shutdown "$MNT" 2 && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount after rewriting h"
+cmp "$MNT/h" /tmp/h2 || fail "h after replaying the rewrites"
+tlfs cat -v 1 "$MNT/h" | cmp - /tmp/h1 || fail "first version of h after replaying the rewrites"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }

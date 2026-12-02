@@ -69,6 +69,7 @@ static void free_writer(struct log_writer *w)
 		iput(w->held[--w->nheld]);
 	kfree(w->held);
 	kfree(w->ops);
+	kfree(w->stamps);
 }
 
 static bool past_extents(int err, const struct tlfs_key *key, u64 ino)
@@ -278,44 +279,6 @@ static int apply_inline(struct tlfs_op *op, u64 oid, const u8 *payload, u16 len)
 	return err;
 }
 
-static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode, u64 from)
-{
-	u64 v, lineage = TLFS_I(inode)->lineage;
-	int err = 0;
-
-	for (v = from; lineage && v <= TLFS_I(inode)->versions && !err; v++) {
-		struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v };
-		struct tlfs_log_version *rec;
-		u64 history;
-		u16 size;
-
-		rec = tlfs_log_add(w, TLFS_LOG_VERSION, lineage, sizeof(*rec));
-		if (!rec)
-			return w->err;
-		rec->version = cpu_to_le64(v);
-		err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &w->br->tree.root, &key, &rec->item,
-				       sizeof(rec->item), &size);
-		if (err == -ENOENT) {
-			w->err = 0;
-			drop_last_record(w, sizeof(*rec));
-			err = 0;
-			continue;
-		}
-		if (!err && size != sizeof(rec->item))
-			err = -EUCLEAN;
-		if (err)
-			break;
-		history = le64_to_cpu(rec->item.history);
-		if (!history)
-			continue;
-		tlfs_log_add(w, TLFS_LOG_DROP_EXTENTS, history, 0);
-		err = w->err ?: tlfs_log_extents(fs, w, history, 0, U64_MAX);
-		if (!err)
-			err = log_inline(fs, w, history);
-	}
-	return err;
-}
-
 struct changed_keys {
 	struct xarray keys;
 	atomic_long_t stamp;
@@ -363,13 +326,6 @@ void tlfs_log_forget_extents(struct tlfs_branch *br)
 	xa_destroy(&br->ext_changed);
 }
 
-static long changed_stamp(struct tlfs_branch *br, u64 ino)
-{
-	struct changed_keys *d = xa_load(&br->ext_changed, ino);
-
-	return d ? atomic_long_read(&d->stamp) & LONG_MAX : 0;
-}
-
 static void changed_logged(struct tlfs_branch *br, u64 ino, long stamp)
 {
 	struct changed_keys *d = xa_load(&br->ext_changed, ino);
@@ -403,31 +359,92 @@ static int log_range(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 firs
 	return tlfs_log_extents(fs, w, ino, first, end);
 }
 
-static int log_changed_extents(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode)
+static int note_stamp(struct log_writer *w, u64 oid, long stamp)
 {
-	struct changed_keys *d = xa_load(&w->br->ext_changed, inode->i_ino);
-	u64 ino = inode->i_ino, first = 0, end = 0;
+	if (w->nstamps == w->cap_stamps) {
+		unsigned int cap = w->cap_stamps ? w->cap_stamps * 2 : 8;
+		struct log_stamp *stamps = krealloc(w->stamps, cap * sizeof(*stamps), GFP_NOFS);
+
+		if (!stamps)
+			return -ENOMEM;
+		w->stamps = stamps;
+		w->cap_stamps = cap;
+	}
+	w->stamps[w->nstamps++] = (struct log_stamp){ oid, stamp };
+	return 0;
+}
+
+static int log_changed_extents(struct tlfs_fs *fs, struct log_writer *w, u64 oid)
+{
+	struct changed_keys *d = xa_load(&w->br->ext_changed, oid);
+	u64 first = 0, end = 0;
 	unsigned long key;
-	int err = 0;
+	int err;
 	void *v;
 
 	if (!d || xa_empty(&d->keys))
 		return 0;
 	if (tlfs_set_feature(fs, &fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_LOG_RANGE))
 		return -EAGAIN;
+	err = note_stamp(w, oid, atomic_long_read(&d->stamp) & LONG_MAX);
 	xa_for_each(&d->keys, key, v) {
-		if (end && next_extent_key(fs, w, ino, end) >= key) {
+		if (err)
+			return err;
+		if (end && next_extent_key(fs, w, oid, end) >= key) {
 			end = key + 1;
 			continue;
 		}
 		if (end)
-			err = log_range(fs, w, ino, first, end);
-		if (err)
-			return err;
+			err = log_range(fs, w, oid, first, end);
 		first = key;
 		end = key + 1;
 	}
-	return log_range(fs, w, ino, first, end);
+	return err ?: log_range(fs, w, oid, first, end);
+}
+
+static void stamps_logged(struct log_writer *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < w->nstamps; i++)
+		changed_logged(w->br, w->stamps[i].oid, w->stamps[i].stamp);
+}
+
+static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode, u64 from)
+{
+	u64 v, lineage = TLFS_I(inode)->lineage;
+	int err = 0;
+
+	for (v = from; lineage && v <= TLFS_I(inode)->versions && !err; v++) {
+		struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v };
+		struct tlfs_log_version *rec;
+		u64 history;
+		u16 size;
+
+		rec = tlfs_log_add(w, TLFS_LOG_VERSION, lineage, sizeof(*rec));
+		if (!rec)
+			return w->err;
+		rec->version = cpu_to_le64(v);
+		err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &w->br->tree.root, &key, &rec->item,
+				       sizeof(rec->item), &size);
+		if (err == -ENOENT) {
+			w->err = 0;
+			drop_last_record(w, sizeof(*rec));
+			err = 0;
+			continue;
+		}
+		if (!err && size != sizeof(rec->item))
+			err = -EUCLEAN;
+		if (err)
+			break;
+		history = le64_to_cpu(rec->item.history);
+		if (!history)
+			continue;
+		err = log_changed_extents(fs, w, history);
+		if (!err)
+			err = log_inline(fs, w, history);
+	}
+	return err;
 }
 
 int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode)
@@ -440,7 +457,7 @@ int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode 
 	if (changed && !w->err)
 		w->err = log_versions(fs, w, inode, xa_to_value(changed));
 	if (!w->err && S_ISREG(inode->i_mode))
-		w->err = log_changed_extents(fs, w, inode) ?: log_inline(fs, w, inode->i_ino);
+		w->err = log_changed_extents(fs, w, inode->i_ino) ?: log_inline(fs, w, inode->i_ino);
 	return w->err;
 }
 
@@ -467,7 +484,6 @@ static int log_inode(struct inode *inode)
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { .br = TLFS_BR(inode) };
 	void *changed;
-	long stamp;
 	u64 head;
 	int err;
 
@@ -486,7 +502,6 @@ static int log_inode(struct inode *inode)
 	if (err && err != -EAGAIN)
 		w.err = err;
 	changed = xa_load(&w.br->vers_changed, inode->i_ino);
-	stamp = changed_stamp(w.br, inode->i_ino);
 	if (err != -EAGAIN)
 		err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
 	up_write(&w.br->tree.lock);
@@ -507,7 +522,7 @@ static int log_inode(struct inode *inode)
 		fs->log_seq++;
 		fs->log_head = head;
 		tlfs_namelog_logged(&w);
-		changed_logged(w.br, inode->i_ino, stamp);
+		stamps_logged(&w);
 		mark_logged_csums(fs, &w);
 		if (changed)
 			xa_cmpxchg(&w.br->vers_changed, inode->i_ino, changed, xa_mk_value(TLFS_I(inode)->versions),

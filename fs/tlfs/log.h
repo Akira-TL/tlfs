@@ -4,6 +4,11 @@
 
 #include "tlfs.h"
 
+struct log_stamp {
+	u64 oid;
+	long stamp;
+};
+
 struct log_writer {
 	struct tlfs_branch *br;
 	u8 **blocks;
@@ -15,6 +20,9 @@ struct log_writer {
 	unsigned int nheld;
 	void **ops;
 	unsigned int nops;
+	struct log_stamp *stamps;
+	unsigned int nstamps;
+	unsigned int cap_stamps;
 	int err;
 };
 

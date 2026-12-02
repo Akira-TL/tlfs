@@ -676,6 +676,27 @@ static int osync_write(int argc, char **argv)
 	return 0;
 }
 
+static int sync_rewrite(int argc, char **argv)
+{
+	int fd = argc == 4 ? open(argv[2], O_RDWR) : -1;
+	long count = argc == 4 ? atol(argv[3]) : 0, blocks;
+	struct stat st;
+	char buf[4096];
+
+	if (argc != 4)
+		return 2;
+	if (fd < 0 || fstat(fd, &st))
+		return fail("open %s", argv[2]);
+	blocks = st.st_size / 4096;
+	for (long i = 0; i < count && blocks; i++) {
+		memset(buf, (int)(i & 0xff), sizeof(buf));
+		if (pwrite(fd, buf, sizeof(buf), (i * 37 % blocks) * 4096) != sizeof(buf) || fsync(fd))
+			return fail("rewrite %s", argv[2]);
+	}
+	close(fd);
+	return 0;
+}
+
 static int falloc_cmd(int argc, char **argv)
 {
 	int fd = argc == 6 ? open(argv[2], O_RDWR) : -1;
@@ -1003,6 +1024,8 @@ int main(int argc, char **argv)
 		return flags_cmd(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "tmpfile"))
 		return tmpfile_cmd(argc, argv);
+	if (argc >= 2 && !strcmp(argv[1], "sync-rewrite"))
+		return sync_rewrite(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "falloc"))
 		return falloc_cmd(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "osync"))
