@@ -1081,7 +1081,7 @@ void tlfs_lines_queue(struct inode *inode)
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 
 	if (!S_ISREG(inode->i_mode) || IS_ENCRYPTED(inode) || i_size_read(inode) > READ_ONCE(fs->lines_max) ||
-	    READ_ONCE(fs->stopping) || tlfs_no_history(inode))
+	    READ_ONCE(TLFS_I(inode)->versions) < 2 || READ_ONCE(fs->stopping) || tlfs_no_history(inode))
 		return;
 	if (!xa_is_err(xa_store(&TLFS_BR(inode)->lines_pending, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
 		queue_delayed_work(system_unbound_wq, &fs->lines_work, TLFS_LINES_DELAY);
