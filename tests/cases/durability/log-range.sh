@@ -1,6 +1,19 @@
 . /lib.sh
 fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" || fail "mount failed"
+i=0
+while [ $i -lt 512 ]; do
+	dd if=/dev/urandom of=g bs=4096 seek=$((i * 2)) count=1 conv=notrunc 2>/dev/null || fail "writing g"
+	i=$((i + 1))
+done
+sync && i=0
+while [ $i -lt 40 ]; do
+	dd if=/dev/urandom of=g bs=4096 seek=$((i * 24)) count=1 conv=notrunc 2>/dev/null || fail "rewriting g"
+	i=$((i + 1))
+done
+tlfs-test fsync g || fail "syncing scattered rewrites of g"
+logged=$(tlfs-debug dump-log "$DISK" | grep -c "^  extent $(stat -c %i g):")
+[ "$logged" -le 120 ] || fail "logged $logged extents of g for 40 scattered rewrites"
 dd if=/dev/urandom of=/tmp/model bs=4096 count=1024 2>/dev/null && cp /tmp/model f && sync || fail "writing f"
 put() {
 	dd if=/dev/urandom of=/tmp/chunk bs=4096 count="$2" 2>/dev/null &&

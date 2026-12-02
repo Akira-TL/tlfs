@@ -316,120 +316,118 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 	return err;
 }
 
-#define LOG_SPANS 16
-
-struct log_spans {
-	unsigned int n;
-	u64 seq;
-	struct {
-		u64 first;
-		u64 end;
-	} s[LOG_SPANS];
+struct changed_keys {
+	struct xarray keys;
+	atomic_long_t stamp;
 };
 
-static void spans_add(struct log_spans *d, u64 k)
+static struct changed_keys *changed_of(struct tlfs_branch *br, u64 ino)
 {
-	unsigned int i = 0;
+	struct changed_keys *d = xa_load(&br->ext_changed, ino), *old;
 
-	d->seq++;
-	while (i < d->n && d->s[i].end < k)
-		i++;
-	if (i < d->n && d->s[i].first <= k + 1) {
-		d->s[i].first = min(d->s[i].first, k);
-		d->s[i].end = max(d->s[i].end, k + 1);
-		if (i + 1 < d->n && d->s[i + 1].first <= d->s[i].end) {
-			d->s[i].end = max(d->s[i].end, d->s[i + 1].end);
-			memmove(&d->s[i + 1], &d->s[i + 2], (--d->n - i - 1) * sizeof(d->s[0]));
-		}
-		return;
-	}
-	if (d->n == LOG_SPANS) {
-		i = i == d->n || (i && k - d->s[i - 1].end < d->s[i].first - k) ? i - 1 : i;
-		d->s[i].first = min(d->s[i].first, k);
-		d->s[i].end = max(d->s[i].end, k + 1);
-		return;
-	}
-	memmove(&d->s[i + 1], &d->s[i], (d->n - i) * sizeof(d->s[0]));
-	d->s[i].first = k;
-	d->s[i].end = k + 1;
-	d->n++;
+	if (d)
+		return d;
+	d = kzalloc(sizeof(*d), GFP_NOFS);
+	if (!d)
+		return NULL;
+	xa_init(&d->keys);
+	old = xa_cmpxchg(&br->ext_changed, ino, NULL, d, GFP_NOFS);
+	if (!old)
+		return d;
+	kfree(d);
+	return xa_is_err(old) ? NULL : old;
 }
 
 void tlfs_log_note_extent(struct tlfs_branch *br, const struct tlfs_key *key)
 {
-	struct log_spans *d, *fresh = NULL;
+	struct changed_keys *d;
+	void *stamp;
 
 	if (key->type != TLFS_EXTENT_KEY)
 		return;
-	if (!xa_load(&br->ext_changed, key->objectid))
-		fresh = kzalloc(sizeof(*fresh), GFP_NOFS);
-	xa_lock(&br->ext_changed);
-	d = xa_load(&br->ext_changed, key->objectid);
-	if (!d && fresh) {
-		d = __xa_cmpxchg(&br->ext_changed, key->objectid, NULL, fresh, GFP_NOFS);
-		if (xa_is_err(d))
-			d = NULL;
-		else if (!d)
-			swap(d, fresh);
-	}
-	if (d)
-		spans_add(d, key->offset);
-	else
+	d = changed_of(br, key->objectid);
+	stamp = d ? xa_mk_value(atomic_long_inc_return(&d->stamp) & LONG_MAX) : NULL;
+	if (!d || xa_is_err(xa_store(&d->keys, key->offset, stamp, GFP_NOFS)))
 		br->fs->names_lost = true;
-	xa_unlock(&br->ext_changed);
-	kfree(fresh);
 }
 
 void tlfs_log_forget_extents(struct tlfs_branch *br)
 {
+	struct changed_keys *d;
 	unsigned long ino;
-	void *d;
 
-	xa_for_each(&br->ext_changed, ino, d)
+	xa_for_each(&br->ext_changed, ino, d) {
+		xa_destroy(&d->keys);
 		kfree(d);
+	}
 	xa_destroy(&br->ext_changed);
 }
 
-static u64 spans_seq(struct tlfs_branch *br, u64 ino)
+static long changed_stamp(struct tlfs_branch *br, u64 ino)
 {
-	struct log_spans *d = xa_load(&br->ext_changed, ino);
+	struct changed_keys *d = xa_load(&br->ext_changed, ino);
 
-	return d ? d->seq : 0;
+	return d ? atomic_long_read(&d->stamp) & LONG_MAX : 0;
 }
 
-static void spans_logged(struct tlfs_branch *br, u64 ino, u64 seq)
+static void changed_logged(struct tlfs_branch *br, u64 ino, long stamp)
 {
-	struct log_spans *d;
+	struct changed_keys *d = xa_load(&br->ext_changed, ino);
+	unsigned long key;
+	void *v;
 
-	xa_lock(&br->ext_changed);
-	d = xa_load(&br->ext_changed, ino);
-	if (d && d->seq == seq)
-		__xa_erase(&br->ext_changed, ino);
-	else
-		d = NULL;
-	xa_unlock(&br->ext_changed);
-	kfree(d);
+	if (!d)
+		return;
+	xa_for_each(&d->keys, key, v)
+		if (xa_to_value(v) <= stamp)
+			xa_cmpxchg(&d->keys, key, v, NULL, GFP_NOFS);
+}
+
+static u64 next_extent_key(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 from)
+{
+	struct tlfs_key after = extents_from(ino, from), key;
+	struct tlfs_zextent z;
+	u16 size;
+	int err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
+
+	return (err && err != -EOVERFLOW) || key.objectid != ino || key.type != TLFS_EXTENT_KEY ? U64_MAX : key.offset;
+}
+
+static int log_range(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 first, u64 end)
+{
+	struct tlfs_log_range *range = tlfs_log_add(w, TLFS_LOG_DROP_RANGE, ino, sizeof(*range));
+
+	if (!range)
+		return w->err;
+	*range = (struct tlfs_log_range){ cpu_to_le64(first), cpu_to_le64(end) };
+	return tlfs_log_extents(fs, w, ino, first, end);
 }
 
 static int log_changed_extents(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode)
 {
-	struct log_spans *d = xa_load(&w->br->ext_changed, inode->i_ino);
-	struct tlfs_log_range *range;
-	unsigned int i;
+	struct changed_keys *d = xa_load(&w->br->ext_changed, inode->i_ino);
+	u64 ino = inode->i_ino, first = 0, end = 0;
+	unsigned long key;
 	int err = 0;
+	void *v;
 
-	if (!d)
+	if (!d || xa_empty(&d->keys))
 		return 0;
 	if (tlfs_set_feature(fs, &fs->super.feature_incompat, TLFS_FEATURE_INCOMPAT_LOG_RANGE))
 		return -EAGAIN;
-	for (i = 0; i < d->n && !err; i++) {
-		range = tlfs_log_add(w, TLFS_LOG_DROP_RANGE, inode->i_ino, sizeof(*range));
-		if (!range)
-			return w->err;
-		*range = (struct tlfs_log_range){ cpu_to_le64(d->s[i].first), cpu_to_le64(d->s[i].end) };
-		err = tlfs_log_extents(fs, w, inode->i_ino, d->s[i].first, d->s[i].end);
+	xa_for_each(&d->keys, key, v) {
+		if (end && next_extent_key(fs, w, ino, end) >= key) {
+			end = key + 1;
+			continue;
+		}
+		if (end)
+			err = log_range(fs, w, ino, first, end);
+		if (err)
+			return err;
+		first = key;
+		end = key + 1;
 	}
-	return err;
+	return log_range(fs, w, ino, first, end);
 }
 
 int tlfs_log_inode_state(struct tlfs_fs *fs, struct log_writer *w, struct inode *inode)
@@ -469,7 +467,8 @@ static int log_inode(struct inode *inode)
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { .br = TLFS_BR(inode) };
 	void *changed;
-	u64 head, seq;
+	long stamp;
+	u64 head;
 	int err;
 
 	if (w.br->fresh)
@@ -487,7 +486,7 @@ static int log_inode(struct inode *inode)
 	if (err && err != -EAGAIN)
 		w.err = err;
 	changed = xa_load(&w.br->vers_changed, inode->i_ino);
-	seq = spans_seq(w.br, inode->i_ino);
+	stamp = changed_stamp(w.br, inode->i_ino);
 	if (err != -EAGAIN)
 		err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
 	up_write(&w.br->tree.lock);
@@ -508,7 +507,7 @@ static int log_inode(struct inode *inode)
 		fs->log_seq++;
 		fs->log_head = head;
 		tlfs_namelog_logged(&w);
-		spans_logged(w.br, inode->i_ino, seq);
+		changed_logged(w.br, inode->i_ino, stamp);
 		mark_logged_csums(fs, &w);
 		if (changed)
 			xa_cmpxchg(&w.br->vers_changed, inode->i_ino, changed, xa_mk_value(TLFS_I(inode)->versions),
