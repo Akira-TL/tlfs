@@ -175,7 +175,7 @@ static int write_super(int fd, const struct layout *l, const struct options *o)
 	sb->magic = cpu_to_le32(TLFS_SUPER_MAGIC);
 	sb->version = cpu_to_le32(TLFS_VERSION);
 	sb->feature_compat = cpu_to_le64(TLFS_FEATURE_COMPAT_TRANSID);
-	sb->feature_ro_compat = cpu_to_le64(TLFS_FEATURE_RO_COMPAT_BACKREFS);
+	sb->feature_ro_compat = cpu_to_le64(TLFS_FEATURE_RO_COMPAT_BACKREFS | TLFS_FEATURE_RO_COMPAT_ACL_MARK);
 	sb->feature_incompat = cpu_to_le64(INCOMPAT);
 	sb->block_size = cpu_to_le32(TLFS_BLOCK_SIZE);
 	sb->generation = cpu_to_le64(1);

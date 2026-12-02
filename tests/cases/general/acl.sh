@@ -52,4 +52,12 @@ chown 1000 p && tlfs-test as 1000 tlfs acl set -l 3 everyone::r p 2>/dev/null &&
 tlfs acl drop f && as 1001 cat f && expect_eq "$(tlfs acl get f)" "no access control list" "drop" ||
 	fail "dropping the list failed"
 check "system level and drop"
+
+echo c >c && chmod 600 c && tlfs acl set owner::rw everyone:: user:1001:r c && tlfs-test fsync c &&
+	tlfs acl drop d/n && tlfs-test fsync d/n || fail "changing lists before the shutdown"
+cd / && tlfs-test shutdown "$MNT" 2 && umount "$MNT" && mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" ||
+	fail "remount after the shutdown"
+as 1001 cat c || fail "a list set before fsync was lost in the shutdown"
+expect_eq "$(tlfs acl get d/n)" "no access control list" "a list dropped before fsync after the shutdown"
+check "lists across a shutdown"
 cd / && umount "$MNT" || fail "umount failed"

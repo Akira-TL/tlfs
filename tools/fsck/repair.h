@@ -25,6 +25,7 @@ enum fix_kind {
 	FIX_FORGET_HISTORY,
 	FIX_INLINE_SIZE,
 	FIX_VERSIONS,
+	FIX_ACL_MARK,
 };
 
 struct fix {

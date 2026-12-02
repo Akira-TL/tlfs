@@ -103,6 +103,9 @@ static int fix_inode(struct image *img, const struct fix *f)
 	case FIX_ORPHAN:
 		it.nlink = 0;
 		break;
+	case FIX_ACL_MARK:
+		it.state = f->size ? it.state | cpu_to_le64(TLFS_INODE_ACL) : it.state & ~cpu_to_le64(TLFS_INODE_ACL);
+		break;
 	default:
 		it.nlink = cpu_to_le32((u32)f->nlink);
 	}

@@ -135,6 +135,7 @@ struct tlfs_fs {
 	unsigned int node_blocks;
 	atomic64_t node_fixes;
 	bool backrefs_on;
+	bool acl_marked;
 	spinlock_t id_lock;
 	struct mutex backref_lock;
 	struct xarray backrefs[2];

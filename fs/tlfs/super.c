@@ -486,6 +486,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->packed = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_COMPRESSED;
 	fs->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(fs->super.feature_incompat));
 	fs->backrefs_on = le64_to_cpu(fs->super.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
+	fs->acl_marked = le64_to_cpu(fs->super.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_ACL_MARK;
 	if (!err)
 		err = tlfs_tx_load(fs);
 	if (!err) {

@@ -293,6 +293,16 @@ static int add_inline_file_too_long(struct image *img)
 	       put_item(img, 999, TLFS_INLINE_KEY, 0, "hello", 5);
 }
 
+static int add_unmarked_acl(struct image *img)
+{
+	struct {
+		struct tlfs_acl hdr;
+		struct tlfs_ace e;
+	} acl = { { .count = cpu_to_le16(1) }, { .kind = TLFS_ACE_EVERYONE } };
+
+	return put_item(img, TLFS_ROOT_INO, TLFS_ACL_KEY, 0, &acl, sizeof(acl));
+}
+
 static int overcount_root_versions(struct image *img)
 {
 	struct tlfs_lineage_item head = { cpu_to_le64(TLFS_ROOT_INO), cpu_to_le64(1) };
@@ -376,6 +386,8 @@ int main(int argc, char **argv)
 	test_repaired("lineage", detach_root_lineage, "inode 256: versions recorded without their lineage");
 	test_repaired("inline", add_inline_file_without_data, "inode 999: inline data disagrees with the inode state");
 	test_repaired("inline-size", add_inline_file_too_long, "inode 999: inline data length disagrees with the file size");
+	test_repaired("acl-mark", add_unmarked_acl,
+		      "inode 256: access control mark disagrees with the access control item");
 	test_repaired("versions", overcount_root_versions,
 		      "inode 256: version count 17592186044417, version items end at 0");
 	if (failures)

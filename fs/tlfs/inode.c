@@ -214,7 +214,8 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->state = cpu_to_le64((ti->retired ? TLFS_INODE_RETIRED : 0) | (ti->worktree ? TLFS_INODE_WORKTREE : 0) |
 				   (ti->system ? TLFS_INODE_SYSTEM : 0) | (ti->encrypted ? TLFS_INODE_ENCRYPTED : 0) |
 				   (ti->verity ? TLFS_INODE_VERITY : 0) | (ti->inlined ? TLFS_INODE_INLINE : 0) |
-				   (test_bit(TLFS_UNSEALED, &ti->state) ? TLFS_INODE_UNSEALED : 0));
+				   (test_bit(TLFS_UNSEALED, &ti->state) ? TLFS_INODE_UNSEALED : 0) |
+				   (rcu_access_pointer(ti->acl) ? TLFS_INODE_ACL : 0));
 	item->projid = cpu_to_le32(ti->projid);
 	item->changes = cpu_to_le64(ti->changes);
 	item->policy = cpu_to_le64(ti->policy);
@@ -399,7 +400,7 @@ struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)
 		fill_inode(inode, &item);
 		if (S_ISLNK(inode->i_mode))
 			err = read_symlink(inode);
-		else
+		else if (!br->fs->acl_marked || (le64_to_cpu(item.state) & TLFS_INODE_ACL))
 			err = tlfs_load_acl(inode);
 	}
 	if (err) {

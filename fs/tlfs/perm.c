@@ -289,6 +289,8 @@ static int store_acl(struct tlfs_op *op, struct inode *inode, struct tlfs_acl_me
 	struct tlfs_acl_mem *old = rcu_replace_pointer(TLFS_I(inode)->acl, acl, true);
 	int err = tlfs_op_put_acl(op, inode);
 
+	if (!err && xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+		op->fs->names_lost = true;
 	if (err) {
 		rcu_assign_pointer(TLFS_I(inode)->acl, old);
 		kfree(acl);

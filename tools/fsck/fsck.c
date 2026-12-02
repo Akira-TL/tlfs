@@ -31,6 +31,7 @@ struct checker {
 	unsigned int fixed;
 	unsigned int node_blocks;
 	bool backrefs_on;
+	bool acl_marked;
 	bool log_pending;
 	struct ambiguous *amb;
 	unsigned int namb;
@@ -308,6 +309,8 @@ struct ns_inode {
 	bool orphan;
 	bool retired;
 	bool system;
+	bool acl_mark;
+	bool acl_item;
 	u64 versions;
 	u64 history;
 	u64 lineage;
@@ -457,6 +460,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->retired = le64_to_cpu(it->state) & TLFS_INODE_RETIRED;
 	n->system = le64_to_cpu(it->state) & TLFS_INODE_SYSTEM;
 	n->inlined = le64_to_cpu(it->state) & TLFS_INODE_INLINE;
+	n->acl_mark = le64_to_cpu(it->state) & TLFS_INODE_ACL;
 	n->changes = le64_to_cpu(it->changes);
 	if ((le64_to_cpu(it->policy) &
 	     ~(u64)(TLFS_POLICY_TIER | TLFS_POLICY_LOCAL | TLFS_POLICY_AUTO | TLFS_POLICY_PINNED |
@@ -748,6 +752,7 @@ static void check_acl(struct ns *ns, const struct tlfs_key *key, const u8 *data,
 		ok = e[i].kind && e[i].kind <= TLFS_ACE_EVERYONE && !(e[i].flags & ~TLFS_ACE_INHERIT);
 	if (!ok)
 		report_ino(ns->c, key->objectid, "access control item is malformed");
+	ns->inodes[ns->ninodes - 1].acl_item = true;
 }
 
 static void add_grave(struct ns *ns, const struct tlfs_key *key, const u8 *data, u16 size)
@@ -1096,6 +1101,14 @@ static void check_inline(struct ns *ns, const struct ns_inode *n)
 		report_ino(ns->c, n->ino, "inline file also maps its first block");
 }
 
+static void check_acl_mark(struct ns *ns, const struct ns_inode *n)
+{
+	if (!ns->c->acl_marked || n->acl_mark == n->acl_item)
+		return;
+	report_ino(ns->c, n->ino, "access control mark disagrees with the access control item");
+	plan(ns->c, (struct fix){ .kind = FIX_ACL_MARK, .ino = n->ino, .size = n->acl_item });
+}
+
 static void check_inodes(struct ns *ns)
 {
 	char what[96];
@@ -1104,6 +1117,7 @@ static void check_inodes(struct ns *ns)
 		const struct ns_inode *n = &ns->inodes[i];
 		bool root = n->ino == TLFS_ROOT_INO;
 
+		check_acl_mark(ns, n);
 		if (n->blocks != n->extent_blocks)
 			report_ino(ns->c, n->ino, "block count disagrees with its extents");
 		if (n->extent_blocks && (n->mode & S_IFMT) != S_IFREG)
@@ -1534,6 +1548,7 @@ static int check(struct checker *c, const char *path)
 	c->data_start = TLFS_DATA_START(le64_to_cpu(c->sb.rc_pages));
 	c->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(c->sb.feature_incompat));
 	c->backrefs_on = le64_to_cpu(c->sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
+	c->acl_marked = le64_to_cpu(c->sb.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_ACL_MARK;
 	check_lines_max(c);
 	if (space_init(&c->sp, c->fd, &c->sb))
 		report(c, le64_to_cpu(c->sb.rc_ext), "refcount regions damaged, checked the base table only");
