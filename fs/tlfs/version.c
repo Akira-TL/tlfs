@@ -12,6 +12,7 @@
 #include "tlfs.h"
 
 #define READ_LIMIT (1U << 20)
+#define TLFS_SEAL_BATCH 32
 #define LIST_LIMIT 1024
 #define TRIM_BATCH 64
 #define TRIM_AMORTIZE 8
@@ -234,7 +235,6 @@ void tlfs_seal_later(struct inode *inode)
 	mutex_unlock(&ti->seal_mutex);
 	if (queued)
 		return;
-	filemap_fdatawrite(inode->i_mapping);
 	spin_lock(&fs->seal_lock);
 	if (list_empty(&ti->seal_link)) {
 		ihold(inode);
@@ -258,21 +258,35 @@ void tlfs_seal_settle(struct inode *inode)
 	mutex_unlock(&ti->seal_mutex);
 }
 
+static unsigned int take_sealing(struct tlfs_fs *fs, struct tlfs_inode **batch)
+{
+	unsigned int n;
+
+	spin_lock(&fs->seal_lock);
+	for (n = 0; n < TLFS_SEAL_BATCH && !list_empty(&fs->seal_list); n++) {
+		batch[n] = list_first_entry(&fs->seal_list, struct tlfs_inode, seal_link);
+		list_del_init(&batch[n]->seal_link);
+	}
+	spin_unlock(&fs->seal_lock);
+	return n;
+}
+
 void tlfs_seal_work(struct work_struct *work)
 {
 	struct tlfs_fs *fs = container_of(work, struct tlfs_fs, seal_work);
-	struct tlfs_inode *ti;
+	struct tlfs_inode *batch[TLFS_SEAL_BATCH];
+	struct blk_plug plug;
+	unsigned int n, i;
 
-	for (;;) {
-		spin_lock(&fs->seal_lock);
-		ti = list_first_entry_or_null(&fs->seal_list, struct tlfs_inode, seal_link);
-		if (ti)
-			list_del_init(&ti->seal_link);
-		spin_unlock(&fs->seal_lock);
-		if (!ti)
-			return;
-		tlfs_seal_settle(&ti->vfs);
-		iput(&ti->vfs);
+	while ((n = take_sealing(fs, batch))) {
+		blk_start_plug(&plug);
+		for (i = 0; i < n; i++)
+			filemap_fdatawrite(batch[i]->vfs.i_mapping);
+		blk_finish_plug(&plug);
+		for (i = 0; i < n; i++) {
+			tlfs_seal_settle(&batch[i]->vfs);
+			iput(&batch[i]->vfs);
+		}
 	}
 }
 
