@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 #include "disk.h"
+
+int open_device(const char *path, int flags)
+{
+	int fd = open(path, flags);
+
+	if (fd >= 0)
+		posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	return fd;
+}
 
 void leaf_init(struct leaf_builder *b, u64 bytenr, u64 generation, u64 owner)
 {

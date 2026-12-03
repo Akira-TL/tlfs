@@ -179,7 +179,7 @@ static int flush_drops(struct tlfs_op *op, u64 dir, struct pending_dir *pd, stru
 	while (!err && pd->drop_from < pd->drop_to) {
 		after = (struct tlfs_key){ dir, TLFS_DIRLOG_KEY, pd->drop_from - 1 };
 		d.n = 0;
-		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &end, collect_drop, &d);
+		err = tlfs_tree_range_at(&tlfs_node_ops, op->fs, &op->br->tree.root, &after, &end, collect_drop, &d);
 		if (err == -ENOENT)
 			err = 0;
 		if (!err && d.n)

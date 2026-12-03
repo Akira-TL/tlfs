@@ -8,7 +8,7 @@ int tlfs_view_lookup(const struct tlfs_view *v, const struct tlfs_key *key, void
 {
 	if (v->live)
 		return tlfs_br_lookup(v->live, key, out, room, size);
-	return tlfs_tree_lookup(&tlfs_bh_ops, v->fs, v->root.bnr, v->root.level, key, out, room, size);
+	return tlfs_tree_lookup(&tlfs_node_ops, v->fs, v->root.bnr, v->root.level, key, out, room, size);
 }
 
 int tlfs_view_next(const struct tlfs_view *v, const struct tlfs_key *after, struct tlfs_key *key, void *out, u16 room,
@@ -16,7 +16,7 @@ int tlfs_view_next(const struct tlfs_view *v, const struct tlfs_key *after, stru
 {
 	if (v->live)
 		return tlfs_br_next(v->live, after, key, out, room, size);
-	return tlfs_tree_next(&tlfs_bh_ops, v->fs, v->root.bnr, v->root.level, after, key, out, room, size);
+	return tlfs_tree_next(&tlfs_node_ops, v->fs, v->root.bnr, v->root.level, after, key, out, room, size);
 }
 
 int tlfs_view_inode(const struct tlfs_view *v, u64 ino, struct tlfs_inode_item *it)

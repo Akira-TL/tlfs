@@ -55,7 +55,7 @@ long tlfs_changes_ioctl(struct file *file, struct tlfs_changes_arg __user *uarg)
 	after = (struct tlfs_key){ arg.after, TLFS_INODE_KEY, 0 };
 	if (!err) {
 		down_read(&br->tree.lock);
-		err = tlfs_tree_scan_at(&tlfs_bh_ops, fs, &br->tree.root, &after, arg.since,
+		err = tlfs_tree_scan_at(&tlfs_node_ops, fs, &br->tree.root, &after, arg.since,
 					   take, &c);
 		up_read(&br->tree.lock);
 	}

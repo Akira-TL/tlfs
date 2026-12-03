@@ -607,7 +607,7 @@ static int delete_range(struct tlfs_op *op, u64 first, u64 end, struct inode_ite
 
 	while (!err) {
 		it->n = 0;
-		err = tlfs_tree_range_at(&tlfs_bh_ops, op->fs, &op->br->tree.root, &after, &last, collect_item, it);
+		err = tlfs_tree_range_at(&tlfs_node_ops, op->fs, &op->br->tree.root, &after, &last, collect_item, it);
 		if (err == -ENOENT)
 			err = 0;
 		if (!err && it->n)
@@ -719,6 +719,11 @@ static int delete_items(struct inode *inode)
 
 void tlfs_evict_inode(struct inode *inode)
 {
+	if (inode == TLFS_FS(inode->i_sb)->meta) {
+		truncate_inode_pages_final(&inode->i_data);
+		clear_inode(inode);
+		return;
+	}
 	tlfs_defrag_release(inode);
 	truncate_inode_pages_final(&inode->i_data);
 	tlfs_unpend(inode, 0, U64_MAX);

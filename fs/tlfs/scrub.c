@@ -77,12 +77,12 @@ static void check_node(struct scrub *s, u64 bnr, const void *data)
 
 static void scrub_lock(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode)
 {
-	tlfs_bh_ops.locks->lock(((struct scrub *)ctx)->fs, bnr, level, mode);
+	tlfs_node_ops.locks->lock(((struct scrub *)ctx)->fs, bnr, level, mode);
 }
 
 static void scrub_unlock(void *ctx, u64 bnr, unsigned int level, enum tlfs_lock_mode mode)
 {
-	tlfs_bh_ops.locks->unlock(((struct scrub *)ctx)->fs, bnr, level, mode);
+	tlfs_node_ops.locks->unlock(((struct scrub *)ctx)->fs, bnr, level, mode);
 }
 
 static const struct tlfs_lock_ops scrub_locks = { .lock = scrub_lock, .unlock = scrub_unlock };
@@ -90,7 +90,7 @@ static const struct tlfs_lock_ops scrub_locks = { .lock = scrub_lock, .unlock = 
 static int scrub_get(void *ctx, u64 bnr, const void **data, void **handle)
 {
 	struct scrub *s = ctx;
-	int err = tlfs_bh_ops.get(s->fs, bnr, data, handle);
+	int err = tlfs_node_ops.get(s->fs, bnr, data, handle);
 
 	if (!err)
 		check_node(s, bnr, *data);
@@ -99,12 +99,12 @@ static int scrub_get(void *ctx, u64 bnr, const void **data, void **handle)
 
 static void scrub_put(void *ctx, void *handle)
 {
-	tlfs_bh_ops.put(((struct scrub *)ctx)->fs, handle);
+	tlfs_node_ops.put(((struct scrub *)ctx)->fs, handle);
 }
 
 static void scrub_readahead(void *ctx, u64 bnr)
 {
-	tlfs_bh_ops.readahead(((struct scrub *)ctx)->fs, bnr);
+	tlfs_node_ops.readahead(((struct scrub *)ctx)->fs, bnr);
 }
 
 static const struct tlfs_block_ops scrub_ops = {

@@ -88,7 +88,7 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 
 static int changes(const struct tlfs_view *base, const struct tlfs_view *v, struct xarray *x)
 {
-	return tlfs_tree_diff(&tlfs_bh_ops, base->fs, base->root.bnr, base->root.level, v->root.bnr, v->root.level,
+	return tlfs_tree_diff(&tlfs_node_ops, base->fs, base->root.bnr, base->root.level, v->root.bnr, v->root.level,
 			      note_change, x);
 }
 

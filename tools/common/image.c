@@ -159,7 +159,7 @@ int image_open(struct image *img, const char *path, bool trust_refcounts)
 	u16 size;
 
 	memset(img, 0, sizeof(*img));
-	img->fd = open(path, O_RDWR);
+	img->fd = open_device(path, O_RDWR);
 	if (img->fd < 0)
 		return -errno;
 	for (int slot = 0; slot < TLFS_SB_SLOTS; slot++) {

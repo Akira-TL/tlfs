@@ -105,7 +105,7 @@ int tlfs_log_extents(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 firs
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
+		err = tlfs_tree_next_at(&tlfs_node_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
 		if (past_extents(err, &key, ino)) {
 			err = 0;
 			break;
@@ -234,7 +234,7 @@ static int tree_get(const void *src, const struct tlfs_key *key, void *out, u16 
 {
 	const struct log_writer *w = src;
 
-	return tlfs_tree_lookup_at(&tlfs_bh_ops, w->br->fs, &w->br->tree.root, key, out,
+	return tlfs_tree_lookup_at(&tlfs_node_ops, w->br->fs, &w->br->tree.root, key, out,
 				room, size);
 }
 
@@ -344,7 +344,7 @@ static u64 next_extent_key(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u6
 	struct tlfs_key after = extents_from(ino, from), key;
 	struct tlfs_zextent z;
 	u16 size;
-	int err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
+	int err = tlfs_tree_next_at(&tlfs_node_ops, fs, &w->br->tree.root, &after, &key, &z, sizeof(z), &size);
 
 	return (err && err != -EOVERFLOW) || key.objectid != ino || key.type != TLFS_EXTENT_KEY ? U64_MAX : key.offset;
 }
@@ -425,7 +425,7 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 		if (!rec)
 			return w->err;
 		rec->version = cpu_to_le64(v);
-		err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &w->br->tree.root, &key, &rec->item,
+		err = tlfs_tree_lookup_at(&tlfs_node_ops, fs, &w->br->tree.root, &key, &rec->item,
 				       sizeof(rec->item), &size);
 		if (err == -ENOENT) {
 			w->err = 0;

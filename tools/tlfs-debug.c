@@ -434,7 +434,7 @@ int main(int argc, char **argv)
 
 	if (!cmd)
 		return 2;
-	fd = open(argv[2], cmd->write ? O_RDWR : O_RDONLY);
+	fd = open_device(argv[2], cmd->write ? O_RDWR : O_RDONLY);
 	if (fd < 0) {
 		perror(argv[2]);
 		return 2;

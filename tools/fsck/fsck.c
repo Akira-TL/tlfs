@@ -1533,7 +1533,7 @@ static void check_log(struct checker *c)
 
 static int check(struct checker *c, const char *path)
 {
-	c->fd = open(path, c->repair ? O_RDWR : O_RDONLY);
+	c->fd = open_device(path, c->repair ? O_RDWR : O_RDONLY);
 	if (c->fd < 0) {
 		perror(path);
 		return 2;

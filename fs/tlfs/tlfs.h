@@ -43,9 +43,6 @@ struct file_kattr;
 	(FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NOATIME_FL | FS_SYNC_FL | FS_NODUMP_FL | FS_DIRSYNC_FL | FS_NOCOW_FL | \
 	 FS_PROJINHERIT_FL)
 
-enum { BH_TlfsChecked = BH_PrivateStart };
-BUFFER_FNS(TlfsChecked, tlfs_checked)
-
 struct tlfs_tree {
 	struct rw_semaphore lock;
 	struct tlfs_root root;
@@ -206,6 +203,7 @@ struct tlfs_fs {
 	u64 rc_cached;
 	unsigned long evict_cursor;
 
+	struct inode *meta;
 	struct xarray dirty;
 	struct xarray node_locks[TLFS_MAX_LEVEL];
 	struct mutex log_lock;
@@ -391,7 +389,8 @@ static inline struct tlfs_branch *TLFS_BR(struct inode *inode)
 
 #define tlfs_err(sb, fmt, ...) pr_err("tlfs (%s): " fmt "\n", (sb)->s_id, ##__VA_ARGS__)
 
-extern const struct tlfs_block_ops tlfs_bh_ops;
+extern const struct tlfs_block_ops tlfs_node_ops;
+extern const struct tlfs_lock_ops tlfs_node_lock_ops;
 extern const struct tlfs_tx_ops tlfs_tx_ops;
 extern const struct inode_operations tlfs_dir_inode_operations;
 extern const struct file_operations tlfs_dir_operations;
@@ -405,6 +404,13 @@ extern const struct export_operations tlfs_export_ops;
 
 int tlfs_tx_load(struct tlfs_fs *fs);
 void tlfs_tx_free(struct tlfs_fs *fs);
+int tlfs_nodes_init(struct tlfs_fs *fs);
+void tlfs_nodes_exit(struct tlfs_fs *fs);
+int tlfs_node_read(struct tlfs_fs *fs, u64 bnr, void **data, void **handle);
+int tlfs_node_new(struct tlfs_fs *fs, u64 bnr, void **data, void **handle);
+void tlfs_node_put(void *handle);
+u64 tlfs_node_bnr(void *handle);
+int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes);
 void tlfs_node_locks_init(struct tlfs_fs *fs);
 void tlfs_node_locks_trim(struct tlfs_fs *fs);
 void tlfs_node_locks_free(struct tlfs_fs *fs);

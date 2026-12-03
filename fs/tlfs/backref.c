@@ -54,7 +54,7 @@ int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void
 
 static int load_group(struct tlfs_fs *fs, u64 group, struct tlfs_holders *h, unsigned int *items)
 {
-	return tlfs_backref_read(&tlfs_bh_ops, fs, fs->roots.root.bnr, fs->roots.root.level, group, h, items);
+	return tlfs_backref_read(&tlfs_node_ops, fs, fs->roots.root.bnr, fs->roots.root.level, group, h, items);
 }
 
 static int save_group(struct tlfs_fs *fs, u64 group, struct pending *p)

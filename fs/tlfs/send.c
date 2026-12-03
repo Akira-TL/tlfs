@@ -210,7 +210,7 @@ static int collect(struct sender *s)
 {
 	unsigned long ino;
 	void *entry;
-	int err = tlfs_tree_diff(&tlfs_bh_ops, s->fs, s->old.root.bnr, s->old.root.level, s->new.root.bnr,
+	int err = tlfs_tree_diff(&tlfs_node_ops, s->fs, s->old.root.bnr, s->old.root.level, s->new.root.bnr,
 				 s->new.root.level, note, s);
 
 	xa_for_each(&s->changed, ino, entry)

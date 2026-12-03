@@ -261,7 +261,7 @@ static int read_inode_item(struct tlfs_fs *fs, struct tlfs_branch *br, u64 ino, 
 	mutex_unlock(&br->delayed_lock);
 	if (d)
 		return 0;
-	err = tlfs_tree_lookup_at(&tlfs_bh_ops, fs, &br->tree.root, &key, it, sizeof(*it), &size);
+	err = tlfs_tree_lookup_at(&tlfs_node_ops, fs, &br->tree.root, &key, it, sizeof(*it), &size);
 	return !err && size != sizeof(*it) ? -EUCLEAN : err;
 }
 
@@ -323,7 +323,7 @@ static int log_items(struct tlfs_fs *fs, struct log_writer *w, u64 ino, u64 targ
 	if (!buf)
 		return -ENOMEM;
 	for (err = 0; !err;) {
-		err = tlfs_tree_next_at(&tlfs_bh_ops, fs, &w->br->tree.root, &after, &key, buf,
+		err = tlfs_tree_next_at(&tlfs_node_ops, fs, &w->br->tree.root, &after, &key, buf,
 				     TLFS_MAX_ITEM, &size);
 		if (err == -ENOENT || (!err && key.objectid != ino)) {
 			err = 0;
