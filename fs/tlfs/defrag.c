@@ -7,8 +7,10 @@
 #include "trace.h"
 
 #define DEFRAG_SMALL 64
-#define DEFRAG_SPAN 4096
+#define DEFRAG_SPAN_SHIFT 12
+#define DEFRAG_SPAN (1ULL << DEFRAG_SPAN_SHIFT)
 #define DEFRAG_DELAY (5 * HZ)
+#define DEFRAG_BACKOFF_MAX (640 * HZ)
 
 struct run {
 	u64 first;
@@ -125,11 +127,12 @@ static int flush(struct inode *inode, struct run *r, u64 end, u64 *moved)
 	return err;
 }
 
-static int scan(struct inode *inode, u64 *moved)
+static int scan(struct inode *inode, u64 from, u64 to, u64 *moved)
 {
-	u64 b = 0, end = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
-	struct run r = { 0, 0, 0 };
-	int err = filemap_write_and_wait(inode->i_mapping);
+	u64 b = from, end = min_t(u64, to, DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE));
+	struct run r = { from, 0, 0 };
+	int err = b < end ? filemap_write_and_wait_range(inode->i_mapping, b << TLFS_BLOCK_SHIFT,
+							 (end << TLFS_BLOCK_SHIFT) - 1) : 0;
 
 	while (!err && b < end) {
 		struct tlfs_ext x;
@@ -161,35 +164,116 @@ static int scan(struct inode *inode, u64 *moved)
 	return err ?: flush(inode, &r, min(b, end), moved);
 }
 
-int tlfs_defrag_file(struct inode *inode)
+static int scan_spans(struct inode *inode, u64 *moved)
 {
-	u64 start, moved = 0;
-	int err;
+	struct xarray *spans = &TLFS_I(inode)->defrag_spans;
+	unsigned long w;
+	void *entry;
+	int err = 0;
 
-	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || IS_SWAPFILE(inode) || tlfs_in_place(inode) ||
-	    tlfs_compress_set(inode))
-		return 0;
-	start = TLFS_TRACE_START(tlfs_defrag_file);
-	filemap_invalidate_lock(inode->i_mapping);
-	err = mapping_writably_mapped(inode->i_mapping) ? 0 : scan(inode, &moved);
-	filemap_invalidate_unlock(inode->i_mapping);
-	trace_tlfs_defrag_file(inode->i_sb->s_dev, inode->i_ino, moved, err, start);
+	xa_for_each(spans, w, entry) {
+		xa_erase(spans, w);
+		if (!err)
+			err = scan(inode, (u64)w << DEFRAG_SPAN_SHIFT, ((u64)w + 1) << DEFRAG_SPAN_SHIFT, moved);
+	}
 	return err;
 }
 
-void tlfs_defrag_queue(struct inode *inode)
+static bool defraggable(struct inode *inode)
+{
+	return S_ISREG(inode->i_mode) && !TLFS_I(inode)->inlined && !IS_SWAPFILE(inode) && !tlfs_in_place(inode) &&
+	       !tlfs_compress_set(inode);
+}
+
+static int defrag(struct inode *inode, bool whole, u64 *moved)
+{
+	u64 start;
+	int err = 0;
+
+	*moved = 0;
+	if (!defraggable(inode)) {
+		xa_destroy(&TLFS_I(inode)->defrag_spans);
+		return 0;
+	}
+	start = TLFS_TRACE_START(tlfs_defrag_file);
+	filemap_invalidate_lock(inode->i_mapping);
+	if (!mapping_writably_mapped(inode->i_mapping))
+		err = whole ? scan(inode, 0, U64_MAX, moved) : scan_spans(inode, moved);
+	filemap_invalidate_unlock(inode->i_mapping);
+	trace_tlfs_defrag_file(inode->i_sb->s_dev, inode->i_ino, *moved, err, start);
+	return err;
+}
+
+int tlfs_defrag_file(struct inode *inode)
+{
+	u64 moved;
+
+	return defrag(inode, true, &moved);
+}
+
+static void note_spans(struct tlfs_inode *ti, loff_t pos, size_t len)
+{
+	unsigned long w = pos >> (TLFS_BLOCK_SHIFT + DEFRAG_SPAN_SHIFT);
+	unsigned long last = (pos + len - 1) >> (TLFS_BLOCK_SHIFT + DEFRAG_SPAN_SHIFT);
+
+	for (; w <= last; w++)
+		if (!xa_load(&ti->defrag_spans, w))
+			xa_store(&ti->defrag_spans, w, xa_mk_value(1), GFP_NOFS);
+}
+
+void tlfs_defrag_queue(struct inode *inode, loff_t pos, size_t len)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
+	unsigned long due, held;
 
+	if (!len)
+		return;
+	note_spans(ti, pos, len);
 	if (!list_empty_careful(&ti->defrag_link))
 		return;
 	spin_lock(&fs->defrag_lock);
 	if (!fs->defrag_closed && list_empty(&ti->defrag_link)) {
+		due = jiffies + DEFRAG_DELAY;
+		held = ti->defrag_done + ti->defrag_backoff;
+		ti->defrag_due = time_after(held, due) ? held : due;
 		list_add_tail(&ti->defrag_link, &fs->defrag_list);
 		queue_delayed_work(system_unbound_wq, &fs->defrag_work, DEFRAG_DELAY);
 	}
 	spin_unlock(&fs->defrag_lock);
+}
+
+static void back_off(struct tlfs_inode *ti, u64 moved)
+{
+	unsigned long now = jiffies;
+
+	if (!moved)
+		return;
+	ti->defrag_backoff = time_before(now, ti->defrag_done + 2 * ti->defrag_backoff) ?
+				     min_t(unsigned long, 2 * ti->defrag_backoff, DEFRAG_BACKOFF_MAX) :
+				     DEFRAG_DELAY;
+	ti->defrag_done = now;
+}
+
+static struct tlfs_inode *take_due(struct tlfs_fs *fs)
+{
+	struct tlfs_inode *ti;
+	unsigned long next = 0;
+	bool waiting = false;
+
+	list_for_each_entry(ti, &fs->defrag_list, defrag_link) {
+		if (fs->defrag_closed || time_after_eq(jiffies, ti->defrag_due)) {
+			list_del_init(&ti->defrag_link);
+			return ti;
+		}
+		if (!waiting || time_before(ti->defrag_due, next))
+			next = ti->defrag_due;
+		waiting = true;
+	}
+	if (waiting)
+		queue_delayed_work(system_unbound_wq, &fs->defrag_work,
+				   time_after(next, jiffies) ? min_t(unsigned long, next - jiffies, DEFRAG_DELAY) : 0);
+	return NULL;
 }
 
 void tlfs_defrag_work(struct work_struct *work)
@@ -197,30 +281,30 @@ void tlfs_defrag_work(struct work_struct *work)
 	struct tlfs_fs *fs = container_of(to_delayed_work(work), struct tlfs_fs, defrag_work);
 	struct tlfs_inode *ti;
 	struct inode *inode;
+	u64 moved;
 
 	for (;;) {
 		spin_lock(&fs->defrag_lock);
-		ti = list_first_entry_or_null(&fs->defrag_list, struct tlfs_inode, defrag_link);
+		ti = take_due(fs);
 		inode = ti ? igrab(&ti->vfs) : NULL;
-		if (ti)
-			list_del_init(&ti->defrag_link);
 		spin_unlock(&fs->defrag_lock);
 		if (!ti)
 			return;
 		if (!inode)
 			continue;
-		inode_lock(&ti->vfs);
-		if (!READ_ONCE(fs->defrag_closed))
-			tlfs_defrag_file(&ti->vfs);
-		inode_unlock(&ti->vfs);
-		iput(&ti->vfs);
+		inode_lock(inode);
+		if (!READ_ONCE(fs->defrag_closed) && !defrag(inode, false, &moved))
+			back_off(ti, moved);
+		inode_unlock(inode);
+		iput(inode);
 	}
 }
 
-void tlfs_defrag_forget(struct inode *inode)
+void tlfs_defrag_release(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 
+	xa_destroy(&TLFS_I(inode)->defrag_spans);
 	if (list_empty_careful(&TLFS_I(inode)->defrag_link))
 		return;
 	spin_lock(&fs->defrag_lock);

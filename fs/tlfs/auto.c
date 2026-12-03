@@ -187,7 +187,7 @@ void tlfs_auto_written(struct file *file, loff_t pos, size_t len)
 
 	ti->auto_last_end = pos + len;
 	if (scattered && len <= RANDOM_WRITE_MAX)
-		tlfs_defrag_queue(inode);
+		tlfs_defrag_queue(inode, pos, len);
 	if (!scattered || len > RANDOM_WRITE_MAX || i_size_read(inode) < RANDOM_FILE_MIN || !watching(inode, NULL))
 		return;
 	if (time_after(jiffies, ti->auto_since + RANDOM_WINDOW)) {

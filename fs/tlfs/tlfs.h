@@ -267,6 +267,10 @@ struct tlfs_inode {
 	u32 policy;
 	u64 policy_cache;
 	struct list_head defrag_link;
+	struct xarray defrag_spans;
+	unsigned long defrag_due;
+	unsigned long defrag_done;
+	unsigned long defrag_backoff;
 	u64 defrag_first;
 	u64 defrag_end;
 	u64 defrag_bnr;
@@ -596,13 +600,13 @@ int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, si
 		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);
 void tlfs_csum_free(struct tlfs_fs *fs);
-void tlfs_defrag_queue(struct inode *inode);
+void tlfs_defrag_queue(struct inode *inode, loff_t pos, size_t len);
 void tlfs_defrag_work(struct work_struct *work);
 void tlfs_defrag_init(struct tlfs_fs *fs);
 void tlfs_defrag_close(struct tlfs_fs *fs);
 long tlfs_defrag_ioctl(struct file *file);
 bool tlfs_defrag_map(struct inode *inode, u64 pos, struct iomap *map);
-void tlfs_defrag_forget(struct inode *inode);
+void tlfs_defrag_release(struct inode *inode);
 bool tlfs_defrag_owns(struct inode *inode, u64 first, u64 bytenr);
 int tlfs_op_relocate(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, u64 bytenr);
 loff_t tlfs_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, loff_t len,
