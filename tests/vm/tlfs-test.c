@@ -924,7 +924,7 @@ static int run_as(char **argv)
 	return fail("exec %s", argv[3]);
 }
 
-static int where(const char *path)
+static int map_extents(const char *path, bool logical)
 {
 	struct fiemap *fm = calloc(1, sizeof(*fm) + 64 * sizeof(struct fiemap_extent));
 	int fd = open(path, O_RDONLY);
@@ -937,9 +937,16 @@ static int where(const char *path)
 	fm->fm_extent_count = 64;
 	if (ioctl(fd, FS_IOC_FIEMAP, fm))
 		return fail("fiemap %s", path);
-	for (i = 0; i < fm->fm_mapped_extents; i++)
-		printf("%llu%s\n", (unsigned long long)fm->fm_extents[i].fe_physical,
-		       fm->fm_extents[i].fe_flags & FIEMAP_EXTENT_ENCODED ? " encoded" : "");
+	for (i = 0; i < fm->fm_mapped_extents; i++) {
+		const struct fiemap_extent *e = &fm->fm_extents[i];
+
+		if (logical)
+			printf("%llu %llu %s\n", (unsigned long long)e->fe_logical, (unsigned long long)e->fe_length,
+			       e->fe_flags & FIEMAP_EXTENT_UNWRITTEN ? "unwritten" : "written");
+		else
+			printf("%llu%s\n", (unsigned long long)e->fe_physical,
+			       e->fe_flags & FIEMAP_EXTENT_ENCODED ? " encoded" : "");
+	}
 	free(fm);
 	close(fd);
 	return 0;
@@ -1030,7 +1037,9 @@ int main(int argc, char **argv)
 	if (argc >= 4 && !strcmp(argv[1], "as"))
 		return run_as(argv);
 	if (argc >= 3 && !strcmp(argv[1], "where"))
-		return where(argv[2]);
+		return map_extents(argv[2], false);
+	if (argc >= 3 && !strcmp(argv[1], "extents"))
+		return map_extents(argv[2], true);
 	if (argc >= 3 && !strcmp(argv[1], "bench"))
 		return bench(argc, argv);
 	if (argc == 4 && !strcmp(argv[1], "clone"))
@@ -1082,6 +1091,7 @@ int main(int argc, char **argv)
 			"       tlfs-test flags FILE [VALUE]\n"
 			"       tlfs-test bench DIR PROCS MIB\n"
 			"       tlfs-test where FILE\n"
+			"       tlfs-test extents FILE\n"
 			"       tlfs-test as UID COMMAND...\n");
 	return 2;
 }

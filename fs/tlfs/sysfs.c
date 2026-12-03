@@ -47,8 +47,30 @@ static ssize_t auto_names_store(struct kobject *kobj, struct kobj_attribute *att
 
 static struct kobj_attribute auto_names_attr = __ATTR(auto_names, 0644, auto_names_show, auto_names_store);
 
+static ssize_t zeroout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	struct tlfs_fs *fs = container_of(kobj, struct tlfs_fs, kobj);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(fs->zeroout_blocks) * (TLFS_BLOCK_SIZE >> 10));
+}
+
+static ssize_t zeroout_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t len)
+{
+	struct tlfs_fs *fs = container_of(kobj, struct tlfs_fs, kobj);
+	unsigned int kb;
+	int err = kstrtouint(buf, 0, &kb);
+
+	if (err)
+		return err;
+	WRITE_ONCE(fs->zeroout_blocks, kb / (TLFS_BLOCK_SIZE >> 10));
+	return len;
+}
+
+static struct kobj_attribute zeroout_attr = __ATTR(extent_max_zeroout_kb, 0644, zeroout_show, zeroout_store);
+
 static struct attribute *volume_attrs[] = {
 	&auto_names_attr.attr,
+	&zeroout_attr.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(volume);

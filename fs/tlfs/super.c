@@ -429,6 +429,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	fs->auto_policy = ((struct tlfs_mount_opts *)fc->fs_private)->auto_policy;
 	fs->allow_in_place = ((struct tlfs_mount_opts *)fc->fs_private)->allow_in_place;
 	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
+	fs->zeroout_blocks = TLFS_ZEROOUT_BLOCKS;
 	mutex_init(&fs->log_lock);
 	spin_lock_init(&fs->moved_lock);
 	INIT_LIST_HEAD(&fs->moved);

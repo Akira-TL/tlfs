@@ -58,7 +58,7 @@ TLFS_SHARDS=6 TLFS_PARALLEL=6 TLFS_SMP=2 scripts/xfstests.sh <这一份的用例
 
 ## 补丁
 
-`tests/xfstests/tlfs.patch` 只给 `common/rc` 的 `_try_scratch_mkfs_sized` 加 tlfs 分支（用 `mkfs.tlfs -s 字节数` 按指定大小格式化）。其余调用走 xfstests 对未知文件系统的通用路径：格式化 `mkfs -t tlfs -- 选项 设备`，检查 `fsck -t tlfs 选项 设备`，所以 `mkfs.tlfs` 与 `fsck.tlfs` 接受并忽略常见选项。
+`tests/xfstests/tlfs.patch` 给 xfstests 里按文件系统分支的地方加上 tlfs：`common/rc` 的 `_try_scratch_mkfs_sized`（用 `mkfs.tlfs -s 字节数` 按指定大小格式化）、`common/defrag`（整理用 `tlfs defrag`）、`common/encrypt` 与 `common/verity` 的格式化与改坏校验树、generic/009（同 ext4 关掉顺带清零：sysfs 的 `extent_max_zeroout_kb` 写 0）、generic/050（同 btrfs，日志不是传统日志）、generic/500（排除 tlfs）。其余调用走 xfstests 对未知文件系统的通用路径：格式化 `mkfs -t tlfs -- 选项 设备`，检查 `fsck -t tlfs 选项 设备`，所以 `mkfs.tlfs` 与 `fsck.tlfs` 接受并忽略常见选项。
 
 排查卡死时设置 `TLFS_WATCH=秒数`：测试机按这个间隔把阻塞任务、各处理器调用栈和进程列表打到控制台（`tlfsxfs-watch:` 开头）。默认关闭，因为它会往内核日志写调用栈。
 

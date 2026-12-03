@@ -30,3 +30,17 @@ head -c 120000 /dev/urandom >"$MNT/n/z" && sync &&
 sleep 3
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "committed state after zeroing ahead"; }
 umount "$MNT" || fail "unmounting after writing into a zeroed range failed"
+mount -t tlfs -o commit=600 "$DISK" "$MNT" && mkdir "$MNT/k" && tlfs policy no-history "$MNT/k" >/dev/null ||
+	fail "mount for the zero-ahead switch failed"
+knob=/sys/fs/tlfs/$(basename "$DISK")/extent_max_zeroout_kb
+layout() { tlfs-test extents "$MNT/k/f" | tr '\n' ' '; }
+expect_eq "$(cat "$knob")" "32" "default zero-ahead"
+echo 0 >"$knob" && : >"$MNT/k/f" && tlfs-test falloc "$MNT/k/f" 0 0 65536 &&
+	dd if=/dev/urandom of="$MNT/k/f" bs=4k count=1 conv=notrunc 2>/dev/null && sync ||
+	fail "writing into preallocated space with zero-ahead off failed"
+expect_eq "$(layout)" "0 4096 written 4096 61440 unwritten " "extents with zero-ahead off"
+echo 32 >"$knob" && dd if=/dev/urandom of="$MNT/k/f" bs=4k seek=4 count=1 conv=notrunc 2>/dev/null && sync ||
+	fail "writing into preallocated space with zero-ahead on failed"
+expect_eq "$(layout)" "0 4096 written 4096 12288 unwritten 16384 36864 written 53248 12288 unwritten " \
+	"extents with 32 KiB zero-ahead"
+umount "$MNT" || fail "unmounting after the zero-ahead switch failed"

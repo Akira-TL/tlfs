@@ -83,6 +83,19 @@ index 11e839d..b0e5e96 100644
  	*)
  		_fail "_fsv_scratch_corrupt_merkle_tree() unimplemented on $FSTYP"
  		;;
+diff --git a/tests/generic/009 b/tests/generic/009
+--- a/tests/generic/009
++++ b/tests/generic/009
+@@ -27,6 +27,9 @@
+ if [ "$FSTYP" = "overlay" -a "$OVL_BASE_FSTYP" = "ext4" ]; then
+ 	_ext4_disable_extent_zeroout "$OVL_BASE_TEST_DEV"
+ fi
++if [ "$FSTYP" = "tlfs" ]; then
++	echo 0 >/sys/fs/tlfs/$(_short_dev $TEST_DEV)/extent_max_zeroout_kb
++fi
+ 
+ # Standard zero range tests
+ _test_generic_punch falloc fzero fzero fiemap _filter_fiemap $testfile
 diff --git a/tests/generic/050 b/tests/generic/050
 --- a/tests/generic/050
 +++ b/tests/generic/050

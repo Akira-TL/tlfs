@@ -26,6 +26,7 @@ struct fiemap_extent_info;
 struct file_kattr;
 
 #define TLFS_COMMIT_SECS 5
+#define TLFS_ZEROOUT_BLOCKS 8
 #define TLFS_WRITE_CHUNK 256
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
@@ -130,6 +131,7 @@ struct tlfs_fs {
 	bool data_csum;
 	bool packed;
 	unsigned int node_blocks;
+	unsigned int zeroout_blocks;
 	atomic64_t node_fixes;
 	bool backrefs_on;
 	bool acl_marked;

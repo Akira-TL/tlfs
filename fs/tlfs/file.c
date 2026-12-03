@@ -384,8 +384,6 @@ static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 			       DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE));
 }
 
-#define ZERO_AHEAD 8
-
 static bool block_idle(struct inode *inode, u64 block)
 {
 	struct folio *folio = filemap_get_folio(inode->i_mapping, (block << TLFS_BLOCK_SHIFT) >> PAGE_SHIFT);
@@ -404,14 +402,15 @@ static unsigned long zero_ahead(struct iomap_ioend *ioend)
 	struct tlfs_inode *ti = TLFS_I(inode);
 	u64 from = DIV_ROUND_UP(ioend->io_offset + ioend->io_size, TLFS_BLOCK_SIZE), end = from, b;
 	u64 eof = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
+	unsigned int ahead = READ_ONCE(TLFS_FS(inode->i_sb)->zeroout_blocks);
 	struct tlfs_ext x = { 0 };
 
-	if (from >= eof)
+	if (from >= eof || !ahead)
 		return 0;
 	down_write(&ti->zero_sem);
 	if (!atomic_read(&inode->i_dio_count) && !tlfs_file_extent(inode, from, &x) && x.first <= from &&
 	    (x.flags & TLFS_EXTENT_UNWRITTEN) && !tlfs_packed(&x))
-		end = min3(x.first + x.count, from + ZERO_AHEAD, eof);
+		end = min3(x.first + x.count, from + ahead, eof);
 	for (b = from; b < end && block_idle(inode, b); b++)
 		;
 	if (b > from && (!tlfs_sole_owner(TLFS_FS(inode->i_sb), x.bytenr + from - x.first, b - from) ||
