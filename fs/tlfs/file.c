@@ -464,7 +464,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	u64 bytenr = ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
 	u64 first = ioend->io_offset >> TLFS_BLOCK_SHIFT;
 	u64 count = DIV_ROUND_UP(ioend->io_size, TLFS_BLOCK_SIZE);
-	u64 keep = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
+	u64 keep = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE), written;
 	int err = 0;
 
 	tlfs_unpend(inode, first, first + count);
@@ -477,6 +477,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	}
 	if (count)
 		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_op_in_place(op, inode));
+	written = count;
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
 		if (tlfs_defrag_owns(inode, first, bytenr))
@@ -488,12 +489,13 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 
 		if (zeroed)
 			tlfs_csum_written(op->fs, &ioend->io_bio, bytenr + count, zeroed, false);
-		err = mark_written(op, inode, first, first + count + zeroed);
+		written += zeroed;
+		err = mark_written(op, inode, first, first + written);
 	}
 	atomic64_inc(&TLFS_I(inode)->map_seq);
 	if (count)
 		TLFS_I(inode)->disk_size = max_t(u64, TLFS_I(inode)->disk_size,
-						  min_t(u64, i_size_read(inode), (first + count) << TLFS_BLOCK_SHIFT));
+						  min_t(u64, i_size_read(inode), (first + written) << TLFS_BLOCK_SHIFT));
 	return err ? err : tlfs_op_write_inode(op, inode, false);
 }
 

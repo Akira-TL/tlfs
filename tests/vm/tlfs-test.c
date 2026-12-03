@@ -711,6 +711,21 @@ static int falloc_cmd(int argc, char **argv)
 	return 0;
 }
 
+static int sync_range_cmd(int argc, char **argv)
+{
+	int fd = argc == 5 ? open(argv[2], O_RDWR) : -1;
+	unsigned int flags = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+
+	if (argc != 5)
+		return 2;
+	if (fd < 0)
+		return fail("open %s", argv[2]);
+	if (sync_file_range(fd, atol(argv[3]), atol(argv[4]), flags))
+		return fail("sync_file_range %s", argv[2]);
+	close(fd);
+	return 0;
+}
+
 static int tmpfile_cmd(int argc, char **argv)
 {
 	int fd = open(argv[2], O_TMPFILE | O_RDWR, 0644);
@@ -1028,6 +1043,8 @@ int main(int argc, char **argv)
 		return sync_rewrite(argc, argv);
 	if (argc >= 2 && !strcmp(argv[1], "falloc"))
 		return falloc_cmd(argc, argv);
+	if (argc >= 2 && !strcmp(argv[1], "sync-range"))
+		return sync_range_cmd(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "osync"))
 		return osync_write(argc, argv);
 	if (argc >= 3 && (!strcmp(argv[1], "fsync") || !strcmp(argv[1], "fdatasync")))
@@ -1060,6 +1077,7 @@ int main(int argc, char **argv)
 			"       tlfs-test fsync|fdatasync FILE...\n"
 			"       tlfs-test osync FILE SIZE [CHUNK [direct]]\n"
 			"       tlfs-test falloc FILE MODE OFFSET LENGTH\n"
+			"       tlfs-test sync-range FILE OFFSET LENGTH\n"
 			"       tlfs-test tmpfile DIR [LINKNAME]\n"
 			"       tlfs-test flags FILE [VALUE]\n"
 			"       tlfs-test bench DIR PROCS MIB\n"

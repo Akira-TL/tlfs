@@ -20,3 +20,13 @@ cmp "$MNT/f" /tmp/want || fail "content after replay"
 expect_eq "$(stat -c '%s %b' "$MNT/f")" "65536 $blocks1" "size and blocks after replay"
 umount "$MNT" || fail "second umount failed"
 fsck.tlfs /dev/vda || fail "fsck not clean"
+mount -t tlfs -o commit=1 "$DISK" "$MNT" && mkdir "$MNT/n" && tlfs policy no-history "$MNT/n" >/dev/null ||
+	fail "mount for writing into a zeroed range failed"
+head -c 120000 /dev/urandom >"$MNT/n/z" && sync &&
+	dd if=/dev/urandom of="$MNT/n/z" bs=4k seek=63 count=1 conv=notrunc 2>/dev/null &&
+	tlfs-test falloc "$MNT/n/z" 17 135168 24576 &&
+	dd if=/dev/urandom of="$MNT/n/z" bs=4k seek=33 count=1 conv=notrunc 2>/dev/null &&
+	tlfs-test sync-range "$MNT/n/z" 135168 4096 || fail "writing into a zeroed range failed"
+sleep 3
+fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "committed state after zeroing ahead"; }
+umount "$MNT" || fail "unmounting after writing into a zeroed range failed"
