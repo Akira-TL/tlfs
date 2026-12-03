@@ -2,6 +2,15 @@
 fresh
 extents() { tlfs-test where "$1" | wc -l; }
 used() { sync && df -k "$MNT" | awk 'NR == 2 { print $3 }'; }
+settled() {
+	prev=-1 cur=$(used)
+	while [ "$cur" != "$prev" ]; do
+		prev=$cur
+		sleep 2
+		cur=$(used)
+	done
+	echo "$cur"
+}
 scatter() {
 	bs=${3:-68}
 	cp "$MNT/$1" "/tmp/${1##*/}" || fail "saving $1 failed"
@@ -40,10 +49,11 @@ cmp "$MNT/nh/copy" /tmp/shared && cmp "$MNT/nh/shared" /tmp/shared || fail "cont
 cp "$MNT/full" /tmp/full1 || fail "saving the first version failed"
 scatter full 30
 versions=$(tlfs log "$MNT/full" | wc -l)
-before=$(used)
+before=$(settled)
 tlfs defrag "$MNT/full" || fail "defrag of a file with versions failed"
 expect_eq "$(tlfs log "$MNT/full" | wc -l)" "$versions" "versions after defrag"
-[ "$(used)" -le "$before" ] || fail "defrag moved blocks kept by versions"
+after=$(used)
+[ "$after" -le "$before" ] || fail "defrag moved blocks kept by versions: $before KiB used before, $after after"
 cmp "$MNT/full" /tmp/full || fail "content of the file with versions after defrag"
 tlfs cat -v 1 "$MNT/full" | cmp - /tmp/full1 || fail "the first version after defrag"
 
