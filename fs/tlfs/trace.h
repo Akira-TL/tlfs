@@ -142,6 +142,27 @@ TRACE_EVENT(tlfs_endio_batch,
 		  __entry->count, __entry->ns)
 );
 
+TRACE_EVENT(tlfs_defrag_file,
+	TP_PROTO(dev_t dev, u64 ino, u64 moved, int ret, u64 start),
+	TP_ARGS(dev, ino, moved, ret, start),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__field(u64, moved)
+		__field(int, ret)
+		__field(u64, ns)
+	),
+	TP_fast_assign(
+		__entry->dev = dev;
+		__entry->ino = ino;
+		__entry->moved = moved;
+		__entry->ret = ret;
+		__entry->ns = TLFS_TRACE_SINCE(start);
+	),
+	TP_printk("dev %d:%d ino %llu moved %llu ret %d ns %llu", MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->ino, __entry->moved, __entry->ret, __entry->ns)
+);
+
 #endif
 
 #undef TRACE_INCLUDE_PATH

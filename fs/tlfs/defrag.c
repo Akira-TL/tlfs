@@ -4,6 +4,7 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 #define DEFRAG_SMALL 64
 #define DEFRAG_SPAN 4096
@@ -113,16 +114,18 @@ bool tlfs_defrag_map(struct inode *inode, u64 pos, struct iomap *map)
 	return true;
 }
 
-static int flush(struct inode *inode, struct run *r, u64 end)
+static int flush(struct inode *inode, struct run *r, u64 end, u64 *moved)
 {
 	bool scattered = r->pieces > 1 && (end - r->first) / r->pieces < DEFRAG_SMALL;
 	int err = scattered ? rewrite(inode, r->first, end) : 0;
 
+	if (scattered && !err)
+		*moved += end - r->first;
 	*r = (struct run){ end, 0, 0 };
 	return err;
 }
 
-static int scan(struct inode *inode)
+static int scan(struct inode *inode, u64 *moved)
 {
 	u64 b = 0, end = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE);
 	struct run r = { 0, 0, 0 };
@@ -141,13 +144,13 @@ static int scan(struct inode *inode)
 			break;
 		if (x.first > b || !movable(inode, &x)) {
 			stop = x.first > b ? x.first : min(end, x.first + x.count);
-			err = flush(inode, &r, b);
+			err = flush(inode, &r, b, moved);
 			b = r.first = stop;
 			continue;
 		}
 		stop = min(end, x.first + x.count);
 		if (stop - r.first > DEFRAG_SPAN)
-			err = flush(inode, &r, b);
+			err = flush(inode, &r, b, moved);
 		if (x.bytenr + b - x.first != r.next_bytenr)
 			r.pieces++;
 		r.next_bytenr = x.bytenr + stop - x.first;
@@ -155,19 +158,22 @@ static int scan(struct inode *inode)
 		if (!err && fatal_signal_pending(current))
 			err = -EINTR;
 	}
-	return err ?: flush(inode, &r, min(b, end));
+	return err ?: flush(inode, &r, min(b, end), moved);
 }
 
 int tlfs_defrag_file(struct inode *inode)
 {
+	u64 start, moved = 0;
 	int err;
 
 	if (!S_ISREG(inode->i_mode) || TLFS_I(inode)->inlined || IS_SWAPFILE(inode) || tlfs_in_place(inode) ||
 	    tlfs_compress_set(inode))
 		return 0;
+	start = TLFS_TRACE_START(tlfs_defrag_file);
 	filemap_invalidate_lock(inode->i_mapping);
-	err = mapping_writably_mapped(inode->i_mapping) ? 0 : scan(inode);
+	err = mapping_writably_mapped(inode->i_mapping) ? 0 : scan(inode, &moved);
 	filemap_invalidate_unlock(inode->i_mapping);
+	trace_tlfs_defrag_file(inode->i_sb->s_dev, inode->i_ino, moved, err, start);
 	return err;
 }
 
