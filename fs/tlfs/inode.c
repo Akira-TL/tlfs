@@ -22,6 +22,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->br = NULL;
 	ti->state = 0;
 	ti->goal = 0;
+	ti->logged.gen = 0;
 	ti->versions = 0;
 	ti->history = 0;
 	ti->lineage = 0;

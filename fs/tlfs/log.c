@@ -479,10 +479,43 @@ static void mark_logged_csums(struct tlfs_fs *fs, const struct log_writer *w)
 	}
 }
 
+static struct tlfs_logged logged_now(struct tlfs_fs *fs, struct inode *inode)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+
+	return (struct tlfs_logged){ fs->generation, ti->disk_size, ti->versions, test_bit(TLFS_UNSEALED, &ti->state) };
+}
+
+static bool extents_logged(struct tlfs_branch *br, u64 ino)
+{
+	struct changed_keys *d = xa_load(&br->ext_changed, ino);
+
+	return !d || xa_empty(&d->keys);
+}
+
+bool tlfs_log_covers_data(struct inode *inode)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+	struct tlfs_branch *br = TLFS_BR(inode);
+	struct tlfs_inode *ti = TLFS_I(inode);
+	struct tlfs_logged now;
+	bool covered;
+
+	if (ti->inlined || br->fresh)
+		return false;
+	down_read(&br->tree.lock);
+	now = logged_now(fs, inode);
+	covered = now.gen == ti->logged.gen && now.size == ti->logged.size && now.versions == ti->logged.versions &&
+		  now.unsealed == ti->logged.unsealed && extents_logged(br, inode->i_ino);
+	up_read(&br->tree.lock);
+	return covered;
+}
+
 static int log_inode(struct inode *inode)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct log_writer w = { .br = TLFS_BR(inode) };
+	struct tlfs_logged now;
 	void *changed;
 	u64 head;
 	int err;
@@ -502,6 +535,7 @@ static int log_inode(struct inode *inode)
 	if (err && err != -EAGAIN)
 		w.err = err;
 	changed = xa_load(&w.br->vers_changed, inode->i_ino);
+	now = logged_now(fs, inode);
 	if (err != -EAGAIN)
 		err = w.err ?: tlfs_log_inode_state(fs, &w, inode);
 	up_write(&w.br->tree.lock);
@@ -524,6 +558,7 @@ static int log_inode(struct inode *inode)
 		tlfs_namelog_logged(&w);
 		stamps_logged(&w);
 		mark_logged_csums(fs, &w);
+		TLFS_I(inode)->logged = now;
 		if (changed)
 			xa_cmpxchg(&w.br->vers_changed, inode->i_ino, changed, xa_mk_value(TLFS_I(inode)->versions),
 				   GFP_NOFS);

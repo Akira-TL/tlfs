@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/bio.h>
+#include <linux/blkdev.h>
 #include <linux/blk-crypto.h>
 #include <linux/fsverity.h>
 #include <linux/iomap.h>
@@ -1121,11 +1122,11 @@ static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	if (tlfs_volatile(inode))
 		return 0;
 	err = file_write_and_wait_range(file, start, end);
-	if (!err)
-		err = sync_inode_metadata(inode, 1);
-	if (!err)
-		err = tlfs_log_inode(inode);
-	return err;
+	if (err)
+		return err;
+	if (datasync && tlfs_log_covers_data(inode))
+		return blkdev_issue_flush(inode->i_sb->s_bdev);
+	return sync_inode_metadata(inode, 1) ?: tlfs_log_inode(inode);
 }
 
 const struct file_operations tlfs_file_operations = {

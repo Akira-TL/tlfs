@@ -252,6 +252,13 @@ struct tlfs_extmap {
 	bool loaded;
 };
 
+struct tlfs_logged {
+	u64 gen;
+	u64 size;
+	u64 versions;
+	bool unsealed;
+};
+
 struct tlfs_inode {
 	struct mutex obj_lock;
 	struct inode vfs;
@@ -268,6 +275,7 @@ struct tlfs_inode {
 	unsigned long auto_since;
 	u64 auto_last_end;
 	u64 disk_size;
+	struct tlfs_logged logged;
 	struct timespec64 btime;
 	u64 parent;
 	u64 goal;
@@ -793,6 +801,7 @@ int tlfs_wait_bhs(struct buffer_head **bhs, unsigned int n);
 int tlfs_write_bhs(struct buffer_head **bhs, unsigned int n);
 void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode);
 int tlfs_log_inode(struct inode *inode);
+bool tlfs_log_covers_data(struct inode *inode);
 int tlfs_log_replay(struct tlfs_fs *fs);
 void tlfs_log_release(struct tlfs_fs *fs);
 void tlfs_log_new_tx(struct tlfs_fs *fs);
