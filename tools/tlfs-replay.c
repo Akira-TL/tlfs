@@ -492,6 +492,21 @@ static void load_oracle(struct replay *r)
 	fclose(f);
 }
 
+static void load_tree(struct replay *r, const char *path)
+{
+	char cmd[4300], line[64];
+	u64 ino, parent;
+	FILE *in;
+
+	snprintf(cmd, sizeof(cmd), "gzip -dc '%s' 2>/dev/null", path);
+	in = popen(cmd, "r");
+	while (in && fgets(line, sizeof(line), in))
+		if (sscanf(line, "%" SCNu64 " %" SCNu64, &ino, &parent) == 2)
+			obj(r, ino)->parent = parent;
+	if (in)
+		pclose(in);
+}
+
 static bool target(struct replay *r, struct obj *o)
 {
 	u8 l = label(r, o);
@@ -595,12 +610,13 @@ static void report(struct replay *r, struct stats *s)
 
 static void replay_one(struct replay *r, const char *trace, struct stats *s)
 {
-	char cmd[4200], line[512], labels[4200];
+	char cmd[4200], line[512], labels[4200], tree[4200];
 	size_t len = strlen(trace) - strlen(".trace.gz");
 	const char *base = strrchr(trace, '/');
 	FILE *in;
 
 	snprintf(labels, sizeof(labels), "%.*s.labels", (int)len, trace);
+	snprintf(tree, sizeof(tree), "%.*s.tree.gz", (int)len, trace);
 	snprintf(cmd, sizeof(cmd), "gzip -dc '%s'", trace);
 	load_labels(r, labels);
 	r->name = strndup(base ? base + 1 : trace, len - (size_t)(base ? base + 1 - trace : 0));
@@ -610,6 +626,7 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 	r->mask = 0;
 	r->active = UINT32_MAX;
 	r->due = r->rows = r->events = 0;
+	load_tree(r, tree);
 	if (r->policy == P_ORACLE)
 		load_oracle(r);
 	in = popen(cmd, "r");

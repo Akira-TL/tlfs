@@ -23,6 +23,14 @@ capture() {
 		cd / && umount "$mnt"
 		return
 	fi
+	(cd "$mnt" && find . -type f) | sort >"/tmp/$w.before"
+	python3 - "$mnt" <<'PY' | gzip -1 >"$out/$w.tree.gz"
+import os, sys
+for top, dirs, files in os.walk(sys.argv[1]):
+    parent = os.lstat(top).st_ino
+    for name in dirs + files:
+        print(os.lstat(os.path.join(top, name)).st_ino, parent)
+PY
 	sync && sleep "$AGE"
 	echo >$tr/trace
 	echo 1 >$tr/events/tlfs/tlfs_activity/enable
@@ -72,13 +80,19 @@ gitmake_work() {
 	cd git && make -j"$(pick 2 8 4)" $opts git || return 1
 	for i in 1 2; do touch builtin/add.c && make -j"$(pick 2 8 4)" $opts git || return 1; done
 }
-gitmake_labels() { label source git; }
+gitmake_labels() {
+	label source git
+	(cd "$mnt" && find git -type f) | sed 's|^|./|' | sort | comm -13 "/tmp/$w.before" - | while read -r f; do
+		label build-output "${f#./}"
+	done
+}
 
 npm_prepare() { tar xzf /opt/src/npm-cache.tar.gz && mv npm-cache .npm && tar xzf "/opt/src/$proj.tar.gz"; }
 npm_work() {
 	export npm_config_cache=$mnt/.npm npm_config_offline=true npm_config_audit=false npm_config_fund=false
 	cd "$proj" || return 1
 	for i in $(seq 1 "$run"); do
+		label build-output "$proj/node_modules"
 		rm -rf node_modules && npm ci >/dev/null || return 1
 		for j in 1 2 3; do echo "// $i $j" >>"$(ls src/*.ts | head -1)" && npm run build >/dev/null || return 1; done
 	done
