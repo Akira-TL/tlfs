@@ -43,7 +43,10 @@ void tlfs_dir_inputs(const struct tlfs_dir_behave *b, u64 subdirs, u64 age_ns, s
 	x = put(x, b->gone_sizes, TLFS_GONE_SIZE_BUCKETS);
 	x = put(x, b->renames, TLFS_RENAME_KINDS);
 	x = put(x, b->gaps, TLFS_GAP_BUCKETS);
+	x = put(x, &b->late, 1);
+	x = put(x, &b->rewritten, 1);
 	x = put(x, &b->churning, 1);
+	x = put(x, &b->grew, 1);
 	*x++ = tlfs_log_q4(subdirs);
 	*x++ = !b->churning ? 0 : b->churning >= subdirs ? 256 : (s32)(b->churning * 256 / subdirs);
 	*x = tlfs_log_q4(age_ns / 1000000);

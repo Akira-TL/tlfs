@@ -213,34 +213,42 @@ TRACE_EVENT(tlfs_dir_behave,
 		__field(dev_t, dev)
 		__field(u64, ino)
 		__field(s32, net)
+		__field(u16, grew)
 		__array(u16, made, TLFS_CHILD_KINDS)
 		__array(u16, gone, TLFS_CHILD_KINDS)
 		__array(u16, ages, TLFS_AGE_BUCKETS)
 		__array(u16, gone_sizes, TLFS_GONE_SIZE_BUCKETS)
 		__array(u16, renames, TLFS_RENAME_KINDS)
 		__array(u16, gaps, TLFS_GAP_BUCKETS)
+		__field(u16, late)
+		__field(u16, rewritten)
 		__field(u16, churning)
 	),
 	TP_fast_assign(
 		__entry->dev = sb->s_dev;
 		__entry->ino = ino;
 		__entry->net = b->net;
+		__entry->grew = b->grew;
 		memcpy(__entry->made, b->made, sizeof(b->made));
 		memcpy(__entry->gone, b->gone, sizeof(b->gone));
 		memcpy(__entry->ages, b->ages, sizeof(b->ages));
 		memcpy(__entry->gone_sizes, b->gone_sizes, sizeof(b->gone_sizes));
 		memcpy(__entry->renames, b->renames, sizeof(b->renames));
 		memcpy(__entry->gaps, b->gaps, sizeof(b->gaps));
+		__entry->late = b->late;
+		__entry->rewritten = b->rewritten;
 		__entry->churning = b->churning;
 	),
-	TP_printk("dev %d:%d ino %llu net %d made %s gone %s ages %s gone_sizes %s renames %s gaps %s churning %u",
-		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino, __entry->net,
+	TP_printk("dev %d:%d ino %llu net %d grew %u made %s gone %s ages %s gone_sizes %s renames %s gaps %s "
+		  "late %u rewritten %u churning %u",
+		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino, __entry->net, __entry->grew,
 		  __print_array(__entry->made, TLFS_CHILD_KINDS, sizeof(u16)),
 		  __print_array(__entry->gone, TLFS_CHILD_KINDS, sizeof(u16)),
 		  __print_array(__entry->ages, TLFS_AGE_BUCKETS, sizeof(u16)),
 		  __print_array(__entry->gone_sizes, TLFS_GONE_SIZE_BUCKETS, sizeof(u16)),
 		  __print_array(__entry->renames, TLFS_RENAME_KINDS, sizeof(u16)),
-		  __print_array(__entry->gaps, TLFS_GAP_BUCKETS, sizeof(u16)), __entry->churning)
+		  __print_array(__entry->gaps, TLFS_GAP_BUCKETS, sizeof(u16)), __entry->late, __entry->rewritten,
+		  __entry->churning)
 );
 
 TRACE_EVENT(tlfs_defrag_file,

@@ -8,7 +8,9 @@ import numpy as np
 
 HIDDEN = 16
 WEIGHT_MAX = 32767.0
-DIR_CHURN = [3, 4, 14, 15, 16, 22]
+DIR_CHURN = [3, 4, 14, 15, 16, 22, 23, 24]
+DIR_GREW = 25
+DIR_GREW_SHOWN = 24
 KINDS = ("f", "d")
 SOURCE = "source"
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,7 +83,8 @@ def load(path: Path, known: dict[tuple[str, str], tuple[str, int]], kind: str) -
     rows = Rows(workload, np.array(xs, dtype=np.float64), np.array(ys, dtype=np.float64), np.array(src))
     if kind != "d":
         return rows
-    return subset(rows, (rows.y == 0) | (rows.x[:, DIR_CHURN].sum(axis=1) > 0))
+    shown = (rows.x[:, DIR_CHURN].sum(axis=1) > 0) | (rows.x[:, DIR_GREW] >= DIR_GREW_SHOWN)
+    return subset(rows, (rows.y == 0) | shown)
 
 
 def subset(rows: Rows, keep: np.ndarray) -> Rows:

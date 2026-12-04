@@ -58,13 +58,39 @@ void tlfs_behave_file(struct inode *inode, unsigned int kind, s64 offset, u64 le
 	if (!b)
 		return;
 	now = ktime_get_ns();
-	if (kind == TLFS_ACT_WRITE)
-		tlfs_file_write(&b->file, now, offset, len, i_size_read(inode));
-	else if (kind == TLFS_ACT_FSYNC)
+	if (kind == TLFS_ACT_FSYNC)
 		tlfs_file_fsync(&b->file, now);
 	else
 		tlfs_file_truncate(&b->file, now);
 	activate(b, false);
+}
+
+static void tell_parent(struct file *file, unsigned int shapes)
+{
+	struct dentry *parent = dget_parent(file->f_path.dentry);
+	struct tlfs_behave *b = get(d_inode(parent));
+
+	if (b) {
+		tlfs_dir_shapes(&b->dir, shapes);
+		activate(b, false);
+	}
+	dput(parent);
+}
+
+void tlfs_behave_write(struct file *file, loff_t pos, size_t len)
+{
+	struct inode *inode = file_inode(file);
+	struct tlfs_behave *b;
+	unsigned int shapes;
+
+	trace_tlfs_activity(inode, TLFS_I(inode)->parent, TLFS_ACT_WRITE, pos, len);
+	b = get(inode);
+	if (!b)
+		return;
+	shapes = tlfs_file_write(&b->file, ktime_get_ns(), pos, len, i_size_read(inode), tlfs_age_ns(inode));
+	activate(b, false);
+	if (shapes)
+		tell_parent(file, shapes);
 }
 
 static void dir_event(struct inode *dir, struct inode *child, unsigned int kind)

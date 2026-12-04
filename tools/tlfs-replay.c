@@ -353,14 +353,19 @@ static bool gone(struct replay *r, struct obj *o, struct obj *p, u64 now, u64 si
 	return tlfs_dir_gone(&p->d, now, dir ? TLFS_CHILD_DIR : TLFS_CHILD_FILE, age, size);
 }
 
-static void written(struct replay *r, struct obj *o, u64 now, u64 off, u64 len, u64 size)
+static void written(struct replay *r, struct obj *o, struct obj *p, u64 now, u64 off, u64 len, u64 size)
 {
 	enum tlfs_write_kind k = tlfs_write_kind(&o->f, off, len, size);
+	unsigned int told;
 
 	if (k != TLFS_WRITE_APPEND && k != TLFS_WRITE_EXTEND && !o->nonappend++)
 		o->first_ns = now;
-	tlfs_file_write(&o->f, now, off, len, size);
+	told = tlfs_file_write(&o->f, now, off, len, size, age(o, now));
 	o->size = off + len > size ? off + len : size;
+	if (told && p) {
+		tlfs_dir_shapes(&p->d, told);
+		activate(r, p, now);
+	}
 	if (rules_on(r) && tlfs_rule_scattered(&o->rules, off, len, size) && !switched_above(r, o) &&
 	    tlfs_rule_random(&o->rules, now, size))
 		set_state(r, o, S_NO_HISTORY, now);
@@ -431,7 +436,7 @@ static void event(struct replay *r, const char *line)
 		r->renamed_into = parent;
 	} else {
 		if (!strcmp(kind, "write"))
-			written(r, o, now, (u64)off, len, size);
+			written(r, o, p, now, (u64)off, len, size);
 		else if (!strcmp(kind, "fsync"))
 			tlfs_file_fsync(&o->f, now);
 		else

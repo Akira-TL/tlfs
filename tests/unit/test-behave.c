@@ -22,10 +22,10 @@ static void classifies_writes(void)
 	struct tlfs_file_behave b = { 0 };
 
 	assert(tlfs_write_kind(&b, 0, 4096, 0) == TLFS_WRITE_APPEND);
-	tlfs_file_write(&b, 1, 0, 4096, 0);
+	tlfs_file_write(&b, 1, 0, 4096, 0, 0);
 	assert(tlfs_write_kind(&b, 8192, 4096, 4096) == TLFS_WRITE_EXTEND);
 	assert(tlfs_write_kind(&b, 2048, 4096, 4096) == TLFS_WRITE_TAIL);
-	tlfs_file_write(&b, 2, 4096, 4096, 4096);
+	tlfs_file_write(&b, 2, 4096, 4096, 4096, 0);
 	assert(tlfs_write_kind(&b, 8192, 100, 1 << 20) == TLFS_WRITE_SEQUENTIAL);
 	assert(tlfs_write_kind(&b, 65536, 4096, 1 << 20) == TLFS_WRITE_OVERWRITE);
 	assert(tlfs_write_kind(&b, (1 << 20) - 100, 4096, 1 << 20) == TLFS_WRITE_EXTEND);
@@ -36,10 +36,10 @@ static void counts_file_events(void)
 {
 	struct tlfs_file_behave b = { 0 };
 
-	tlfs_file_write(&b, 10 * MS, 0, 4096, 0);
-	tlfs_file_write(&b, 10 * MS + 500, 1 << 20, 200 << 10, 1 << 30);
+	tlfs_file_write(&b, 10 * MS, 0, 4096, 0, 0);
+	tlfs_file_write(&b, 10 * MS + 500, 1 << 20, 200 << 10, 1 << 30, 0);
 	tlfs_file_fsync(&b, 30 * MS);
-	tlfs_file_write(&b, 3000 * MS, 64 << 20, 4096, 1 << 30);
+	tlfs_file_write(&b, 3000 * MS, 64 << 20, 4096, 1 << 30, 0);
 	assert(b.sizes[0] == 2 && b.sizes[6] == 1);
 	assert(b.jumps[0] == 1 && b.jumps[3] == 1 && b.jumps[5] == 1);
 	assert(b.gaps[0] == 1 && b.gaps[2] == 1 && b.gaps[4] == 1);
@@ -69,6 +69,32 @@ static void counts_directory_events(void)
 	tlfs_dir_tick(&b);
 	assert(!b.made[TLFS_CHILD_FILE] && !b.renames[TLFS_RENAME_OUT] && !b.gaps[0]);
 	assert(b.net == TLFS_BURST - 4 && b.churning == 3 && b.last_ns == 5 * MS);
+}
+
+static void reports_child_shapes(void)
+{
+	struct tlfs_file_behave f = { 0 };
+	struct tlfs_dir_behave d = { 0 };
+
+	assert(tlfs_file_write(&f, 0, 0, 4096, 0, 0) == 0);
+	assert(tlfs_file_write(&f, MS, 4096, 4096, 4096, 5 * MS) == 0);
+	assert(tlfs_file_write(&f, 20 * MS, 0, 100, 8192, 20 * MS) == (TLFS_SHAPE_LATE | TLFS_SHAPE_REWRITE));
+	assert(tlfs_file_write(&f, 30 * MS, 0, 100, 8192, 30 * MS) == 0);
+	tlfs_file_tick(&f);
+	assert(tlfs_file_write(&f, 40 * MS, 0, 100, 8192, 40 * MS) == 0);
+	memset(&f, 0, sizeof(f));
+	assert(tlfs_file_write(&f, 0, 0, 100, 8192, 120000 * MS) == 0);
+	tlfs_dir_shapes(&d, TLFS_SHAPE_LATE | TLFS_SHAPE_REWRITE);
+	tlfs_dir_shapes(&d, TLFS_SHAPE_LATE);
+	assert(d.late == 2 && d.rewritten == 1);
+	tlfs_dir_tick(&d);
+	assert(!d.late && !d.rewritten && !d.grew);
+	tlfs_dir_made(&d, 0, TLFS_CHILD_FILE);
+	tlfs_dir_tick(&d);
+	tlfs_dir_made(&d, 0, TLFS_CHILD_FILE);
+	tlfs_dir_gone(&d, 0, TLFS_CHILD_FILE, 0, 0);
+	tlfs_dir_tick(&d);
+	assert(d.grew == 1);
 }
 
 static void saturates(void)
@@ -113,6 +139,7 @@ int main(void)
 	counts_file_events();
 	counts_directory_events();
 	saturates();
+	reports_child_shapes();
 	applies_threshold_rules();
 	printf("test-behave: all passed\n");
 	return 0;

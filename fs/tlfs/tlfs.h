@@ -884,6 +884,7 @@ void tlfs_auto_created(struct dentry *dentry, struct inode *dir);
 void tlfs_auto_removed(struct inode *dir, struct inode *inode);
 void tlfs_auto_written(struct file *file, loff_t pos, size_t len);
 void tlfs_behave_file(struct inode *inode, unsigned int kind, s64 offset, u64 len);
+void tlfs_behave_write(struct file *file, loff_t pos, size_t len);
 void tlfs_behave_child(struct inode *dir, struct inode *child, unsigned int kind);
 void tlfs_behave_rename(struct inode *old_dir, struct inode *new_dir, struct inode *old, struct inode *new);
 void tlfs_behave_release(struct inode *inode);
