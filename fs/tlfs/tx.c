@@ -28,7 +28,7 @@ static void tx_dirty(void *ctx, void *handle)
 	u64 bnr = tlfs_node_bnr(handle);
 
 	if (!xa_load(&fs->dirty, bnr)) {
-		folio_get(handle);
+		tlfs_node_hold(handle);
 		if (xa_err(xa_store(&fs->dirty, bnr, handle, GFP_NOFS))) {
 			tlfs_node_put(handle);
 			tlfs_abort(fs, -ENOMEM);

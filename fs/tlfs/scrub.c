@@ -65,10 +65,10 @@ static void check_node(struct scrub *s, u64 bnr, const void *data)
 	s->out->nodes++;
 	for (copy = 0; !s->err && copy < tlfs_node_copies(fs); copy++) {
 		at = bnr + copy * TLFS_NODE_SPAN;
-		if (!tlfs_node_io(fs, s->node, at, REQ_OP_READ) && !memcmp(buf, data, TLFS_NODE_SIZE))
+		if (!tlfs_node_io(fs, buf, at, REQ_OP_READ) && !memcmp(buf, data, TLFS_NODE_SIZE))
 			continue;
 		memcpy(buf, data, TLFS_NODE_SIZE);
-		if (writable(fs) && !tlfs_node_io(fs, s->node, at, REQ_OP_WRITE)) {
+		if (writable(fs) && !tlfs_node_io(fs, buf, at, REQ_OP_WRITE)) {
 			tlfs_err(fs->sb, "block %llu: damaged, rewritten by scrub", at);
 			atomic64_inc(&fs->node_fixes);
 		} else {

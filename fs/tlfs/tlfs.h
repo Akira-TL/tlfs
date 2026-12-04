@@ -6,6 +6,7 @@
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
 #include <linux/fsverity.h>
+#include <linux/list_lru.h>
 #include <linux/maple_tree.h>
 #include <linux/quota.h>
 #include <linux/mutex.h>
@@ -205,7 +206,9 @@ struct tlfs_fs {
 	u64 rc_cached;
 	unsigned long evict_cursor;
 
-	struct inode *meta;
+	struct xarray nodes;
+	struct list_lru node_lru;
+	struct shrinker *node_shrinker;
 	struct xarray dirty;
 	struct xarray node_locks[TLFS_MAX_LEVEL];
 	struct mutex log_lock;
@@ -410,10 +413,11 @@ int tlfs_nodes_init(struct tlfs_fs *fs);
 void tlfs_nodes_exit(struct tlfs_fs *fs);
 int tlfs_node_read(struct tlfs_fs *fs, u64 bnr, void **data, void **handle);
 int tlfs_node_new(struct tlfs_fs *fs, u64 bnr, void **data, void **handle);
+void tlfs_node_hold(void *handle);
 void tlfs_node_put(void *handle);
 u64 tlfs_node_bnr(void *handle);
 int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes);
-int tlfs_node_io(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op);
+int tlfs_node_io(struct tlfs_fs *fs, void *buf, u64 at, blk_opf_t op);
 void tlfs_node_locks_init(struct tlfs_fs *fs);
 void tlfs_node_locks_trim(struct tlfs_fs *fs);
 void tlfs_node_locks_free(struct tlfs_fs *fs);

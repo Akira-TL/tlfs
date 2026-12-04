@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/bio.h>
 #include <linux/blkdev.h>
-#include <linux/pagemap.h>
+#include <linux/highmem.h>
 #include <linux/refcount.h>
+#include <linux/shrinker.h>
 #include <linux/slab.h>
+#include <linux/vmalloc.h>
 
 #include "tlfs.h"
-
-#if !IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE)
-#error "tlfs keeps its 16 KiB tree nodes in large page cache folios, which need CONFIG_TRANSPARENT_HUGEPAGE"
-#endif
 
 struct node_lock {
 	struct rw_semaphore sem;
@@ -101,39 +99,79 @@ void tlfs_node_locks_free(struct tlfs_fs *fs)
 		xa_destroy(&fs->node_locks[level]);
 }
 
-static pgoff_t node_index(u64 bnr)
+enum { NODE_UPTODATE, NODE_LOADING, NODE_REFERENCED };
+
+#define NODE_DEAD (-1)
+
+struct tlfs_node {
+	u64 bnr;
+	void *data;
+	atomic_t refs;
+	unsigned long flags;
+	struct list_head lru;
+	struct rcu_head rcu;
+};
+
+static void *alloc_data(void)
 {
-	return (bnr << TLFS_BLOCK_SHIFT) >> PAGE_SHIFT;
+	struct folio *folio = folio_alloc(GFP_NOFS | __GFP_NORETRY | __GFP_NOWARN, get_order(TLFS_NODE_SIZE));
+
+	return folio ? folio_address(folio) : __vmalloc(TLFS_NODE_SIZE, GFP_NOFS);
 }
 
-static struct bio *node_bio(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op)
+static void free_data(void *data)
 {
-	struct bio *bio = bio_alloc(fs->sb->s_bdev, 1, op | REQ_META, GFP_NOFS);
+	if (is_vmalloc_addr(data))
+		vfree(data);
+	else
+		folio_put(virt_to_folio(data));
+}
+
+static struct bio *node_bio(struct tlfs_fs *fs, void *buf, u64 at, blk_opf_t op)
+{
+	struct bio *bio = bio_alloc(fs->sb->s_bdev, bio_add_max_vecs(buf, TLFS_NODE_SIZE), op | REQ_META, GFP_NOFS);
 
 	bio->bi_iter.bi_sector = at << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	bio_add_folio_nofail(bio, folio, TLFS_NODE_SIZE, 0);
+	if (is_vmalloc_addr(buf))
+		bio_add_vmalloc(bio, buf, TLFS_NODE_SIZE);
+	else
+		bio_add_virt_nofail(bio, buf, TLFS_NODE_SIZE);
 	return bio;
 }
 
-int tlfs_node_io(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op)
+static void read_done(void *buf)
 {
-	struct bio *bio = node_bio(fs, folio, at, op);
+	if (is_vmalloc_addr(buf))
+		invalidate_kernel_vmap_range(buf, TLFS_NODE_SIZE);
+}
+
+int tlfs_node_io(struct tlfs_fs *fs, void *buf, u64 at, blk_opf_t op)
+{
+	struct bio *bio = node_bio(fs, buf, at, op);
 	int err = submit_bio_wait(bio);
 
 	bio_put(bio);
+	if (!err && !op_is_write(op))
+		read_done(buf);
 	return err;
 }
 
-static bool read_copy(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
+static void mark_uptodate(struct tlfs_node *n)
 {
-	void *data = folio_address(folio);
+	smp_mb__before_atomic();
+	set_bit(NODE_UPTODATE, &n->flags);
+}
+
+static bool read_copy(struct tlfs_fs *fs, struct tlfs_node *n)
+{
 	unsigned int copy;
 
 	for (copy = 1; copy < tlfs_node_copies(fs); copy++) {
-		if (tlfs_node_io(fs, folio, bnr + copy * TLFS_NODE_SPAN, REQ_OP_READ) || tlfs_node_read_problem(data, bnr))
+		if (tlfs_node_io(fs, n->data, n->bnr + copy * TLFS_NODE_SPAN, REQ_OP_READ) ||
+		    tlfs_node_read_problem(n->data, n->bnr))
 			continue;
-		if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || tlfs_node_io(fs, folio, bnr, REQ_OP_WRITE))
-			tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", bnr);
+		if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || tlfs_node_io(fs, n->data, n->bnr, REQ_OP_WRITE))
+			tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", n->bnr);
 		else
 			atomic64_inc(&fs->node_fixes);
 		return true;
@@ -141,85 +179,130 @@ static bool read_copy(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
 	return false;
 }
 
-static int load(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
+static int load(struct tlfs_fs *fs, struct tlfs_node *n)
 {
-	bool unreadable = tlfs_node_io(fs, folio, bnr, REQ_OP_READ);
-	const char *problem = unreadable ? "unreadable" : tlfs_node_read_problem(folio_address(folio), bnr);
+	bool unreadable = tlfs_node_io(fs, n->data, n->bnr, REQ_OP_READ);
+	const char *problem = unreadable ? "unreadable" : tlfs_node_read_problem(n->data, n->bnr);
 
-	if (problem && read_copy(fs, folio, bnr)) {
-		tlfs_err(fs->sb, "block %llu: %s, repaired from its copy", bnr, problem);
+	if (problem && read_copy(fs, n)) {
+		tlfs_err(fs->sb, "block %llu: %s, repaired from its copy", n->bnr, problem);
 		problem = NULL;
 	}
 	if (problem) {
-		tlfs_err(fs->sb, "block %llu: %s", bnr, problem);
+		tlfs_err(fs->sb, "block %llu: %s", n->bnr, problem);
 		return unreadable ? -EIO : -EUCLEAN;
 	}
-	folio_mark_uptodate(folio);
+	mark_uptodate(n);
 	return 0;
 }
 
-static struct folio *node_get(struct tlfs_fs *fs, u64 bnr)
+static struct tlfs_node *lookup(struct tlfs_fs *fs, u64 bnr)
 {
-	struct address_space *mapping = fs->meta->i_mapping;
-	struct folio *folio = filemap_get_folio(mapping, node_index(bnr));
-	int err;
+	struct tlfs_node *n;
 
-	if (!IS_ERR(folio)) {
-		if (folio_test_uptodate(folio))
-			return folio;
-		folio_put(folio);
+	rcu_read_lock();
+	n = xa_load(&fs->nodes, bnr);
+	if (n && !atomic_inc_unless_negative(&n->refs))
+		n = NULL;
+	rcu_read_unlock();
+	return n;
+}
+
+static struct tlfs_node *find_or_create(struct tlfs_fs *fs, u64 bnr)
+{
+	struct tlfs_node *n, *old;
+
+	for (;;) {
+		n = lookup(fs, bnr);
+		if (n)
+			return n;
+		n = kzalloc(sizeof(*n), GFP_NOFS);
+		if (n)
+			n->data = alloc_data();
+		if (!n || !n->data) {
+			kfree(n);
+			return ERR_PTR(-ENOMEM);
+		}
+		n->bnr = bnr;
+		atomic_set(&n->refs, 1);
+		INIT_LIST_HEAD(&n->lru);
+		old = xa_cmpxchg(&fs->nodes, bnr, NULL, n, GFP_NOFS);
+		if (!old) {
+			list_lru_add_obj(&fs->node_lru, &n->lru);
+			return n;
+		}
+		free_data(n->data);
+		kfree(n);
+		if (xa_is_err(old))
+			return ERR_PTR(xa_err(old));
+		cond_resched();
 	}
-	folio = __filemap_get_folio(mapping, node_index(bnr), FGP_LOCK | FGP_CREAT, GFP_NOFS);
-	if (IS_ERR(folio))
-		return folio;
-	err = folio_test_uptodate(folio) ? 0 : load(fs, folio, bnr);
-	folio_unlock(folio);
-	if (err) {
-		folio_put(folio);
-		return ERR_PTR(err);
-	}
-	return folio;
+}
+
+static int make_ready(struct tlfs_fs *fs, struct tlfs_node *n)
+{
+	int err = 0;
+
+	if (test_bit_acquire(NODE_UPTODATE, &n->flags))
+		return 0;
+	wait_on_bit_lock(&n->flags, NODE_LOADING, TASK_UNINTERRUPTIBLE);
+	if (!test_bit(NODE_UPTODATE, &n->flags))
+		err = load(fs, n);
+	clear_and_wake_up_bit(NODE_LOADING, &n->flags);
+	return err;
 }
 
 int tlfs_node_read(struct tlfs_fs *fs, u64 bnr, void **data, void **handle)
 {
-	struct folio *folio;
+	struct tlfs_node *n;
+	int err;
 
 	if (bnr < fs->data_start || bnr > fs->total_blocks - fs->node_blocks) {
 		tlfs_err(fs->sb, "tree pointer to block %llu outside the data area", bnr);
 		return -EUCLEAN;
 	}
-	folio = node_get(fs, bnr);
-	if (IS_ERR(folio))
-		return PTR_ERR(folio);
-	*data = folio_address(folio);
-	*handle = folio;
+	n = find_or_create(fs, bnr);
+	if (IS_ERR(n))
+		return PTR_ERR(n);
+	err = make_ready(fs, n);
+	if (err) {
+		tlfs_node_put(n);
+		return err;
+	}
+	set_bit(NODE_REFERENCED, &n->flags);
+	*data = n->data;
+	*handle = n;
 	return 0;
 }
 
 int tlfs_node_new(struct tlfs_fs *fs, u64 bnr, void **data, void **handle)
 {
-	struct folio *folio = __filemap_get_folio(fs->meta->i_mapping, node_index(bnr), FGP_LOCK | FGP_CREAT,
-						  GFP_NOFS);
+	struct tlfs_node *n = find_or_create(fs, bnr);
 
-	if (IS_ERR(folio))
-		return PTR_ERR(folio);
-	memset(folio_address(folio), 0, TLFS_NODE_SIZE);
-	folio_mark_uptodate(folio);
-	folio_unlock(folio);
-	*data = folio_address(folio);
-	*handle = folio;
+	if (IS_ERR(n))
+		return PTR_ERR(n);
+	wait_on_bit_lock(&n->flags, NODE_LOADING, TASK_UNINTERRUPTIBLE);
+	memset(n->data, 0, TLFS_NODE_SIZE);
+	mark_uptodate(n);
+	clear_and_wake_up_bit(NODE_LOADING, &n->flags);
+	*data = n->data;
+	*handle = n;
 	return 0;
+}
+
+void tlfs_node_hold(void *handle)
+{
+	atomic_inc(&((struct tlfs_node *)handle)->refs);
 }
 
 void tlfs_node_put(void *handle)
 {
-	folio_put(handle);
+	atomic_dec(&((struct tlfs_node *)handle)->refs);
 }
 
 u64 tlfs_node_bnr(void *handle)
 {
-	return folio_pos(handle) >> TLFS_BLOCK_SHIFT;
+	return ((struct tlfs_node *)handle)->bnr;
 }
 
 static int view_get(void *ctx, u64 bnr, const void **data, void **handle)
@@ -234,43 +317,53 @@ static void view_put(void *ctx, void *handle)
 
 static void readahead_end(struct bio *bio)
 {
-	struct folio *folio = bio_first_folio_all(bio);
+	struct tlfs_node *n = bio->bi_private;
 
-	if (!bio->bi_status && !tlfs_node_read_problem(folio_address(folio), folio_pos(folio) >> TLFS_BLOCK_SHIFT))
-		folio_mark_uptodate(folio);
-	folio_unlock(folio);
+	if (!bio->bi_status) {
+		read_done(n->data);
+		if (!tlfs_node_read_problem(n->data, n->bnr))
+			mark_uptodate(n);
+	}
+	clear_and_wake_up_bit(NODE_LOADING, &n->flags);
+	tlfs_node_put(n);
 	bio_put(bio);
 }
 
 static void node_readahead(void *ctx, u64 bnr)
 {
 	struct tlfs_fs *fs = ctx;
-	struct folio *folio;
+	struct tlfs_node *n;
 	struct bio *bio;
 
 	if (bnr < fs->data_start || bnr > fs->total_blocks - fs->node_blocks)
 		return;
-	folio = __filemap_get_folio(fs->meta->i_mapping, node_index(bnr), FGP_LOCK | FGP_CREAT | FGP_NOWAIT,
-				    GFP_NOFS);
-	if (IS_ERR(folio))
+	n = find_or_create(fs, bnr);
+	if (IS_ERR(n))
 		return;
-	if (folio_test_uptodate(folio)) {
-		folio_unlock(folio);
-	} else {
-		bio = node_bio(fs, folio, bnr, REQ_OP_READ | REQ_RAHEAD);
-		bio->bi_end_io = readahead_end;
-		submit_bio(bio);
+	if (test_bit_acquire(NODE_UPTODATE, &n->flags) || test_and_set_bit_lock(NODE_LOADING, &n->flags)) {
+		tlfs_node_put(n);
+		return;
 	}
-	folio_put(folio);
+	if (test_bit(NODE_UPTODATE, &n->flags)) {
+		clear_and_wake_up_bit(NODE_LOADING, &n->flags);
+		tlfs_node_put(n);
+		return;
+	}
+	bio = node_bio(fs, n->data, bnr, REQ_OP_READ | REQ_RAHEAD);
+	bio->bi_private = n;
+	bio->bi_end_io = readahead_end;
+	submit_bio(bio);
 }
 
 static bool node_cached(void *ctx, u64 bnr)
 {
-	struct folio *folio = filemap_get_folio(((struct tlfs_fs *)ctx)->meta->i_mapping, node_index(bnr));
-	bool cached = !IS_ERR(folio) && folio_test_uptodate(folio);
+	struct tlfs_node *n;
+	bool cached;
 
-	if (!IS_ERR(folio))
-		folio_put(folio);
+	rcu_read_lock();
+	n = xa_load(&((struct tlfs_fs *)ctx)->nodes, bnr);
+	cached = n && test_bit(NODE_UPTODATE, &n->flags);
+	rcu_read_unlock();
 	return cached;
 }
 
@@ -299,19 +392,17 @@ static void write_end(struct bio *bio)
 int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes)
 {
 	struct node_writes nw = { .pending = ATOMIC_INIT(1), .status = BLK_STS_OK };
+	struct tlfs_node *n;
 	struct blk_plug plug;
-	struct folio *folio;
 	unsigned long bnr;
 	unsigned int copy;
 
 	init_completion(&nw.done);
 	blk_start_plug(&plug);
-	xa_for_each(nodes, bnr, folio) {
-		folio_lock(folio);
-		tlfs_node_seal(folio_address(folio));
-		folio_unlock(folio);
+	xa_for_each(nodes, bnr, n) {
+		tlfs_node_seal(n->data);
 		for (copy = 0; copy < tlfs_node_copies(fs); copy++) {
-			struct bio *bio = node_bio(fs, folio, bnr + copy * TLFS_NODE_SPAN, REQ_OP_WRITE);
+			struct bio *bio = node_bio(fs, n->data, bnr + copy * TLFS_NODE_SPAN, REQ_OP_WRITE);
 
 			bio->bi_private = &nw;
 			bio->bi_end_io = write_end;
@@ -325,28 +416,77 @@ int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes)
 	return blk_status_to_errno(READ_ONCE(nw.status));
 }
 
-static const struct address_space_operations meta_aops = {};
+struct shrink {
+	struct tlfs_fs *fs;
+	struct list_head dispose;
+};
+
+static enum lru_status isolate(struct list_head *item, struct list_lru_one *list, void *arg)
+{
+	struct tlfs_node *n = container_of(item, struct tlfs_node, lru);
+	struct shrink *sh = arg;
+
+	if (atomic_read(&n->refs) || test_and_clear_bit(NODE_REFERENCED, &n->flags) ||
+	    atomic_cmpxchg(&n->refs, 0, NODE_DEAD))
+		return LRU_ROTATE;
+	xa_cmpxchg(&sh->fs->nodes, n->bnr, n, NULL, 0);
+	list_lru_isolate_move(list, item, &sh->dispose);
+	return LRU_REMOVED;
+}
+
+static unsigned long count_nodes(struct shrinker *shrinker, struct shrink_control *sc)
+{
+	return list_lru_shrink_count(&((struct tlfs_fs *)shrinker->private_data)->node_lru, sc);
+}
+
+static unsigned long scan_nodes(struct shrinker *shrinker, struct shrink_control *sc)
+{
+	struct shrink sh = { .fs = shrinker->private_data, .dispose = LIST_HEAD_INIT(sh.dispose) };
+	unsigned long freed = list_lru_shrink_walk(&sh.fs->node_lru, sc, isolate, &sh);
+	struct tlfs_node *n, *next;
+
+	list_for_each_entry_safe(n, next, &sh.dispose, lru) {
+		free_data(n->data);
+		kfree_rcu(n, rcu);
+	}
+	return freed;
+}
 
 int tlfs_nodes_init(struct tlfs_fs *fs)
 {
-	struct inode *inode = new_inode(fs->sb);
+	struct shrinker *shrinker;
+	int err;
 
-	BUILD_BUG_ON(PAGE_SIZE > TLFS_NODE_SIZE);
-	if (!inode)
+	xa_init(&fs->nodes);
+	err = list_lru_init(&fs->node_lru);
+	if (err)
+		return err;
+	shrinker = shrinker_alloc(0, "tlfs-nodes:%s", fs->sb->s_id);
+	if (!shrinker) {
+		list_lru_destroy(&fs->node_lru);
 		return -ENOMEM;
-	inode->i_size = OFFSET_MAX;
-	inode->i_mapping->a_ops = &meta_aops;
-	mapping_set_gfp_mask(inode->i_mapping, GFP_NOFS);
-	mapping_set_folio_min_order(inode->i_mapping, TLFS_NODE_SHIFT - PAGE_SHIFT);
-	fs->meta = inode;
-	if (mapping_min_folio_order(inode->i_mapping) == TLFS_NODE_SHIFT - PAGE_SHIFT)
-		return 0;
-	tlfs_err(fs->sb, "the page cache cannot hold 16 KiB tree nodes in one folio");
-	return -EINVAL;
+	}
+	shrinker->count_objects = count_nodes;
+	shrinker->scan_objects = scan_nodes;
+	shrinker->private_data = fs;
+	fs->node_shrinker = shrinker;
+	shrinker_register(shrinker);
+	return 0;
 }
 
 void tlfs_nodes_exit(struct tlfs_fs *fs)
 {
-	iput(fs->meta);
-	fs->meta = NULL;
+	struct tlfs_node *n;
+	unsigned long bnr;
+
+	if (!fs->node_shrinker)
+		return;
+	shrinker_free(fs->node_shrinker);
+	fs->node_shrinker = NULL;
+	xa_for_each(&fs->nodes, bnr, n) {
+		free_data(n->data);
+		kfree(n);
+	}
+	xa_destroy(&fs->nodes);
+	list_lru_destroy(&fs->node_lru);
 }

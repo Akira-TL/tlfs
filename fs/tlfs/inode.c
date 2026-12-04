@@ -719,11 +719,6 @@ static int delete_items(struct inode *inode)
 
 void tlfs_evict_inode(struct inode *inode)
 {
-	if (inode == TLFS_FS(inode->i_sb)->meta) {
-		truncate_inode_pages_final(&inode->i_data);
-		clear_inode(inode);
-		return;
-	}
 	tlfs_defrag_release(inode);
 	truncate_inode_pages_final(&inode->i_data);
 	tlfs_unpend(inode, 0, U64_MAX);

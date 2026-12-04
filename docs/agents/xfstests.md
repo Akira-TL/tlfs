@@ -66,11 +66,11 @@ TLFS_SHARDS=6 TLFS_PARALLEL=6 TLFS_SMP=2 scripts/xfstests.sh <这一份的用例
 
 ## 测试内核配置
 
-测试内核（默认在仓库上一级的 `logs/kbuild-tlfs`，`TLFS_KBUILD` 可改；ackernel 7.3.5，x86_64_defconfig 加 kvm_guest、KASAN、lockdep）在此基础上打开透明大页（`TRANSPARENT_HUGEPAGE`：16 KiB 的树节点放在页缓存的大页里，没有它 tlfs 编译不过，性能配置内核同样要开，tlfs#94）与 xfstests 用来模拟掉电、记录写入和制造错误的设施：
+测试内核（默认在仓库上一级的 `logs/kbuild-tlfs`，`TLFS_KBUILD` 可改；ackernel 7.3.5，x86_64_defconfig 加 kvm_guest、KASAN、lockdep）在此基础上打开 xfstests 用来模拟掉电、记录写入和制造错误的设施：
 
 ```bash
 cd ../logs/kbuild-tlfs
-<ackernel 源码树>/scripts/config --file .config -e TRANSPARENT_HUGEPAGE -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
+<ackernel 源码树>/scripts/config --file .config -e DM_FLAKEY -e DM_LOG_WRITES -e DM_SNAPSHOT \
   -e DM_DELAY -e DM_THIN_PROVISIONING -e DM_DUST -m SCSI_DEBUG -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS \
   -e FAIL_MAKE_REQUEST -e CRYPTO_ZSTD
 make olddefconfig && make -j8 bzImage modules
