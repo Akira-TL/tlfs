@@ -18,13 +18,6 @@ struct advice {
 };
 
 #define NAMES_ROOM 2048
-#define SHORT_SAMPLE 256
-#define SHORT_AGE_SECS 120
-#define SMALL_FILE (64 << 10)
-#define RANDOM_FILE_MIN (64ULL << 20)
-#define RANDOM_WRITE_MAX (64 << 10)
-#define RANDOM_WINDOW (60 * HZ)
-#define RANDOM_HITS 256
 #define TEXT_PROBE 4096
 #define NAMES_KEY ((struct tlfs_key){ TLFS_AUTO_OBJECTID, TLFS_AUTO_NAMES_KEY, 0 })
 
@@ -162,42 +155,25 @@ void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode)
 
 void tlfs_auto_created(struct dentry *dentry, struct inode *dir)
 {
-	struct tlfs_inode *td = TLFS_I(dir);
-
-	if (!watching(dir, NULL) || ++td->auto_seen < SHORT_SAMPLE)
-		return;
-	if (td->auto_hits * 2 >= td->auto_seen)
+	if (watching(dir, NULL) && tlfs_rule_created(&TLFS_I(dir)->rules))
 		suggest(dentry->d_parent, dir, TLFS_AUTO_SHORT_LIVED);
-	td->auto_seen = 0;
-	td->auto_hits = 0;
 }
 
 void tlfs_auto_removed(struct inode *dir, struct inode *inode)
 {
-	if (watching(dir, NULL) && i_size_read(inode) <= SMALL_FILE &&
-	    ktime_get_real_seconds() - TLFS_I(inode)->btime.tv_sec <= SHORT_AGE_SECS)
-		TLFS_I(dir)->auto_hits++;
+	if (watching(dir, NULL))
+		tlfs_rule_removed(&TLFS_I(dir)->rules, tlfs_age_ns(inode), i_size_read(inode));
 }
 
 void tlfs_auto_written(struct file *file, loff_t pos, size_t len)
 {
 	struct inode *inode = file_inode(file);
-	struct tlfs_inode *ti = TLFS_I(inode);
-	bool scattered = pos != ti->auto_last_end && pos + len <= i_size_read(inode);
 
-	ti->auto_last_end = pos + len;
-	if (scattered && len <= RANDOM_WRITE_MAX)
-		tlfs_defrag_queue(inode, pos, len);
-	if (!scattered || len > RANDOM_WRITE_MAX || i_size_read(inode) < RANDOM_FILE_MIN || !watching(inode, NULL))
+	if (!tlfs_rule_scattered(&TLFS_I(inode)->rules, pos, len, i_size_read(inode)))
 		return;
-	if (time_after(jiffies, ti->auto_since + RANDOM_WINDOW)) {
-		ti->auto_since = jiffies;
-		ti->auto_hits = 0;
-	}
-	if (++ti->auto_hits < RANDOM_HITS)
-		return;
-	ti->auto_hits = 0;
-	suggest(file->f_path.dentry, inode, TLFS_AUTO_RANDOM_WRITES);
+	tlfs_defrag_queue(inode, pos, len);
+	if (watching(inode, NULL) && tlfs_rule_random(&TLFS_I(inode)->rules, ktime_get_ns(), i_size_read(inode)))
+		suggest(file->f_path.dentry, inode, TLFS_AUTO_RANDOM_WRITES);
 }
 
 static bool looks_text(struct inode *inode)

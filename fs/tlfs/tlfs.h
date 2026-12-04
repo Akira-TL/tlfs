@@ -13,6 +13,7 @@
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
 #include <linux/seqlock.h>
+#include <linux/timekeeping.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
@@ -293,10 +294,7 @@ struct tlfs_inode {
 	u64 defrag_first;
 	u64 defrag_end;
 	u64 defrag_bnr;
-	u32 auto_seen;
-	u32 auto_hits;
-	unsigned long auto_since;
-	u64 auto_last_end;
+	struct tlfs_rules rules;
 	struct tlfs_behave *behave;
 	u64 disk_size;
 	struct tlfs_logged logged;
@@ -381,6 +379,13 @@ static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
 static inline struct tlfs_inode *TLFS_I(struct inode *inode)
 {
 	return container_of(inode, struct tlfs_inode, vfs);
+}
+
+static inline u64 tlfs_age_ns(struct inode *inode)
+{
+	s64 ns = ktime_get_real_ns() - timespec64_to_ns(&TLFS_I(inode)->btime);
+
+	return max_t(s64, ns, 0);
 }
 
 u8 tlfs_tier(struct inode *inode);

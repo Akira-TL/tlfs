@@ -26,7 +26,7 @@ $(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c fsck/backrefs.c fsck/repair.c common/
 $(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
-$(OUT)/test-behave: $(UNIT)/test-behave.c ../fs/tlfs/core/behave.c | $(OUT)
+$(OUT)/test-behave: $(UNIT)/test-behave.c ../fs/tlfs/core/behave.c ../fs/tlfs/core/rules.c | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
 
 $(OUT)/test-tree: $(UNIT)/test-tree.c $(COMMON) | $(OUT)

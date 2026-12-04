@@ -67,13 +67,6 @@ void tlfs_behave_file(struct inode *inode, unsigned int kind, s64 offset, u64 le
 	activate(b, false);
 }
 
-static u64 age(struct inode *inode)
-{
-	s64 ns = ktime_get_real_ns() - timespec64_to_ns(&TLFS_I(inode)->btime);
-
-	return max_t(s64, ns, 0);
-}
-
 static void dir_event(struct inode *dir, struct inode *child, unsigned int kind)
 {
 	enum tlfs_child_kind ck = S_ISDIR(child->i_mode) ? TLFS_CHILD_DIR : TLFS_CHILD_FILE;
@@ -86,7 +79,7 @@ static void dir_event(struct inode *dir, struct inode *child, unsigned int kind)
 	if (kind == TLFS_ACT_CREATE || kind == TLFS_ACT_MKDIR)
 		burst = tlfs_dir_made(&b->dir, now, ck);
 	else
-		burst = tlfs_dir_gone(&b->dir, now, ck, age(child), i_size_read(child));
+		burst = tlfs_dir_gone(&b->dir, now, ck, tlfs_age_ns(child), i_size_read(child));
 	activate(b, burst);
 }
 
