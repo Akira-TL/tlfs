@@ -8,6 +8,7 @@ tools_log="$root/logs/build-tools.log"
 make -C "$root/tools" OUT="$root/logs/build/tools" >"$tools_log" 2>&1 || { cat "$tools_log"; exit 1; }
 "$root/logs/build/tools/test-core"
 "$root/logs/build/tools/test-behave"
+"$root/logs/build/tools/test-model"
 mkdir -p "$root/logs/test-fsck"
 tools="$root/logs/build/tools"
 "$tools/test-fsck" "$tools/mkfs.tlfs" "$tools/fsck.tlfs" "$root/logs/test-fsck"

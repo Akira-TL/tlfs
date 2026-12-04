@@ -1,0 +1,6 @@
+[project]
+name = "tlfs-learn"
+version = "0.1.0"
+description = "Offline training of the tlfs learned automatic policy"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]

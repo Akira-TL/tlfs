@@ -26,6 +26,8 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
 typedef int32_t s32;
 typedef int64_t s64;
 
@@ -50,6 +52,11 @@ typedef int64_t s64;
 #define tlfs_malloc(n) malloc(n)
 #define tlfs_free(p) free(p)
 #define round_up(x, y) ((((x) - 1) | ((y) - 1)) + 1)
+
+static inline int fls64(u64 x)
+{
+	return x ? 64 - __builtin_clzll(x) : 0;
+}
 
 u32 crc32c(u32 crc, const void *data, size_t len);
 #endif
