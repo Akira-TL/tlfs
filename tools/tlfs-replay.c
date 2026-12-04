@@ -313,8 +313,10 @@ static void count_event(struct replay *r, struct obj *dir, u64 now, bool churn)
 		if (a->label == L_BUILD) {
 			if (churn && a->first_ns == NOT_YET)
 				a->first_ns = now;
-			a->events++;
-			a->covered += covered || switched_above(r, up(r, a));
+			if (a->first_ns != NOT_YET) {
+				a->events++;
+				a->covered += covered || switched_above(r, up(r, a));
+			}
 			return;
 		}
 		if (a->label != L_NONE)
