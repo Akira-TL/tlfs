@@ -35,6 +35,8 @@ sudo chroot root sh -c "cd /opt/src && tar czf web.tar.gz web && tar czf npm-cac
 ../../tlfs/scripts/xfstests.sh image
 ```
 
+tlfs#116 另加：在 chroot 里 `apt-get install -y cmake`；fd 9.0.0（10.x 要 rustc 1.77，根目录里是 1.75）照 ripgrep 的做法 `cargo vendor` 后打成 `/opt/src/fd.tar.gz`；zstd 1.5.6 发布包原样放成 `/opt/src/zstd.tar.gz`；第二个 npm 项目 `/opt/src/app.tar.gz`（依赖 preact、date-fns，开发依赖 rollup、`@rollup/plugin-node-resolve`、TypeScript、prettier，`build` 为 `tsc -p . && rollup -c && prettier --write out`，`tsconfig.json` 同样打开 `skipLibCheck`），把它的依赖装进同一份 npm 缓存再重新打包 `npm-cache.tar.gz`；git 的源码树内构建用已有的 `git.tar.gz`（`make NO_CURL=1 NO_OPENSSL=1 NO_GETTEXT=1 NO_TCLTK=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 git`），然后重建根镜像。
+
 2. 在 tlfs 仓库根目录执行 `scripts/xfstests.sh setup`：拉取 xfstests 上游源码（已有则复用），打上 `tests/xfstests/tlfs.patch`，复制进根文件系统并在 chroot 里编译，建测试用户 `fsgqa`、`fsgqa2`、`123456-fsgqa`，放入测试机启动脚本，最后打成 `logs/xfstests/root.img`。改了补丁或启动脚本后重跑这一步。只改了根目录里的其他内容（如补装软件包、构建基准的 `/opt/bench`）时，`scripts/xfstests.sh image` 只重建根镜像，不重编 xfstests。
 
 ## 运行
