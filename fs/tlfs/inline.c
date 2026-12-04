@@ -229,8 +229,9 @@ int tlfs_unline(struct inode *inode)
 	int err;
 
 	set_bit(TLFS_NO_INLINE, &ti->state);
-	if (!READ_ONCE(ti->inlined))
-		return 0;
+	err = filemap_write_and_wait_range(inode->i_mapping, 0, TLFS_BLOCK_SIZE - 1);
+	if (err || !READ_ONCE(ti->inlined))
+		return err;
 	folio = read_mapping_folio(inode->i_mapping, 0, NULL);
 	err = PTR_ERR_OR_ZERO(folio);
 	if (!err) {

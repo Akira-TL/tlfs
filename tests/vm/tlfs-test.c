@@ -745,6 +745,35 @@ static int tmpfile_cmd(int argc, char **argv)
 	return 0;
 }
 
+static int clone_fresh(const char *dir, int rounds)
+{
+	char src[PATH_MAX], dst[PATH_MAX], want[64], got[64];
+	int bad = 0, i;
+
+	snprintf(src, sizeof(src), "%s/fresh.tmp", dir);
+	snprintf(dst, sizeof(dst), "%s/fresh", dir);
+	for (i = 0; i < rounds; i++) {
+		int len = snprintf(want, sizeof(want), "set(X %d)\n", i), in, out, n;
+
+		in = open(src, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (in < 0 || write(in, want, len) != len || close(in))
+			return fail("write %s", src);
+		in = open(src, O_RDONLY);
+		out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (in < 0 || out < 0 || ioctl(out, FICLONE, in))
+			return fail("clone into %s", dst);
+		close(in);
+		close(out);
+		unlink(src);
+		in = open(dst, O_RDONLY);
+		n = in < 0 ? -1 : read(in, got, sizeof(got));
+		close(in);
+		bad += n != len || memcmp(got, want, len);
+	}
+	printf("%d of %d clones differ\n", bad, rounds);
+	return bad ? 1 : 0;
+}
+
 static int clone_cmd(char **argv)
 {
 	int in = open(argv[2], O_RDONLY), out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1042,6 +1071,8 @@ int main(int argc, char **argv)
 		return map_extents(argv[2], true);
 	if (argc >= 3 && !strcmp(argv[1], "bench"))
 		return bench(argc, argv);
+	if (argc == 4 && !strcmp(argv[1], "clone-fresh"))
+		return clone_fresh(argv[2], atoi(argv[3]));
 	if (argc == 4 && !strcmp(argv[1], "clone"))
 		return clone_cmd(argv);
 	if (argc >= 3 && !strcmp(argv[1], "flags"))

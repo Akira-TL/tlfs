@@ -62,4 +62,6 @@ umount "$MNT" || fail "umount failed"
 mount -t tlfs /dev/vda "$MNT" || fail "mounting the crash image failed"
 expect_eq "$(cat "$MNT/d")" "one" "new inline file after replay"
 expect_eq "$(cat "$MNT/e")" "three" "rewritten inline file after replay"
+mkdir "$MNT/cl" || fail "mkdir cl failed"
+tlfs-test clone-fresh "$MNT/cl" 3000 || fail "cloning small files right after close"
 umount "$MNT" && fsck.tlfs /dev/vda >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after replay"; }
