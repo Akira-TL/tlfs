@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <glob.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../fs/tlfs/core/behave.h"
+
+#define SEC 1000000000ULL
+#define FLIP_WINDOW (600 * SEC)
+#define FLIP_MAX 2
+#define TARGET_WRITES 8
+#define HINDSIGHT_WRITES 64
+#define HINDSIGHT_SIZE (1 << 20)
+#define HINDSIGHT_CREATES 64
+#define QUICK_DELETE (10 * SEC)
+#define NOT_YET UINT64_MAX
+
+enum label { L_NONE, L_ROOT, L_SOURCE, L_BUILD, L_VM, L_DB, L_COUNT };
+enum state { S_FULL, S_NO_HISTORY, S_IN_PLACE };
+enum policy { P_NONE, P_RULES, P_VERDICTS };
+
+static const char *const label_names[L_COUNT] = { "-", "root", "source", "build-output", "vm-image", "database" };
+
+struct obj {
+	u64 ino, parent, created_ns, size;
+	u32 id;
+	u8 dir, label, state, queued, by_model, frozen, dead;
+	u32 next;
+	struct tlfs_file_behave f;
+	struct tlfs_dir_behave d;
+	struct tlfs_rules rules;
+	u64 flip_since, switched_ns, first_ns, effective_ns;
+	u32 flips, nonappend, created, quick_deleted;
+	u64 events, covered;
+};
+
+struct replay {
+	enum policy policy;
+	FILE *verdicts, *features, *targets;
+	const char *name;
+	struct obj **objs;
+	u32 n, room;
+	u32 *builds;
+	u32 nbuilds, broom;
+	u32 *slots;
+	u32 mask;
+	u32 active;
+	u64 due, rows, events;
+	u64 renamed_into;
+	u64 *labels;
+	u8 *label_of;
+	u32 nlabels;
+};
+
+struct stats {
+	u64 *root_ms, *file_ms;
+	u32 roots, missed_roots, files, missed_files, wrong;
+	double min_cover;
+};
+
+static void *grow(void *p, u32 *room, size_t size)
+{
+	*room = *room ? *room * 2 : 1024;
+	p = realloc(p, *room * size);
+	if (!p) {
+		perror("realloc");
+		exit(2);
+	}
+	return p;
+}
+
+static u32 hash(u64 ino, u32 mask)
+{
+	return (u32)((ino * 0x9e3779b97f4a7c15ULL) >> 32) & mask;
+}
+
+static void rehash(struct replay *r)
+{
+	u32 i;
+
+	r->mask = r->mask ? r->mask * 2 + 1 : 4095;
+	free(r->slots);
+	r->slots = malloc((r->mask + 1) * sizeof(*r->slots));
+	if (!r->slots)
+		exit(2);
+	memset(r->slots, 0xff, (r->mask + 1) * sizeof(*r->slots));
+	for (i = 0; i < r->n; i++) {
+		u32 s = hash(r->objs[i]->ino, r->mask);
+
+		while (r->slots[s] != UINT32_MAX)
+			s = (s + 1) & r->mask;
+		r->slots[s] = i;
+	}
+}
+
+static u8 own_label(const struct replay *r, u64 ino)
+{
+	u32 i;
+
+	for (i = 0; i < r->nlabels; i++)
+		if (r->labels[i] == ino)
+			return r->label_of[i];
+	return L_NONE;
+}
+
+static struct obj *obj(struct replay *r, u64 ino)
+{
+	u32 s = r->mask ? hash(ino, r->mask) : 0;
+	struct obj *o;
+
+	while (r->mask && r->slots[s] != UINT32_MAX) {
+		if (r->objs[r->slots[s]]->ino == ino)
+			return r->objs[r->slots[s]];
+		s = (s + 1) & r->mask;
+	}
+	if (r->n == r->room)
+		r->objs = grow(r->objs, &r->room, sizeof(*r->objs));
+	o = calloc(1, sizeof(*o));
+	if (!o)
+		exit(2);
+	r->objs[r->n] = o;
+	o->id = r->n;
+	o->ino = ino;
+	o->label = own_label(r, ino);
+	if (o->label == L_BUILD) {
+		if (r->nbuilds == r->broom)
+			r->builds = grow(r->builds, &r->broom, sizeof(*r->builds));
+		r->builds[r->nbuilds++] = o->id;
+	}
+	o->switched_ns = o->first_ns = o->effective_ns = NOT_YET;
+	r->n++;
+	if (r->n * 2 > r->mask)
+		rehash(r);
+	else
+		r->slots[s] = r->n - 1;
+	return o;
+}
+
+static struct obj *up(struct replay *r, const struct obj *o)
+{
+	return o->parent && o->parent != o->ino ? obj(r, o->parent) : NULL;
+}
+
+static u8 label(struct replay *r, struct obj *o)
+{
+	int depth = 0;
+
+	for (; o && depth < 256; o = up(r, o), depth++)
+		if (o->label != L_NONE)
+			return o->label;
+	return L_ROOT;
+}
+
+static bool switched_above(struct replay *r, struct obj *o)
+{
+	int depth = 0;
+
+	for (; o && depth < 256; o = up(r, o), depth++)
+		if (o->state != S_FULL)
+			return true;
+	return false;
+}
+
+static void mark_roots(struct replay *r, struct obj *x, u64 now)
+{
+	u32 i;
+
+	for (i = 0; i < r->nbuilds; i++) {
+		struct obj *o = r->objs[r->builds[i]];
+		int depth = 0;
+		struct obj *a;
+
+		if (o->effective_ns != NOT_YET)
+			continue;
+		for (a = o; a && a != x && depth < 256; a = up(r, a), depth++)
+			;
+		if (a == x)
+			o->effective_ns = now;
+	}
+}
+
+static void set_state(struct replay *r, struct obj *o, u8 state, u64 now)
+{
+	if (o->state == state)
+		return;
+	o->state = state;
+	if (state != S_FULL && o->switched_ns == NOT_YET)
+		o->switched_ns = now;
+	if (state != S_FULL)
+		mark_roots(r, o, now);
+}
+
+static void verdict(struct replay *r, struct obj *o, u64 now)
+{
+	int v;
+	u8 want;
+
+	if (fscanf(r->verdicts, "%d", &v) != 1) {
+		fprintf(stderr, "tlfs-replay: verdicts end at row %" PRIu64 "\n", r->rows);
+		exit(2);
+	}
+	want = !v ? S_FULL : o->dir ? S_NO_HISTORY : S_IN_PLACE;
+	if (o->frozen || want == o->state || (want == S_FULL && !o->by_model))
+		return;
+	if (now > o->flip_since + FLIP_WINDOW) {
+		o->flip_since = now;
+		o->flips = 0;
+	}
+	if (++o->flips > FLIP_MAX) {
+		o->frozen = 1;
+		return;
+	}
+	o->by_model = 1;
+	set_state(r, o, want, now);
+}
+
+static void print_array(FILE *f, const u16 *a, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		fprintf(f, "\t%u", a[i]);
+}
+
+static void feature_row(struct replay *r, const struct obj *o, u64 now)
+{
+	FILE *f = r->features;
+	s64 age = o->created_ns ? (s64)((now - o->created_ns) / 1000000) : -1;
+
+	fprintf(f, "%s\t%" PRIu64 "\t%" PRIu64 "\t%c\t%" PRIu64 "\t%" PRId64 "\t%u", r->name, now / 1000000, o->ino,
+		o->dir ? 'd' : 'f', o->size, age, o->state);
+	if (o->dir) {
+		fprintf(f, "\t%d", o->d.net);
+		print_array(f, o->d.made, TLFS_CHILD_KINDS);
+		print_array(f, o->d.gone, TLFS_CHILD_KINDS);
+		print_array(f, o->d.ages, TLFS_AGE_BUCKETS);
+		print_array(f, o->d.gone_sizes, TLFS_GONE_SIZE_BUCKETS);
+		print_array(f, o->d.renames, TLFS_RENAME_KINDS);
+		print_array(f, o->d.gaps, TLFS_GAP_BUCKETS);
+		fprintf(f, "\t%u\n", o->d.churning);
+	} else {
+		print_array(f, o->f.kinds, TLFS_WRITE_KINDS);
+		print_array(f, o->f.sizes, TLFS_SIZE_BUCKETS);
+		print_array(f, o->f.jumps, TLFS_JUMP_BUCKETS);
+		print_array(f, o->f.gaps, TLFS_GAP_BUCKETS);
+		fprintf(f, "\t%u\t%u\t%u\n", o->f.fsyncs, o->f.truncates, o->f.window_moves);
+	}
+}
+
+static void tick(struct replay *r, u64 now)
+{
+	u32 i = r->active;
+
+	r->active = UINT32_MAX;
+	r->due = 0;
+	while (i != UINT32_MAX) {
+		struct obj *o = r->objs[i];
+
+		i = o->next;
+		o->queued = 0;
+		r->rows++;
+		if (r->features)
+			feature_row(r, o, now);
+		if (r->policy == P_VERDICTS)
+			verdict(r, o, now);
+		if (o->dir)
+			tlfs_dir_tick(&o->d);
+		else
+			tlfs_file_tick(&o->f);
+	}
+}
+
+static void activate(struct replay *r, struct obj *o, u64 now)
+{
+	if (o->queued)
+		return;
+	o->queued = 1;
+	if (r->active == UINT32_MAX)
+		r->due = now + SEC;
+	o->next = r->active;
+	r->active = o->id;
+}
+
+static void count_event(struct replay *r, struct obj *dir, u64 now)
+{
+	bool covered = false;
+	struct obj *a = dir;
+	int depth = 0;
+
+	for (; a && depth < 256; a = up(r, a), depth++) {
+		covered |= a->state != S_FULL;
+		if (a->label == L_BUILD) {
+			if (a->first_ns == NOT_YET)
+				a->first_ns = now;
+			a->events++;
+			a->covered += covered || switched_above(r, up(r, a));
+			return;
+		}
+		if (a->label != L_NONE)
+			return;
+	}
+}
+
+static bool rules_on(const struct replay *r)
+{
+	return r->policy == P_RULES;
+}
+
+static bool made(struct replay *r, struct obj *o, struct obj *p, u64 now, bool dir)
+{
+	o->dir = dir;
+	o->created_ns = now;
+	p->dir = 1;
+	p->created++;
+	if (rules_on(r) && !dir && !switched_above(r, p) && tlfs_rule_created(&p->rules))
+		set_state(r, p, S_NO_HISTORY, now);
+	return tlfs_dir_made(&p->d, now, dir ? TLFS_CHILD_DIR : TLFS_CHILD_FILE);
+}
+
+static bool gone(struct replay *r, struct obj *o, struct obj *p, u64 now, u64 size, bool dir, bool overwritten)
+{
+	u64 age = o->created_ns ? now - o->created_ns : UINT64_MAX;
+
+	o->dead = 1;
+	p->dir = 1;
+	if (o->created_ns && age <= QUICK_DELETE)
+		p->quick_deleted++;
+	if (rules_on(r) && !dir && !overwritten && !switched_above(r, p))
+		tlfs_rule_removed(&p->rules, age, size);
+	return tlfs_dir_gone(&p->d, now, dir ? TLFS_CHILD_DIR : TLFS_CHILD_FILE, age, size);
+}
+
+static void written(struct replay *r, struct obj *o, u64 now, u64 off, u64 len, u64 size)
+{
+	enum tlfs_write_kind k = tlfs_write_kind(&o->f, off, len, size);
+
+	if (k != TLFS_WRITE_APPEND && k != TLFS_WRITE_EXTEND && !o->nonappend++)
+		o->first_ns = now;
+	tlfs_file_write(&o->f, now, off, len, size);
+	o->size = off + len > size ? off + len : size;
+	if (rules_on(r) && tlfs_rule_scattered(&o->rules, off, len, size) && !switched_above(r, o) &&
+	    tlfs_rule_random(&o->rules, now, size))
+		set_state(r, o, S_NO_HISTORY, now);
+}
+
+static void truncated(struct obj *o, u64 now, u64 size)
+{
+	tlfs_file_truncate(&o->f, now);
+	o->size = size;
+}
+
+static u64 parse_ns(const char *s)
+{
+	char *dot;
+	u64 sec = strtoull(s, &dot, 10), frac = 0;
+	int digits = 0;
+
+	if (*dot == '.')
+		for (dot++; *dot >= '0' && *dot <= '9'; dot++, digits++)
+			frac = frac * 10 + (u64)(*dot - '0');
+	for (; digits < 9; digits++)
+		frac *= 10;
+	return sec * SEC + frac;
+}
+
+static void event(struct replay *r, const char *line)
+{
+	char ts[32], kind[16];
+	u64 ino, parent, len, size, now;
+	s64 off;
+	struct obj *o, *p, *old;
+	bool burst = false;
+	u64 renamed_into = r->renamed_into;
+
+	if (sscanf(line, "%31s dev %*s ino %" SCNu64 " parent %" SCNu64 " %15s off %" SCNd64 " len %" SCNu64
+		   " size %" SCNu64, ts, &ino, &parent, kind, &off, &len, &size) != 7)
+		return;
+	now = parse_ns(ts);
+	while (r->due && now >= r->due)
+		tick(r, r->due);
+	r->events++;
+	r->renamed_into = 0;
+	o = obj(r, ino);
+	o->parent = parent;
+	p = obj(r, parent);
+	if (!strcmp(kind, "create") || !strcmp(kind, "mkdir")) {
+		burst = made(r, o, p, now, kind[0] == 'm');
+		activate(r, p, now);
+		count_event(r, p, now);
+	} else if (!strcmp(kind, "delete") || !strcmp(kind, "rmdir")) {
+		burst = gone(r, o, p, now, size, kind[0] == 'r', renamed_into == parent);
+		activate(r, p, now);
+		count_event(r, p, now);
+	} else if (!strcmp(kind, "rename")) {
+		old = obj(r, (u64)off);
+		p = obj(r, parent);
+		tlfs_dir_renamed(&old->d, now, old == p ? TLFS_RENAME_WITHIN : TLFS_RENAME_OUT);
+		activate(r, old, now);
+		if (old != p) {
+			tlfs_dir_renamed(&p->d, now, TLFS_RENAME_IN);
+			activate(r, p, now);
+		}
+		count_event(r, p, now);
+		r->renamed_into = parent;
+	} else {
+		if (!strcmp(kind, "write"))
+			written(r, o, now, (u64)off, len, size);
+		else if (!strcmp(kind, "fsync"))
+			tlfs_file_fsync(&o->f, now);
+		else
+			truncated(o, now, (u64)off);
+		activate(r, o, now);
+		count_event(r, p, now);
+	}
+	if (burst)
+		tick(r, now);
+}
+
+static void load_labels(struct replay *r, const char *path)
+{
+	FILE *f = fopen(path, "r");
+	char name[32];
+	u64 ino;
+	u32 room = 0;
+	int l;
+
+	r->nlabels = 0;
+	while (f && fscanf(f, "%" SCNu64 " %31s", &ino, name) == 2) {
+		for (l = L_ROOT; l < L_COUNT && strcmp(name, label_names[l]); l++)
+			;
+		if (l == L_COUNT)
+			continue;
+		if (r->nlabels == room) {
+			u32 lroom = room;
+
+			r->labels = grow(r->labels, &room, sizeof(*r->labels));
+			r->label_of = grow(r->label_of, &lroom, 1);
+		}
+		r->labels[r->nlabels] = ino;
+		r->label_of[r->nlabels++] = (u8)l;
+	}
+	if (f)
+		fclose(f);
+}
+
+static bool target(struct replay *r, struct obj *o)
+{
+	u8 l = label(r, o);
+
+	if (o->dir)
+		return l == L_BUILD || (l == L_ROOT && o->created >= HINDSIGHT_CREATES && o->quick_deleted * 2 >= o->created);
+	return ((l == L_DB || l == L_VM) && o->nonappend >= TARGET_WRITES) ||
+	       (l == L_ROOT && o->nonappend >= HINDSIGHT_WRITES && o->size >= HINDSIGHT_SIZE);
+}
+
+static void push(u64 **a, u32 *n, u64 v)
+{
+	u64 *p = realloc(*a, (*n + 1) * sizeof(**a));
+
+	if (!p)
+		exit(2);
+	*a = p;
+	p[(*n)++] = v;
+}
+
+static u64 since(u64 then, u64 start)
+{
+	return then > start ? (then - start) / 1000000 : 0;
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	u64 x = *(const u64 *)a, y = *(const u64 *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+static void summary(const char *what, u64 *ms, u32 n, u32 missed)
+{
+	qsort(ms, n, sizeof(*ms), cmp_u64);
+	printf("%s: %u recognised, %u missed", what, n, missed);
+	if (n)
+		printf(", median %" PRIu64 " ms, max %" PRIu64 " ms", ms[n / 2], ms[n - 1]);
+	printf("\n");
+}
+
+static void report(struct replay *r, struct stats *s)
+{
+	u32 files = s->files, missed = s->missed_files;
+	u32 i, by[L_COUNT] = { 0 };
+
+	printf("%s: %" PRIu64 " events, %" PRIu64 " rows\n", r->name, r->events, r->rows);
+	for (i = 0; i < r->n; i++) {
+		struct obj *o = r->objs[i];
+		u8 l = label(r, o);
+
+		if (r->targets)
+			fprintf(r->targets, "%s\t%" PRIu64 "\t%c\t%s\t%d\n", r->name, o->ino, o->dir ? 'd' : 'f',
+				label_names[l], target(r, o));
+		if (o->switched_ns != NOT_YET)
+			by[l]++;
+		if (o->switched_ns != NOT_YET && l == L_SOURCE) {
+			s->wrong++;
+			printf("  wrong: %s %" PRIu64 " switched to %s\n", o->dir ? "dir" : "file", o->ino,
+			       o->state == S_IN_PLACE ? "in-place" : "no-history");
+		}
+		if (o->label == L_BUILD && o->events) {
+			double cover = 100.0 * (double)o->covered / (double)o->events;
+
+			if (cover < s->min_cover)
+				s->min_cover = cover;
+			if (o->effective_ns == NOT_YET) {
+				s->missed_roots++;
+				printf("  build root %" PRIu64 ": missed, %" PRIu64 " events\n", o->ino, o->events);
+			} else {
+				u64 ms = since(o->effective_ns, o->first_ns);
+
+				push(&s->root_ms, &s->roots, ms);
+				printf("  build root %" PRIu64 ": %" PRIu64 " ms after its first event, %.1f%% of %" PRIu64
+				       " events in switched directories\n", o->ino, ms, cover, o->events);
+			}
+		}
+		if (!o->dir && (l == L_DB || l == L_VM) && o->nonappend >= TARGET_WRITES) {
+			if (o->state == S_IN_PLACE && o->switched_ns != NOT_YET)
+				push(&s->file_ms, &s->files, since(o->switched_ns, o->first_ns));
+			else
+				s->missed_files++;
+		}
+	}
+	if (s->files + s->missed_files > files + missed)
+		summary("  database and VM files in-place", s->file_ms + files, s->files - files,
+			s->missed_files - missed);
+	printf("  switched by label: source %u, build-output %u, database %u, vm-image %u, other %u\n", by[L_SOURCE],
+	       by[L_BUILD], by[L_DB], by[L_VM], by[L_ROOT]);
+}
+
+static void replay_one(struct replay *r, const char *trace, struct stats *s)
+{
+	char cmd[4200], line[512], labels[4200];
+	size_t len = strlen(trace) - strlen(".trace.gz");
+	const char *base = strrchr(trace, '/');
+	FILE *in;
+
+	snprintf(labels, sizeof(labels), "%.*s.labels", (int)len, trace);
+	snprintf(cmd, sizeof(cmd), "gzip -dc '%s'", trace);
+	load_labels(r, labels);
+	r->name = strndup(base ? base + 1 : trace, len - (size_t)(base ? base + 1 - trace : 0));
+	for (; r->n; r->n--)
+		free(r->objs[r->n - 1]);
+	r->nbuilds = 0;
+	r->mask = 0;
+	r->active = UINT32_MAX;
+	r->due = r->rows = r->events = 0;
+	in = popen(cmd, "r");
+	if (!in) {
+		perror(cmd);
+		exit(2);
+	}
+	while (fgets(line, sizeof(line), in))
+		event(r, line);
+	pclose(in);
+	if (r->due)
+		tick(r, r->due);
+	report(r, s);
+}
+
+static int usage(void)
+{
+	fprintf(stderr, "usage: tlfs-replay [-p none|rules|FILE] [-f features.tsv] [-t targets.tsv] DATASET-DIR\n");
+	return 2;
+}
+
+int main(int argc, char **argv)
+{
+	struct replay r = { .policy = P_RULES };
+	struct stats s = { .min_cover = 100.0 };
+	char pattern[4096];
+	glob_t g;
+	size_t i;
+	int a;
+
+	for (a = 1; a + 1 < argc && argv[a][0] == '-'; a += 2) {
+		if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "none"))
+			r.policy = P_NONE;
+		else if (!strcmp(argv[a], "-p") && strcmp(argv[a + 1], "rules"))
+			r.policy = P_VERDICTS, r.verdicts = fopen(argv[a + 1], "r");
+		else if (!strcmp(argv[a], "-f"))
+			r.features = fopen(argv[a + 1], "w");
+		else if (!strcmp(argv[a], "-t"))
+			r.targets = fopen(argv[a + 1], "w");
+		else if (strcmp(argv[a], "-p"))
+			return usage();
+	}
+	if (a + 1 != argc || (r.policy == P_VERDICTS && !r.verdicts))
+		return usage();
+	snprintf(pattern, sizeof(pattern), "%s/*.trace.gz", argv[a]);
+	if (glob(pattern, 0, NULL, &g))
+		return usage();
+	for (i = 0; i < g.gl_pathc; i++)
+		replay_one(&r, g.gl_pathv[i], &s);
+	printf("== all\nwrong switches of source: %u\n", s.wrong);
+	summary("build output roots", s.root_ms, s.roots, s.missed_roots);
+	printf("lowest share of build events in switched directories: %.1f%%\n", s.min_cover);
+	summary("database and VM files in-place", s.file_ms, s.files, s.missed_files);
+	globfree(&g);
+	return 0;
+}
