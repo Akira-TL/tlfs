@@ -248,6 +248,7 @@ static void closed_map(struct tlfs_fs *fs, const struct rc_page *rp, u64 p, unsi
 
 struct run {
 	u64 want;
+	u64 align;
 	u64 budget;
 	u64 at;
 	u64 best;
@@ -281,9 +282,16 @@ static int find_run(struct tlfs_fs *fs, u64 lo, u64 hi, struct run *r)
 			if (z >= lim)
 				break;
 			e = find_next_bit(map, lim, z);
-			if (!r->len)
-				r->start = p * PER + z;
-			r->len += e - z;
+			if (!r->len) {
+				r->start = round_up(p * PER + z, r->align);
+				if (r->start >= p * PER + e) {
+					pos = e;
+					continue;
+				}
+				r->len = p * PER + e - r->start;
+			} else {
+				r->len += e - z;
+			}
 			if (r->len > r->best) {
 				r->best = r->len;
 				r->at = r->start;
@@ -307,9 +315,9 @@ static int search(struct tlfs_fs *fs, u64 from, struct run *r)
 	return err ?: find_run(fs, fs->data_start, from, r);
 }
 
-static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want)
+static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want, unsigned int align)
 {
-	struct run r = { .want = want, .budget = U64_MAX };
+	struct run r = { .want = want, .align = align, .budget = U64_MAX };
 	int err;
 
 	if (fs->free_blocks < want)
@@ -329,7 +337,7 @@ int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, fs->alloc_hint, bnr, fs->node_blocks);
+	err = find_usable(fs, fs->alloc_hint, bnr, fs->node_blocks, TLFS_NODE_SPAN);
 	for (k = 0; !err && k < fs->node_blocks; k++) {
 		rp = page_of(fs, *bnr + k, &i, &err);
 		set_count(rp, i, 1);
@@ -484,7 +492,7 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 goal, u64 want, u64 *start, u64 *got)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1);
+	err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1, 1);
 	*start = b;
 	while (!err && n < want && b + n < fs->total_blocks) {
 		rp = page_of(fs, b + n, &i, &err);
@@ -532,7 +540,7 @@ void tlfs_data_placed(struct inode *inode, u64 end)
 
 int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 {
-	struct run r = { .want = want, .budget = RUN_SCAN_MAX };
+	struct run r = { .want = want, .align = 1, .budget = RUN_SCAN_MAX };
 	struct rc_page *rp;
 	int err;
 	u64 b;

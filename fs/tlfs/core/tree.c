@@ -13,7 +13,7 @@ struct entry {
 struct leaf {
 	unsigned int n;
 	struct entry e[2 * LEAF_MAX_ITEMS + 1];
-	u8 copy[2 * TLFS_BLOCK_SIZE];
+	u8 copy[2 * TLFS_NODE_SIZE];
 	unsigned int used;
 };
 
@@ -78,7 +78,7 @@ static void leaf_append(struct leaf *l, const void *block)
 static void leaf_pack(void *block, const struct entry *e, unsigned int n)
 {
 	struct tlfs_item *items = (struct tlfs_item *)((u8 *)block + TLFS_NODE_HEADER);
-	unsigned int i, end = TLFS_BLOCK_SIZE;
+	unsigned int i, end = TLFS_NODE_SIZE;
 
 	for (i = 0; i < n; i++) {
 		end -= e[i].size;
@@ -118,7 +118,7 @@ static void inner_pack(void *block, const struct ptr *p, unsigned int n, unsigne
 
 static void init_header(void *block, u64 bnr, const struct tx *tx, unsigned int level)
 {
-	memset(block, 0, TLFS_BLOCK_SIZE);
+	memset(block, 0, TLFS_NODE_SIZE);
 	hdr(block)->magic = cpu_to_le32(TLFS_NODE_MAGIC);
 	hdr(block)->bytenr = cpu_to_le64(bnr);
 	hdr(block)->generation = cpu_to_le64(tx->generation);
@@ -212,7 +212,7 @@ static int cow(const struct tx *tx, u64 bnr, int level, u64 *out, void **data, v
 		tx->ops->put(tx->ctx, old_handle);
 		return err;
 	}
-	memcpy(*data, old, TLFS_BLOCK_SIZE);
+	memcpy(*data, old, TLFS_NODE_SIZE);
 	hdr(*data)->bytenr = cpu_to_le64(*out);
 	hdr(*data)->generation = cpu_to_le64(tx->generation);
 	hdr(*data)->owner = cpu_to_le64(tx->owner);
@@ -445,7 +445,7 @@ static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsig
 		tlfs_free(y);
 	}
 	if (fits) {
-		memset(b, 0, TLFS_BLOCK_SIZE);
+		memset(b, 0, TLFS_NODE_SIZE);
 		err = tx->ops->ref(tx->ctx, bbnr, -1);
 		tlfs_node_remove_ptr(parent, right);
 	}
@@ -479,7 +479,7 @@ static unsigned int leaf_data_end(void *block)
 {
 	unsigned int n = tlfs_node_nritems(block);
 
-	return n ? le16_to_cpu(leaf_items(block)[n - 1].offset) : TLFS_BLOCK_SIZE;
+	return n ? le16_to_cpu(leaf_items(block)[n - 1].offset) : TLFS_NODE_SIZE;
 }
 
 static void leaf_remove(void *block, unsigned int slot)

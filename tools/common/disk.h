@@ -7,7 +7,7 @@
 #include "../fs/tlfs/core/core.h"
 
 struct leaf_builder {
-	u8 block[TLFS_BLOCK_SIZE];
+	u8 block[TLFS_NODE_SIZE];
 	unsigned int nritems;
 	unsigned int data_start;
 };
@@ -30,6 +30,8 @@ static inline void *find_item(const void *key, const void *base, size_t n, size_
 
 int open_device(const char *path, int flags);
 int read_block(int fd, u64 nr, void *buf);
+int read_node(int fd, u64 nr, void *buf);
+int write_node(int fd, u64 nr, const void *buf);
 int write_block(int fd, u64 nr, const void *buf);
 int read_raw(void *ctx, u64 nr, void *buf);
 

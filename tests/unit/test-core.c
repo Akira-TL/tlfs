@@ -9,7 +9,7 @@
 #define PER_LEAF 50
 
 struct memdisk {
-	u8 blocks[LEAVES + 1][TLFS_BLOCK_SIZE];
+	u8 blocks[LEAVES + 1][TLFS_NODE_SIZE];
 };
 
 static int mem_get(void *ctx, u64 bnr, const void **data, void **handle)
@@ -55,7 +55,7 @@ static void build(struct memdisk *d)
 			assert(leaf_add(&b, &k, &value, sizeof(value)) == 0);
 		}
 		leaf_finish(&b);
-		memcpy(d->blocks[leaf + 1], b.block, TLFS_BLOCK_SIZE);
+		memcpy(d->blocks[leaf + 1], b.block, TLFS_NODE_SIZE);
 		struct tlfs_key first = key_of(leaf * PER_LEAF);
 
 		tlfs_key_to_disk(&ptrs[leaf].key, &first);
@@ -67,7 +67,7 @@ static void build(struct memdisk *d)
 	top->generation = cpu_to_le64(1);
 	top->level = 1;
 	top->nritems = cpu_to_le16(LEAVES);
-	tlfs_block_seal(d->blocks[0]);
+	tlfs_node_seal(d->blocks[0]);
 }
 
 static void finds_every_key(struct memdisk *d)
@@ -100,8 +100,8 @@ static void rejects_damage(struct memdisk *d)
 	u16 size;
 
 	assert(tlfs_node_problem(d->blocks[2], 2, 0) == NULL);
-	d->blocks[2][TLFS_BLOCK_SIZE - 1] ^= 1;
-	assert(!tlfs_block_csum_ok(d->blocks[2]));
+	d->blocks[2][TLFS_NODE_SIZE - 1] ^= 1;
+	assert(!tlfs_node_csum_ok(d->blocks[2]));
 	assert(tlfs_tree_lookup(&mem_ops, d, 0, 1, &k, &value, sizeof(value), &size) == -EUCLEAN);
 	assert(tlfs_node_problem(d->blocks[3], 4, 0) != NULL);
 	assert(tlfs_node_problem(d->blocks[3], 3, 1) != NULL);

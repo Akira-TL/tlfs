@@ -413,6 +413,7 @@ int tlfs_node_new(struct tlfs_fs *fs, u64 bnr, void **data, void **handle);
 void tlfs_node_put(void *handle);
 u64 tlfs_node_bnr(void *handle);
 int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes);
+int tlfs_node_io(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op);
 void tlfs_node_locks_init(struct tlfs_fs *fs);
 void tlfs_node_locks_trim(struct tlfs_fs *fs);
 void tlfs_node_locks_free(struct tlfs_fs *fs);
@@ -424,6 +425,11 @@ bool tlfs_wait_merge(struct tlfs_fs *fs);
 void tlfs_commit_work(struct work_struct *work);
 void tlfs_abort(struct tlfs_fs *fs, int err);
 int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta);
+
+static inline unsigned int tlfs_node_copies(struct tlfs_fs *fs)
+{
+	return fs->node_blocks / TLFS_NODE_SPAN;
+}
 
 static inline int tlfs_ref_node(struct tlfs_fs *fs, u64 bnr, int delta)
 {

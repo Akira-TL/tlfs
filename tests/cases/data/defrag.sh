@@ -53,7 +53,8 @@ before=$(settled)
 tlfs defrag "$MNT/full" || fail "defrag of a file with versions failed"
 expect_eq "$(tlfs log "$MNT/full" | wc -l)" "$versions" "versions after defrag"
 after=$(used)
-[ "$after" -le "$before" ] || fail "defrag moved blocks kept by versions: $before KiB used before, $after after"
+[ "$after" -le $((before + 256)) ] ||
+	fail "defrag moved blocks kept by versions: $before KiB used before, $after after (a few 32 KiB tree nodes allowed)"
 cmp "$MNT/full" /tmp/full || fail "content of the file with versions after defrag"
 tlfs cat -v 1 "$MNT/full" | cmp - /tmp/full1 || fail "the first version after defrag"
 

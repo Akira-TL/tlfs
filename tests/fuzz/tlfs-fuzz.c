@@ -41,30 +41,36 @@ static int pick_super(int fd, struct tlfs_super *out)
 	return found ? 0 : -1;
 }
 
-static unsigned int collect(int fd, const struct tlfs_super *sb, u64 *targets)
+struct target {
+	u64 bnr;
+	bool node;
+};
+
+static unsigned int collect(int fd, const struct tlfs_super *sb, struct target *targets)
 {
 	u64 rc_pages = le64_to_cpu(sb->rc_pages), total = le64_to_cpu(sb->total_blocks);
 	u64 data = TLFS_DATA_START(rc_pages);
-	u8 block[TLFS_BLOCK_SIZE];
+	static u8 node[TLFS_NODE_SIZE];
 	unsigned int n = 0;
 
 	for (u64 b = 1; b < data && n < MAX_TARGETS; b++)
-		targets[n++] = b;
-	for (u64 b = data; b < total && n < MAX_TARGETS; b++) {
-		const struct tlfs_node_header *h = (const struct tlfs_node_header *)block;
+		targets[n++] = (struct target){ b, false };
+	for (u64 b = round_up(data, TLFS_NODE_SPAN); b + TLFS_NODE_SPAN <= total && n < MAX_TARGETS;
+	     b += TLFS_NODE_SPAN) {
+		const struct tlfs_node_header *h = (const struct tlfs_node_header *)node;
 
-		if (!read_block(fd, b, block) && le32_to_cpu(h->magic) == TLFS_NODE_MAGIC && tlfs_block_csum_ok(block))
-			targets[n++] = b;
+		if (!read_node(fd, b, node) && le32_to_cpu(h->magic) == TLFS_NODE_MAGIC && tlfs_node_csum_ok(node))
+			targets[n++] = (struct target){ b, true };
 	}
 	return n;
 }
 
-static void mutate(u8 *block, bool reseal)
+static void mutate(u8 *block, unsigned int size, bool reseal, bool node)
 {
 	unsigned int changes = 1 + below(8);
 
 	for (unsigned int i = 0; i < changes; i++) {
-		unsigned int at = 4 + below(TLFS_BLOCK_SIZE - 4);
+		unsigned int at = 4 + below(size - 4);
 
 		switch (below(4)) {
 		case 0:
@@ -77,18 +83,20 @@ static void mutate(u8 *block, bool reseal)
 			block[at] = below(2) ? 0 : 0xff;
 			break;
 		default:
-			if (at + 8 <= TLFS_BLOCK_SIZE)
+			if (at + 8 <= size)
 				memset(block + at, 0, 8);
 		}
 	}
-	if (reseal)
+	if (reseal && node)
+		tlfs_node_seal(block);
+	else if (reseal)
 		tlfs_block_seal(block);
 }
 
 int main(int argc, char **argv)
 {
-	static u64 targets[MAX_TARGETS];
-	u8 block[TLFS_BLOCK_SIZE];
+	static struct target targets[MAX_TARGETS];
+	static u8 block[TLFS_NODE_SIZE];
 	struct tlfs_super sb;
 	unsigned int n, blocks;
 	int fd;
@@ -106,13 +114,14 @@ int main(int argc, char **argv)
 	n = collect(fd, &sb, targets);
 	blocks = 1 + below(4);
 	for (unsigned int i = 0; i < blocks && n; i++) {
-		u64 b = targets[below(n)];
+		struct target t = targets[below(n)];
+		u64 b = t.bnr;
 		bool reseal = below(10) < 8;
 
-		if (read_block(fd, b, block))
+		if (t.node ? read_node(fd, b, block) : read_block(fd, b, block))
 			return 1;
-		mutate(block, reseal);
-		if (write_block(fd, b, block))
+		mutate(block, t.node ? TLFS_NODE_SIZE : TLFS_BLOCK_SIZE, reseal, t.node);
+		if (t.node ? write_node(fd, b, block) : write_block(fd, b, block))
 			return 1;
 		printf("tlfs-fuzz: seed %s block %llu%s\n", argv[2], (unsigned long long)b, reseal ? " resealed" : "");
 	}

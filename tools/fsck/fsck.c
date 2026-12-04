@@ -14,8 +14,8 @@
 
 struct ambiguous {
 	u64 bnr;
-	u8 chosen[TLFS_BLOCK_SIZE];
-	u8 other[TLFS_BLOCK_SIZE];
+	u8 chosen[TLFS_NODE_SIZE];
+	u8 other[TLFS_NODE_SIZE];
 };
 
 struct checker {
@@ -108,9 +108,9 @@ static void leaf_refs(struct checker *c, u64 bnr, const void *block)
 
 static const char *node_copy_problem(struct checker *c, u64 at, u64 bnr, int level, u8 *block)
 {
-	if (read_block(c->fd, at, block))
+	if (read_node(c->fd, at, block))
 		return "unreadable";
-	if (!tlfs_block_csum_ok(block))
+	if (!tlfs_node_csum_ok(block))
 		return "bad checksum";
 	return tlfs_node_problem(block, bnr, level);
 }
@@ -161,7 +161,7 @@ static void rewrite_copy(struct checker *c, u64 at, const u8 *block)
 {
 	if (!c->repair)
 		return;
-	if (write_block(c->fd, at, block)) {
+	if (write_node(c->fd, at, block)) {
 		printf("block %llu: cannot rewrite it\n", (unsigned long long)at);
 		return;
 	}
@@ -180,29 +180,29 @@ static void remember(struct checker *c, u64 bnr, const u8 *chosen, const u8 *oth
 		return;
 	}
 	c->amb[c->namb].bnr = bnr;
-	memcpy(c->amb[c->namb].chosen, chosen, TLFS_BLOCK_SIZE);
-	memcpy(c->amb[c->namb].other, other, TLFS_BLOCK_SIZE);
+	memcpy(c->amb[c->namb].chosen, chosen, TLFS_NODE_SIZE);
+	memcpy(c->amb[c->namb].other, other, TLFS_NODE_SIZE);
 	c->namb++;
 }
 
-static const char *read_node(struct checker *c, u64 bnr, int level, u8 *block)
+static const char *read_tree_node(struct checker *c, u64 bnr, int level, u8 *block)
 {
 	const char *problem = node_copy_problem(c, bnr, bnr, level, block), *other;
-	u8 copy[TLFS_BLOCK_SIZE];
-	u64 bad;
+	u64 at = bnr + TLFS_NODE_SPAN, bad;
+	u8 copy[TLFS_NODE_SIZE];
 
-	if (c->node_blocks < 2)
+	if (c->node_blocks == TLFS_NODE_SPAN)
 		return problem;
-	other = node_copy_problem(c, bnr + 1, bnr, level, copy);
+	other = node_copy_problem(c, at, bnr, level, copy);
 	if ((problem && other) || (!problem && !other && !memcmp(block, copy, sizeof(copy))))
 		return problem;
 	if (!problem && !other) {
-		report(c, bnr + 1, "copy differs from its node");
-		bad = doubtful(c, copy) < doubtful(c, block) ? bnr : bnr + 1;
+		report(c, at, "copy differs from its node");
+		bad = doubtful(c, copy) < doubtful(c, block) ? bnr : at;
 		remember(c, bnr, bad == bnr ? copy : block, bad == bnr ? block : copy);
 	} else {
-		report(c, problem ? bnr : bnr + 1, problem ?: other);
-		bad = problem ? bnr : bnr + 1;
+		report(c, problem ? bnr : at, problem ?: other);
+		bad = problem ? bnr : at;
 	}
 	if (bad == bnr)
 		memcpy(block, copy, sizeof(copy));
@@ -215,10 +215,10 @@ static void prune(struct checker *c, u64 bnr, u8 *block, unsigned int slot)
 	u64 child = tlfs_node_child(block, slot);
 
 	tlfs_node_remove_ptr(block, slot);
-	tlfs_block_seal(block);
-	for (u64 copy = 0; copy < c->node_blocks; copy++)
-		if (write_block(c->fd, bnr + copy, block))
-			return report(c, bnr + copy, "cannot rewrite it");
+	tlfs_node_seal(block);
+	for (u64 at = bnr; at < bnr + c->node_blocks; at += TLFS_NODE_SPAN)
+		if (write_node(c->fd, at, block))
+			return report(c, at, "cannot rewrite it");
 	printf("block %llu: removed the pointer to block %llu, lost in every copy\n", (unsigned long long)bnr,
 	       (unsigned long long)child);
 	c->fixed++;
@@ -240,12 +240,12 @@ static bool walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 	space_add(&c->sp, bnr, c->node_blocks);
 	if (!space_first_visit(&c->sp, bnr))
 		return true;
-	block = malloc(TLFS_BLOCK_SIZE);
+	block = malloc(TLFS_NODE_SIZE);
 	if (!block) {
 		report(c, bnr, "out of memory");
 		return false;
 	}
-	problem = read_node(c, bnr, level, block);
+	problem = read_tree_node(c, bnr, level, block);
 	if (problem) {
 		report(c, bnr, problem);
 		goto out;
@@ -1621,8 +1621,8 @@ static void use_copies(struct checker *c, unsigned int mask)
 	for (unsigned int i = 0; i < c->namb; i++) {
 		const u8 *block = mask >> i & 1 ? c->amb[i].other : c->amb[i].chosen;
 
-		write_block(c->fd, c->amb[i].bnr, block);
-		write_block(c->fd, c->amb[i].bnr + 1, block);
+		write_node(c->fd, c->amb[i].bnr, block);
+		write_node(c->fd, c->amb[i].bnr + TLFS_NODE_SPAN, block);
 	}
 	fsync(c->fd);
 }

@@ -22,6 +22,7 @@ struct scrub {
 	struct tlfs_scrub_arg *out;
 	struct xarray seen;
 	struct page *pages[SCRUB_CHUNK];
+	struct folio *node;
 	struct span spans[SCRUB_SPANS];
 	unsigned int nspans;
 	unsigned int items;
@@ -53,23 +54,25 @@ static void check_node(struct scrub *s, u64 bnr, const void *data)
 {
 	const struct tlfs_node_header *h = data;
 	struct tlfs_fs *fs = s->fs;
-	void *buf = page_address(s->pages[0]);
+	void *buf = folio_address(s->node);
 	unsigned int copy;
+	u64 at;
 
 	if (s->err || xa_load(&s->seen, bnr) || xa_load(&fs->dirty, bnr) ||
 	    le64_to_cpu(h->generation) > READ_ONCE(fs->committed))
 		return;
 	s->err = xa_err(xa_store(&s->seen, bnr, xa_mk_value(1), GFP_NOFS));
 	s->out->nodes++;
-	for (copy = 0; !s->err && copy < fs->node_blocks; copy++) {
-		if (!scrub_io(fs, s->pages, 1, bnr + copy, REQ_OP_READ) && !memcmp(buf, data, TLFS_BLOCK_SIZE))
+	for (copy = 0; !s->err && copy < tlfs_node_copies(fs); copy++) {
+		at = bnr + copy * TLFS_NODE_SPAN;
+		if (!tlfs_node_io(fs, s->node, at, REQ_OP_READ) && !memcmp(buf, data, TLFS_NODE_SIZE))
 			continue;
-		memcpy(buf, data, TLFS_BLOCK_SIZE);
-		if (writable(fs) && !scrub_io(fs, s->pages, 1, bnr + copy, REQ_OP_WRITE | REQ_META)) {
-			tlfs_err(fs->sb, "block %llu: damaged, rewritten by scrub", bnr + copy);
+		memcpy(buf, data, TLFS_NODE_SIZE);
+		if (writable(fs) && !tlfs_node_io(fs, s->node, at, REQ_OP_WRITE)) {
+			tlfs_err(fs->sb, "block %llu: damaged, rewritten by scrub", at);
 			atomic64_inc(&fs->node_fixes);
 		} else {
-			tlfs_err(fs->sb, "block %llu: damaged, cannot rewrite it", bnr + copy);
+			tlfs_err(fs->sb, "block %llu: damaged, cannot rewrite it", at);
 			s->out->node_failed++;
 		}
 	}
@@ -234,6 +237,8 @@ static void scrub_free(struct scrub *s)
 	for (i = 0; i < SCRUB_CHUNK; i++)
 		if (s->pages[i])
 			__free_page(s->pages[i]);
+	if (s->node)
+		folio_put(s->node);
 	xa_destroy(&s->seen);
 	kfree(s->out);
 	kfree(s);
@@ -250,7 +255,8 @@ static struct scrub *scrub_new(struct tlfs_fs *fs)
 	s->fs = fs;
 	xa_init(&s->seen);
 	s->out = kzalloc(sizeof(*s->out), GFP_KERNEL);
-	ok = s->out;
+	s->node = folio_alloc(GFP_KERNEL, TLFS_NODE_SHIFT - PAGE_SHIFT);
+	ok = s->out && s->node;
 	for (i = 0; ok && i < SCRUB_CHUNK; i++) {
 		s->pages[i] = alloc_page(GFP_KERNEL);
 		ok = s->pages[i];

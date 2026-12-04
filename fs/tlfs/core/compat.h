@@ -48,6 +48,7 @@ typedef int64_t s64;
 
 #define tlfs_malloc(n) malloc(n)
 #define tlfs_free(p) free(p)
+#define round_up(x, y) ((((x) - 1) | ((y) - 1)) + 1)
 
 u32 crc32c(u32 crc, const void *data, size_t len);
 #endif

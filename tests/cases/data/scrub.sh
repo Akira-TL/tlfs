@@ -14,12 +14,15 @@ umount "$MNT" || fail "umount failed"
 set -- $(tlfs-debug nodes "$DISK" | awk '$2 == 0 { print $1 }' | sed -n '3p;4p')
 [ $# -eq 2 ] || fail "the main tree has fewer than four leaves"
 flip $((4096 * $1 + 2000))
-flip $((4096 * ($2 + 1) + 2000))
+flip $((4096 * ($2 + NODE_SPAN) + 2000))
 flip $((at + 100))
 fsck.tlfs "$DISK" >/tmp/fsck.out && fail "fsck missed the damaged copies"
+before=$(dmesg | wc -l)
 mount -t tlfs "$DISK" "$MNT" || fail "mount with damaged copies failed"
 tlfs scrub "$MNT" >/tmp/scrub.out && fail "scrub missed the damaged data"
-grep -q "copies repaired: 2, not repairable: 0" /tmp/scrub.out || { cat /tmp/scrub.out; fail "copies not repaired"; }
+grep -q "not repairable: 0" /tmp/scrub.out || { cat /tmp/scrub.out; fail "copies not repairable"; }
+expect_eq "$(dmesg | tail -n +$((before + 1)) | grep -c "repaired from its copy\|rewritten by scrub")" 2 \
+	"copies repaired on read or by scrub"
 grep -q "damaged: 1$" /tmp/scrub.out || { cat /tmp/scrub.out; fail "damaged data count"; }
 grep -q "damaged data: $MNT/big at offset 0 " /tmp/scrub.out || { cat /tmp/scrub.out; fail "damaged file not named"; }
 tlfs scrub "$MNT" >/tmp/scrub.out

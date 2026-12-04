@@ -18,10 +18,10 @@ static int img_get(void *ctx, u64 bnr, void **data, void **handle)
 		*handle = NULL;
 		return 0;
 	}
-	buf = malloc(TLFS_BLOCK_SIZE);
+	buf = malloc(TLFS_NODE_SIZE);
 	if (!buf)
 		return -ENOMEM;
-	err = read_block(img->fd, bnr, buf);
+	err = read_node(img->fd, bnr, buf);
 	if (!err && tlfs_node_read_problem(buf, bnr))
 		err = -EUCLEAN;
 	if (err) {
@@ -56,10 +56,11 @@ static int img_alloc(void *ctx, u64 *bnr, void **data, void **handle)
 {
 	struct image *img = ctx;
 
-	for (u64 b = img->data_start; b + img->node_blocks <= img->total; b++) {
+	for (u64 b = round_up(img->data_start, TLFS_NODE_SPAN); b + img->node_blocks <= img->total;
+	     b += TLFS_NODE_SPAN) {
 		if (!usable(img, b))
 			continue;
-		img->dirty[b] = calloc(1, TLFS_BLOCK_SIZE);
+		img->dirty[b] = calloc(1, TLFS_NODE_SIZE);
 		if (!img->dirty[b])
 			return -ENOMEM;
 		for (u64 copy = 0; copy < img->node_blocks; copy++) {
@@ -230,9 +231,9 @@ int image_commit(struct image *img)
 	for (u64 b = 0; b < img->total; b++) {
 		if (!img->dirty[b])
 			continue;
-		tlfs_block_seal(img->dirty[b]);
-		for (u64 copy = 0; !err && copy < img->node_blocks; copy++)
-			err = write_block(img->fd, b + copy, img->dirty[b]);
+		tlfs_node_seal(img->dirty[b]);
+		for (u64 copy = 0; !err && copy < img->node_blocks / TLFS_NODE_SPAN; copy++)
+			err = write_node(img->fd, b + copy * TLFS_NODE_SPAN, img->dirty[b]);
 		if (err)
 			return err;
 		free(img->dirty[b]);

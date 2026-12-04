@@ -7,6 +7,10 @@
 
 #include "tlfs.h"
 
+#if !IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE)
+#error "tlfs keeps its 16 KiB tree nodes in large page cache folios, which need CONFIG_TRANSPARENT_HUGEPAGE"
+#endif
+
 struct node_lock {
 	struct rw_semaphore sem;
 	refcount_t users;
@@ -102,11 +106,6 @@ static pgoff_t node_index(u64 bnr)
 	return (bnr << TLFS_BLOCK_SHIFT) >> PAGE_SHIFT;
 }
 
-static unsigned int node_copies(struct tlfs_fs *fs)
-{
-	return fs->node_blocks / TLFS_NODE_SPAN;
-}
-
 static struct bio *node_bio(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op)
 {
 	struct bio *bio = bio_alloc(fs->sb->s_bdev, 1, op | REQ_META, GFP_NOFS);
@@ -116,7 +115,7 @@ static struct bio *node_bio(struct tlfs_fs *fs, struct folio *folio, u64 at, blk
 	return bio;
 }
 
-static int node_io(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op)
+int tlfs_node_io(struct tlfs_fs *fs, struct folio *folio, u64 at, blk_opf_t op)
 {
 	struct bio *bio = node_bio(fs, folio, at, op);
 	int err = submit_bio_wait(bio);
@@ -130,10 +129,10 @@ static bool read_copy(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
 	void *data = folio_address(folio);
 	unsigned int copy;
 
-	for (copy = 1; copy < node_copies(fs); copy++) {
-		if (node_io(fs, folio, bnr + copy * TLFS_NODE_SPAN, REQ_OP_READ) || tlfs_node_read_problem(data, bnr))
+	for (copy = 1; copy < tlfs_node_copies(fs); copy++) {
+		if (tlfs_node_io(fs, folio, bnr + copy * TLFS_NODE_SPAN, REQ_OP_READ) || tlfs_node_read_problem(data, bnr))
 			continue;
-		if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || node_io(fs, folio, bnr, REQ_OP_WRITE))
+		if (sb_rdonly(fs->sb) || READ_ONCE(fs->shutdown) || tlfs_node_io(fs, folio, bnr, REQ_OP_WRITE))
 			tlfs_err(fs->sb, "block %llu: cannot rewrite it from its copy", bnr);
 		else
 			atomic64_inc(&fs->node_fixes);
@@ -144,7 +143,7 @@ static bool read_copy(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
 
 static int load(struct tlfs_fs *fs, struct folio *folio, u64 bnr)
 {
-	bool unreadable = node_io(fs, folio, bnr, REQ_OP_READ);
+	bool unreadable = tlfs_node_io(fs, folio, bnr, REQ_OP_READ);
 	const char *problem = unreadable ? "unreadable" : tlfs_node_read_problem(folio_address(folio), bnr);
 
 	if (problem && read_copy(fs, folio, bnr)) {
@@ -309,9 +308,9 @@ int tlfs_nodes_write(struct tlfs_fs *fs, struct xarray *nodes)
 	blk_start_plug(&plug);
 	xa_for_each(nodes, bnr, folio) {
 		folio_lock(folio);
-		tlfs_block_seal(folio_address(folio));
+		tlfs_node_seal(folio_address(folio));
 		folio_unlock(folio);
-		for (copy = 0; copy < node_copies(fs); copy++) {
+		for (copy = 0; copy < tlfs_node_copies(fs); copy++) {
 			struct bio *bio = node_bio(fs, folio, bnr + copy * TLFS_NODE_SPAN, REQ_OP_WRITE);
 
 			bio->bi_private = &nw;
@@ -338,9 +337,12 @@ int tlfs_nodes_init(struct tlfs_fs *fs)
 	inode->i_size = OFFSET_MAX;
 	inode->i_mapping->a_ops = &meta_aops;
 	mapping_set_gfp_mask(inode->i_mapping, GFP_NOFS);
-	mapping_set_folio_min_order(inode->i_mapping, ilog2(TLFS_NODE_SIZE) - PAGE_SHIFT);
+	mapping_set_folio_min_order(inode->i_mapping, TLFS_NODE_SHIFT - PAGE_SHIFT);
 	fs->meta = inode;
-	return 0;
+	if (mapping_min_folio_order(inode->i_mapping) == TLFS_NODE_SHIFT - PAGE_SHIFT)
+		return 0;
+	tlfs_err(fs->sb, "the page cache cannot hold 16 KiB tree nodes in one folio");
+	return -EINVAL;
 }
 
 void tlfs_nodes_exit(struct tlfs_fs *fs)

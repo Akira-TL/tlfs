@@ -15,9 +15,10 @@
 
 #define INCOMPAT                                                                                              \
 	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE | TLFS_FEATURE_INCOMPAT_DATA_CSUM |        \
-	 TLFS_FEATURE_INCOMPAT_DUP_META | TLFS_FEATURE_INCOMPAT_LOG_RANGE)
+	 TLFS_FEATURE_INCOMPAT_DUP_META | TLFS_FEATURE_INCOMPAT_LOG_RANGE | TLFS_FEATURE_INCOMPAT_NODE16K)
 #define NODE_BLOCKS TLFS_NODE_BLOCKS(INCOMPAT)
 #define META_END(l) ((l)->main_tree + NODE_BLOCKS)
+#define META_USED(l, bnr) ((bnr) < (l)->data_start || ((bnr) >= (l)->root_tree && (bnr) < META_END(l)))
 
 struct layout {
 	u64 total;
@@ -57,8 +58,8 @@ static void plan(struct layout *l, u64 bytes)
 	l->total = bytes / TLFS_BLOCK_SIZE;
 	l->rc_pages = (l->total + TLFS_RC_PER_PAGE - 1) / TLFS_RC_PER_PAGE;
 	l->data_start = TLFS_DATA_START(l->rc_pages);
-	l->root_tree = l->data_start;
-	l->main_tree = l->data_start + NODE_BLOCKS;
+	l->root_tree = round_up(l->data_start, TLFS_NODE_SPAN);
+	l->main_tree = l->root_tree + NODE_BLOCKS;
 }
 
 static void now(struct tlfs_timespec *ts)
@@ -86,7 +87,7 @@ static int write_refcounts(int fd, const struct layout *l)
 		for (u32 i = 0; i < TLFS_RC_PER_PAGE; i++) {
 			u64 bnr = p * TLFS_RC_PER_PAGE + i;
 
-			if (bnr < META_END(l))
+			if (META_USED(l, bnr))
 				page.count[i] = cpu_to_le32(1);
 		}
 		tlfs_block_seal(&page);
@@ -105,12 +106,12 @@ static int write_refcounts(int fd, const struct layout *l)
 	return 0;
 }
 
-static int write_node(int fd, u64 bnr, const void *block)
+static int write_tree_node(int fd, u64 bnr, const void *node)
 {
 	int err = 0;
 
-	for (u64 copy = 0; !err && copy < NODE_BLOCKS; copy++)
-		err = write_block(fd, bnr + copy, block);
+	for (u64 copy = 0; !err && copy < NODE_BLOCKS / TLFS_NODE_SPAN; copy++)
+		err = write_node(fd, bnr + copy * TLFS_NODE_SPAN, node);
 	return err;
 }
 
@@ -134,7 +135,7 @@ static int write_trees(int fd, const struct layout *l)
 	if (err)
 		return err;
 	leaf_finish(&b);
-	err = write_node(fd, l->root_tree, b.block);
+	err = write_tree_node(fd, l->root_tree, b.block);
 	if (err)
 		return err;
 
@@ -152,7 +153,7 @@ static int write_trees(int fd, const struct layout *l)
 	if (err)
 		return err;
 	leaf_finish(&b);
-	return write_node(fd, l->main_tree, b.block);
+	return write_tree_node(fd, l->main_tree, b.block);
 }
 
 struct options {
@@ -189,7 +190,7 @@ static int write_super(int fd, const struct layout *l, const struct options *o)
 	sb->next_snapshot = cpu_to_le64(1);
 	sb->history_percent = cpu_to_le64(TLFS_HISTORY_PERCENT);
 	sb->next_branch = cpu_to_le64(TLFS_MAIN_BRANCH + 1);
-	sb->free_blocks = cpu_to_le64(l->total - META_END(l));
+	sb->free_blocks = cpu_to_le64(l->total - META_END(l) + l->root_tree - l->data_start);
 	memcpy(sb->uuid, l->uuid, sizeof(sb->uuid));
 	sb->lines_max = cpu_to_le64(o->lines_max);
 	if (o->label)

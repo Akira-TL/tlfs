@@ -67,6 +67,8 @@ u64 tlfs_rc_slot(const struct tlfs_rc_map *m, u64 page, unsigned int slot);
 u64 tlfs_rc_run(const struct tlfs_rc_map *m, u64 page);
 bool tlfs_rc_region_block(const struct tlfs_rc_map *m, u64 bnr);
 void tlfs_block_seal(void *block);
+void tlfs_node_seal(void *node);
+bool tlfs_node_csum_ok(const void *node);
 bool tlfs_block_csum_ok(const void *block);
 
 u64 tlfs_unknown_compat(const struct tlfs_super *sb);
@@ -145,7 +147,7 @@ struct tlfs_tx_ops {
 	const struct tlfs_lock_ops *locks;
 };
 
-#define TLFS_MAX_ITEM	(TLFS_LEAF_SPACE / 4 - sizeof(struct tlfs_item))
+#define TLFS_MAX_ITEM	((TLFS_BLOCK_SIZE - TLFS_NODE_HEADER) / 4 - sizeof(struct tlfs_item))
 
 int tlfs_tree_create(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, u64 owner,
 		     struct tlfs_root *root);

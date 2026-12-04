@@ -92,17 +92,18 @@ static void make_base(void)
 
 static void rewrite_block(const char *path, u64 bnr, void (*change)(u8 *block))
 {
-	u8 block[TLFS_BLOCK_SIZE], super[TLFS_BLOCK_SIZE];
+	static u8 block[TLFS_NODE_SIZE];
+	u8 super[TLFS_BLOCK_SIZE];
 	const struct tlfs_super *sb = (const struct tlfs_super *)super;
 	int fd = open(path, O_RDWR);
 
-	if (fd < 0 || read_block(fd, TLFS_SB_FIRST, super) || read_block(fd, bnr, block))
-		die("read block to damage");
+	if (fd < 0 || read_block(fd, TLFS_SB_FIRST, super) || read_node(fd, bnr, block))
+		die("read node to damage");
 	change(block);
-	tlfs_block_seal(block);
-	for (u64 copy = 0; copy < TLFS_NODE_BLOCKS(le64_to_cpu(sb->feature_incompat)); copy++)
-		if (write_block(fd, bnr + copy, block))
-			die("write damaged block");
+	tlfs_node_seal(block);
+	for (u64 at = bnr; at < bnr + TLFS_NODE_BLOCKS(le64_to_cpu(sb->feature_incompat)); at += TLFS_NODE_SPAN)
+		if (write_node(fd, at, block))
+			die("write damaged node");
 	close(fd);
 }
 

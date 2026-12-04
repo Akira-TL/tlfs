@@ -23,7 +23,7 @@ void leaf_init(struct leaf_builder *b, u64 bytenr, u64 generation, u64 owner)
 	h->bytenr = cpu_to_le64(bytenr);
 	h->generation = cpu_to_le64(generation);
 	h->owner = cpu_to_le64(owner);
-	b->data_start = TLFS_BLOCK_SIZE;
+	b->data_start = TLFS_NODE_SIZE;
 }
 
 int leaf_add(struct leaf_builder *b, const struct tlfs_key *key, const void *data, u16 size)
@@ -54,7 +54,7 @@ void leaf_finish(struct leaf_builder *b)
 	struct tlfs_node_header *h = (struct tlfs_node_header *)b->block;
 
 	h->nritems = cpu_to_le16(b->nritems);
-	tlfs_block_seal(b->block);
+	tlfs_node_seal(b->block);
 }
 
 int read_block(int fd, u64 nr, void *buf)
@@ -62,6 +62,20 @@ int read_block(int fd, u64 nr, void *buf)
 	ssize_t n = pread(fd, buf, TLFS_BLOCK_SIZE, (off_t)(nr * TLFS_BLOCK_SIZE));
 
 	return n == TLFS_BLOCK_SIZE ? 0 : (n < 0 ? -errno : -EIO);
+}
+
+int read_node(int fd, u64 nr, void *buf)
+{
+	ssize_t n = pread(fd, buf, TLFS_NODE_SIZE, (off_t)(nr * TLFS_BLOCK_SIZE));
+
+	return n == TLFS_NODE_SIZE ? 0 : (n < 0 ? -errno : -EIO);
+}
+
+int write_node(int fd, u64 nr, const void *buf)
+{
+	ssize_t n = pwrite(fd, buf, TLFS_NODE_SIZE, (off_t)(nr * TLFS_BLOCK_SIZE));
+
+	return n == TLFS_NODE_SIZE ? 0 : (n < 0 ? -errno : -EIO);
 }
 
 int read_raw(void *ctx, u64 nr, void *buf)
@@ -78,14 +92,15 @@ int write_block(int fd, u64 nr, const void *buf)
 
 static int file_get(void *ctx, u64 bnr, const void **data, void **handle)
 {
-	void *buf = malloc(TLFS_BLOCK_SIZE);
+	void *buf = malloc(TLFS_NODE_SIZE);
 	int err;
 
 	if (!buf)
 		return -ENOMEM;
-	err = read_block(*(int *)ctx, bnr, buf);
+	err = read_node(*(int *)ctx, bnr, buf);
 	if (err || tlfs_node_read_problem(buf, bnr))
-		err = read_block(*(int *)ctx, bnr + 1, buf) ?: (tlfs_node_read_problem(buf, bnr) ? -EUCLEAN : 0);
+		err = read_node(*(int *)ctx, bnr + TLFS_NODE_SPAN, buf) ?:
+		      (tlfs_node_read_problem(buf, bnr) ? -EUCLEAN : 0);
 	if (err) {
 		free(buf);
 		return err;

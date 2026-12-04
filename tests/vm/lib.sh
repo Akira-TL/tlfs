@@ -11,6 +11,7 @@ ROOTPATH=
 SLACK=0
 fresh() { mkfs.tlfs "$DISK" >/tmp/mkfs.out || fail "mkfs failed"; }
 layout() { awk -v k="$1" '$0 ~ "^"k" " { print $NF }' /tmp/mkfs.out; }
+NODE_SPAN=4
 flip() { printf '\125' | dd of="$DISK" bs=1 seek="$1" conv=notrunc 2>/dev/null; }
 if [ -e /worktree-mode ]; then
 	REAL=/real

@@ -53,6 +53,26 @@ void tlfs_block_seal(void *block)
 	memcpy(block, &csum, sizeof(csum));
 }
 
+static u32 node_csum(const void *node)
+{
+	return crc32c(~0U, (const u8 *)node + 4, TLFS_NODE_SIZE - 4);
+}
+
+void tlfs_node_seal(void *node)
+{
+	__le32 csum = cpu_to_le32(node_csum(node));
+
+	memcpy(node, &csum, sizeof(csum));
+}
+
+bool tlfs_node_csum_ok(const void *node)
+{
+	__le32 stored;
+
+	memcpy(&stored, node, sizeof(stored));
+	return le32_to_cpu(stored) == node_csum(node);
+}
+
 bool tlfs_block_csum_ok(const void *block)
 {
 	__le32 stored;
@@ -86,6 +106,8 @@ const char *tlfs_super_problem(const struct tlfs_super *sb)
 		return "unsupported version";
 	if (le32_to_cpu(sb->block_size) != TLFS_BLOCK_SIZE)
 		return "unsupported block size";
+	if (!(le64_to_cpu(sb->feature_incompat) & TLFS_FEATURE_INCOMPAT_NODE16K))
+		return "old format with 4 KiB tree nodes, recreate it with mkfs.tlfs";
 	if (sb->root_level >= TLFS_MAX_LEVEL)
 		return "root level out of range";
 	if ((sb->rc_ext ? le64_to_cpu(sb->rc_pages) > TLFS_RC_PAGES(le64_to_cpu(sb->total_blocks)) :
@@ -116,7 +138,7 @@ const char *tlfs_node_problem(const void *block, u64 bnr, int level)
 		if (n == 0 || n > TLFS_PTRS_PER_NODE)
 			return "item count out of range";
 	} else {
-		unsigned int end = TLFS_BLOCK_SIZE;
+		unsigned int end = TLFS_NODE_SIZE;
 
 		if (n * sizeof(struct tlfs_item) > TLFS_LEAF_SPACE)
 			return "item count out of range";
@@ -142,7 +164,7 @@ const char *tlfs_node_problem(const void *block, u64 bnr, int level)
 
 const char *tlfs_node_read_problem(const void *block, u64 bnr)
 {
-	return tlfs_block_csum_ok(block) ? tlfs_node_problem(block, bnr, -1) : "bad checksum";
+	return tlfs_node_csum_ok(block) ? tlfs_node_problem(block, bnr, -1) : "bad checksum";
 }
 
 bool tlfs_node_level_ok(const void *block, int level)

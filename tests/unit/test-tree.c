@@ -7,15 +7,15 @@
 
 #include "disk.h"
 
-#define BLOCKS 32768
+#define BLOCKS 8192
 #define TREES 3
 #define EXTENTS 64
 #define MAX_ITEMS 20000
 #define BATCH_MAX 48
 
 struct store {
-	u8 (*mem)[TLFS_BLOCK_SIZE];
-	u8 (*disk)[TLFS_BLOCK_SIZE];
+	u8 (*mem)[TLFS_NODE_SIZE];
+	u8 (*disk)[TLFS_NODE_SIZE];
 	u32 ref[BLOCKS], disk_ref[BLOCKS];
 	u32 ext[EXTENTS], disk_ext[EXTENTS];
 	bool fresh[BLOCKS], pinned[BLOCKS], dirty[BLOCKS];
@@ -80,7 +80,7 @@ static int st_alloc(void *ctx, u64 *bnr, void **data, void **handle)
 			s.ref[b] = 1;
 			s.fresh[b] = true;
 			s.alloc_hint = b + 1;
-			memset(s.mem[b], 0, TLFS_BLOCK_SIZE);
+			memset(s.mem[b], 0, TLFS_NODE_SIZE);
 			*bnr = b;
 			*data = s.mem[b];
 			*handle = NULL;
@@ -224,8 +224,8 @@ static void commit(void)
 {
 	for (unsigned int b = 0; b < BLOCKS; b++) {
 		if (s.fresh[b] && s.ref[b]) {
-			tlfs_block_seal(s.mem[b]);
-			memcpy(s.disk[b], s.mem[b], TLFS_BLOCK_SIZE);
+			tlfs_node_seal(s.mem[b]);
+			memcpy(s.disk[b], s.mem[b], TLFS_NODE_SIZE);
 		}
 		s.fresh[b] = false;
 		s.pinned[b] = false;
@@ -245,14 +245,14 @@ static void torn_commit(void)
 	for (unsigned int b = 0; b < BLOCKS; b++) {
 		if (!s.fresh[b] || !s.ref[b] || rnd() % 2)
 			continue;
-		tlfs_block_seal(s.mem[b]);
-		memcpy(s.disk[b], s.mem[b], rnd() % 4 ? TLFS_BLOCK_SIZE : TLFS_BLOCK_SIZE / 2);
+		tlfs_node_seal(s.mem[b]);
+		memcpy(s.disk[b], s.mem[b], rnd() % 4 ? TLFS_NODE_SIZE : TLFS_NODE_SIZE / 2);
 	}
 }
 
 static void crash(void)
 {
-	memcpy(s.mem, s.disk, (size_t)BLOCKS * TLFS_BLOCK_SIZE);
+	memcpy(s.mem, s.disk, (size_t)BLOCKS * TLFS_NODE_SIZE);
 	memcpy(s.ref, s.disk_ref, sizeof(s.ref));
 	memcpy(s.ext, s.disk_ext, sizeof(s.ext));
 	memset(s.fresh, 0, sizeof(s.fresh));
@@ -288,7 +288,7 @@ static int model_find(const struct model *m, const struct tlfs_key *k, unsigned 
 static void check_contents(int t)
 {
 	struct tlfs_key at = { 0, 0, 0 }, key;
-	static u8 buf[TLFS_BLOCK_SIZE];
+	static u8 buf[TLFS_NODE_SIZE];
 	unsigned int i = 0;
 	u16 size;
 
@@ -329,7 +329,7 @@ static void visit(u64 bnr, int level, const struct tlfs_key *lo, const struct tl
 	if (seen[bnr])
 		return;
 	seen[bnr] = true;
-	assert(s.fresh[bnr] || tlfs_block_csum_ok(block));
+	assert(s.fresh[bnr] || tlfs_node_csum_ok(block));
 	assert(tlfs_node_problem(block, bnr, level) == NULL);
 	for (unsigned int i = 0; i < n; i++) {
 		tlfs_node_key(block, i, &k);
@@ -569,8 +569,8 @@ int main(int argc, char **argv)
 	unsigned long ops = argc > 1 ? strtoul(argv[1], NULL, 10) : 100000;
 	unsigned long splits = 0, crashes = 0;
 
-	s.mem = calloc(BLOCKS, TLFS_BLOCK_SIZE);
-	s.disk = calloc(BLOCKS, TLFS_BLOCK_SIZE);
+	s.mem = calloc(BLOCKS, TLFS_NODE_SIZE);
+	s.disk = calloc(BLOCKS, TLFS_NODE_SIZE);
 	assert(s.mem && s.disk);
 	for (unsigned int b = 0; b < 8; b++)
 		s.ref[b] = 1;
