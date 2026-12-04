@@ -27,6 +27,14 @@ sudo tar -C root/opt/src -czf root/opt/src/ripgrep.tar.gz rg && sudo rm -rf root
 ../../tlfs/scripts/xfstests.sh image
 ```
 
+`capture` 场景的 npm 式构建另要 nodejs 与 npm，以及一个能离线安装的小项目与包缓存（`/opt/src/web.tar.gz`、`/opt/src/npm-cache.tar.gz`）：在 chroot 里 `apt-get install -y nodejs npm`；`/opt/src/web` 放 `package.json`（依赖 react、react-dom、lodash，开发依赖 typescript、webpack、webpack-cli、eslint 与对应的 `@types`，`build` 脚本为 `tsc -p . && webpack --mode production`）、`tsconfig.json`（`skipLibCheck` 打开，否则新版 `@types/node` 与 TypeScript 5.4 不兼容）、`webpack.config.js` 与 `src/` 下几个 TypeScript 文件，然后：
+
+```bash
+sudo chroot root sh -c "cd /opt/src/web && npm install --cache /opt/src/npm-cache && npm run build && rm -rf node_modules out dist"
+sudo chroot root sh -c "cd /opt/src && tar czf web.tar.gz web && tar czf npm-cache.tar.gz npm-cache && rm -rf web npm-cache"
+../../tlfs/scripts/xfstests.sh image
+```
+
 2. 在 tlfs 仓库根目录执行 `scripts/xfstests.sh setup`：拉取 xfstests 上游源码（已有则复用），打上 `tests/xfstests/tlfs.patch`，复制进根文件系统并在 chroot 里编译，建测试用户 `fsgqa`、`fsgqa2`、`123456-fsgqa`，放入测试机启动脚本，最后打成 `logs/xfstests/root.img`。改了补丁或启动脚本后重跑这一步。只改了根目录里的其他内容（如补装软件包、构建基准的 `/opt/bench`）时，`scripts/xfstests.sh image` 只重建根镜像，不重编 xfstests。
 
 ## 运行
