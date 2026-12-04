@@ -489,6 +489,7 @@ static void summary(const char *what, u64 *ms, u32 n, u32 missed)
 static void report(struct replay *r, struct stats *s)
 {
 	u32 files = s->files, missed = s->missed_files;
+	u64 events = 0, covered = 0;
 	u32 i, by[L_COUNT] = { 0 };
 
 	printf("%s: %" PRIu64 " events, %" PRIu64 " rows\n", r->name, r->events, r->rows);
@@ -509,8 +510,8 @@ static void report(struct replay *r, struct stats *s)
 		if (o->label == L_BUILD && o->events) {
 			double cover = 100.0 * (double)o->covered / (double)o->events;
 
-			if (cover < s->min_cover)
-				s->min_cover = cover;
+			events += o->events;
+			covered += o->covered;
 			if (o->effective_ns == NOT_YET) {
 				s->missed_roots++;
 				printf("  build root %" PRIu64 ": missed, %" PRIu64 " events\n", o->ino, o->events);
@@ -528,6 +529,13 @@ static void report(struct replay *r, struct stats *s)
 			else
 				s->missed_files++;
 		}
+	}
+	if (events) {
+		double cover = 100.0 * (double)covered / (double)events;
+
+		printf("  build events in switched directories: %.1f%% of %" PRIu64 "\n", cover, events);
+		if (cover < s->min_cover)
+			s->min_cover = cover;
 	}
 	if (s->files + s->missed_files > files + missed)
 		summary("  database and VM files in-place", s->file_ms + files, s->files - files,
@@ -602,7 +610,7 @@ int main(int argc, char **argv)
 		replay_one(&r, g.gl_pathv[i], &s);
 	printf("== all\nwrong switches of source: %u\n", s.wrong);
 	summary("build output roots", s.root_ms, s.roots, s.missed_roots);
-	printf("lowest share of build events in switched directories: %.1f%%\n", s.min_cover);
+	printf("lowest per-workload share of build events in switched directories: %.1f%%\n", s.min_cover);
 	summary("database and VM files in-place", s.file_ms, s.files, s.missed_files);
 	globfree(&g);
 	return 0;
