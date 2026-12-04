@@ -142,6 +142,36 @@ TRACE_EVENT(tlfs_endio_batch,
 		  __entry->count, __entry->ns)
 );
 
+TRACE_EVENT(tlfs_activity,
+	TP_PROTO(struct inode *inode, u64 parent, unsigned int kind, s64 offset, u64 len),
+	TP_ARGS(inode, parent, kind, offset, len),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__field(u64, parent)
+		__field(unsigned int, kind)
+		__field(s64, offset)
+		__field(u64, len)
+		__field(s64, size)
+	),
+	TP_fast_assign(
+		__entry->dev = inode->i_sb->s_dev;
+		__entry->ino = inode->i_ino;
+		__entry->parent = parent;
+		__entry->kind = kind;
+		__entry->offset = offset;
+		__entry->len = len;
+		__entry->size = i_size_read(inode);
+	),
+	TP_printk("dev %d:%d ino %llu parent %llu %s off %lld len %llu size %lld", MAJOR(__entry->dev),
+		  MINOR(__entry->dev), __entry->ino, __entry->parent,
+		  __print_symbolic(__entry->kind, { TLFS_ACT_CREATE, "create" }, { TLFS_ACT_MKDIR, "mkdir" },
+				   { TLFS_ACT_DELETE, "delete" }, { TLFS_ACT_RMDIR, "rmdir" },
+				   { TLFS_ACT_RENAME, "rename" }, { TLFS_ACT_WRITE, "write" },
+				   { TLFS_ACT_FSYNC, "fsync" }, { TLFS_ACT_TRUNCATE, "truncate" }),
+		  __entry->offset, __entry->len, __entry->size)
+);
+
 TRACE_EVENT(tlfs_defrag_file,
 	TP_PROTO(dev_t dev, u64 ino, u64 moved, int ret, u64 start),
 	TP_ARGS(dev, ino, moved, ret, start),

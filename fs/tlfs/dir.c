@@ -2,6 +2,7 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 struct entry {
 	u64 ino;
@@ -390,6 +391,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	tlfs_fname_free(n);
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
+	trace_tlfs_activity(inode, dir->i_ino, S_ISDIR(mode) ? TLFS_ACT_MKDIR : TLFS_ACT_CREATE, 0, 0);
 	if (S_ISREG(mode))
 		tlfs_auto_created(dentry, dir);
 	return 0;
@@ -633,6 +635,8 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
 		tlfs_version_seal(inode);
 	err = drop_entry(dir, dentry);
+	if (!err && !inode->i_nlink)
+		trace_tlfs_activity(inode, dir->i_ino, TLFS_ACT_DELETE, 0, 0);
 	if (!err && S_ISREG(inode->i_mode) && !inode->i_nlink)
 		tlfs_auto_removed(dir, inode);
 	return err;
@@ -640,13 +644,19 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 
 static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
-	if (TLFS_BR(d_inode(dentry)) != TLFS_BR(dir))
+	struct inode *inode = d_inode(dentry);
+	int err;
+
+	if (TLFS_BR(inode) != TLFS_BR(dir))
 		return -EBUSY;
-	if (tlfs_acl_system(d_inode(dentry)))
+	if (tlfs_acl_system(inode))
 		return -EPERM;
-	if (d_inode(dentry)->i_size)
+	if (inode->i_size)
 		return -ENOTEMPTY;
-	return drop_entry(dir, dentry);
+	err = drop_entry(dir, dentry);
+	if (!err)
+		trace_tlfs_activity(inode, dir->i_ino, TLFS_ACT_RMDIR, 0, 0);
+	return err;
 }
 
 static void move_child(struct inode *child, struct inode *from, struct inode *to)
@@ -817,6 +827,11 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	kfree(buf);
 	if (!err && fresh && TLFS_I(old)->versions)
 		tlfs_version_seal(old);
+	if (!err) {
+		trace_tlfs_activity(old, new_dir->i_ino, TLFS_ACT_RENAME, old_dir->i_ino, 0);
+		if (new && !new->i_nlink)
+			trace_tlfs_activity(new, new_dir->i_ino, TLFS_ACT_DELETE, 0, 0);
+	}
 	return err;
 }
 

@@ -5,6 +5,7 @@
 #include <linux/quotaops.h>
 
 #include "tlfs.h"
+#include "trace.h"
 #include <linux/fileattr.h>
 
 static void apply_flags(struct inode *inode);
@@ -767,6 +768,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		filemap_invalidate_unlock(inode->i_mapping);
 		if (err)
 			return err;
+		trace_tlfs_activity(inode, TLFS_I(inode)->parent, TLFS_ACT_TRUNCATE, attr->ia_size, 0);
 	}
 	if (is_quota_modification(idmap, inode, attr)) {
 		err = dquot_initialize(inode);
