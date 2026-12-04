@@ -5,7 +5,6 @@
 #include <linux/quotaops.h>
 
 #include "tlfs.h"
-#include "trace.h"
 #include <linux/fileattr.h>
 
 static void apply_flags(struct inode *inode);
@@ -45,6 +44,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->auto_hits = 0;
 	ti->auto_since = 0;
 	ti->auto_last_end = 0;
+	ti->behave = NULL;
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
 	ti->encrypted = false;
@@ -721,6 +721,7 @@ static int delete_items(struct inode *inode)
 void tlfs_evict_inode(struct inode *inode)
 {
 	tlfs_defrag_release(inode);
+	tlfs_behave_release(inode);
 	truncate_inode_pages_final(&inode->i_data);
 	tlfs_unpend(inode, 0, U64_MAX);
 	xa_destroy(&TLFS_I(inode)->pending);
@@ -768,7 +769,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		filemap_invalidate_unlock(inode->i_mapping);
 		if (err)
 			return err;
-		trace_tlfs_activity(inode, TLFS_I(inode)->parent, TLFS_ACT_TRUNCATE, attr->ia_size, 0);
+		tlfs_behave_file(inode, TLFS_ACT_TRUNCATE, attr->ia_size, 0);
 	}
 	if (is_quota_modification(idmap, inode, attr)) {
 		err = dquot_initialize(inode);

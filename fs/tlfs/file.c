@@ -1035,7 +1035,7 @@ static ssize_t tlfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (ret > 0) {
 		int err = file_modified(file);
 
-		trace_tlfs_activity(inode, TLFS_I(inode)->parent, TLFS_ACT_WRITE, iocb->ki_pos, ret);
+		tlfs_behave_file(inode, TLFS_ACT_WRITE, iocb->ki_pos, ret);
 		tlfs_auto_written(file, iocb->ki_pos, ret);
 		if (!err && iocb->ki_pos + ret > TLFS_INLINE_MAX)
 			err = tlfs_unline(inode);
@@ -1121,7 +1121,7 @@ static int tlfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	struct inode *inode = file_inode(file);
 	int err;
 
-	trace_tlfs_activity(inode, TLFS_I(inode)->parent, TLFS_ACT_FSYNC, 0, datasync);
+	tlfs_behave_file(inode, TLFS_ACT_FSYNC, 0, datasync);
 	if (tlfs_volatile(inode))
 		return 0;
 	err = file_write_and_wait_range(file, start, end);

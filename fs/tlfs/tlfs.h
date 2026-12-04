@@ -7,6 +7,7 @@
 #include <linux/fscrypt.h>
 #include <linux/fsverity.h>
 #include <linux/list_lru.h>
+#include <linux/llist.h>
 #include <linux/maple_tree.h>
 #include <linux/quota.h>
 #include <linux/mutex.h>
@@ -18,6 +19,7 @@
 #include <tlfs/ioctl.h>
 
 #include "compat.h"
+#include "core/behave.h"
 #include "core/core.h"
 
 struct iomap_ops;
@@ -163,6 +165,9 @@ struct tlfs_fs {
 	struct list_head advice_list;
 	struct work_struct advice_work;
 	struct tlfs_names __rcu *auto_names;
+	spinlock_t behave_lock;
+	struct llist_head active;
+	struct delayed_work behave_tick;
 	struct kobject kobj;
 	struct completion kobj_done;
 	unsigned int commit_secs;
@@ -292,6 +297,7 @@ struct tlfs_inode {
 	u32 auto_hits;
 	unsigned long auto_since;
 	u64 auto_last_end;
+	struct tlfs_behave *behave;
 	u64 disk_size;
 	struct tlfs_logged logged;
 	struct timespec64 btime;
@@ -872,6 +878,12 @@ void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode);
 void tlfs_auto_created(struct dentry *dentry, struct inode *dir);
 void tlfs_auto_removed(struct inode *dir, struct inode *inode);
 void tlfs_auto_written(struct file *file, loff_t pos, size_t len);
+void tlfs_behave_file(struct inode *inode, unsigned int kind, s64 offset, u64 len);
+void tlfs_behave_child(struct inode *dir, struct inode *child, unsigned int kind);
+void tlfs_behave_rename(struct inode *old_dir, struct inode *new_dir, struct inode *old, struct inode *new);
+void tlfs_behave_release(struct inode *inode);
+void tlfs_behave_init(struct tlfs_fs *fs);
+void tlfs_behave_free(struct tlfs_fs *fs);
 int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino);
 ssize_t tlfs_auto_names_show(struct tlfs_fs *fs, char *buf);
 ssize_t tlfs_auto_names_store(struct tlfs_fs *fs, const char *buf, size_t len);

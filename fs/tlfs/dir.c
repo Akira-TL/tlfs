@@ -2,7 +2,6 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
-#include "trace.h"
 
 struct entry {
 	u64 ino;
@@ -391,7 +390,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	tlfs_fname_free(n);
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
-	trace_tlfs_activity(inode, dir->i_ino, S_ISDIR(mode) ? TLFS_ACT_MKDIR : TLFS_ACT_CREATE, 0, 0);
+	tlfs_behave_child(dir, inode, S_ISDIR(mode) ? TLFS_ACT_MKDIR : TLFS_ACT_CREATE);
 	if (S_ISREG(mode))
 		tlfs_auto_created(dentry, dir);
 	return 0;
@@ -636,7 +635,7 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 		tlfs_version_seal(inode);
 	err = drop_entry(dir, dentry);
 	if (!err && !inode->i_nlink)
-		trace_tlfs_activity(inode, dir->i_ino, TLFS_ACT_DELETE, 0, 0);
+		tlfs_behave_child(dir, inode, TLFS_ACT_DELETE);
 	if (!err && S_ISREG(inode->i_mode) && !inode->i_nlink)
 		tlfs_auto_removed(dir, inode);
 	return err;
@@ -655,7 +654,7 @@ static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 		return -ENOTEMPTY;
 	err = drop_entry(dir, dentry);
 	if (!err)
-		trace_tlfs_activity(inode, dir->i_ino, TLFS_ACT_RMDIR, 0, 0);
+		tlfs_behave_child(dir, inode, TLFS_ACT_RMDIR);
 	return err;
 }
 
@@ -827,11 +826,8 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	kfree(buf);
 	if (!err && fresh && TLFS_I(old)->versions)
 		tlfs_version_seal(old);
-	if (!err) {
-		trace_tlfs_activity(old, new_dir->i_ino, TLFS_ACT_RENAME, old_dir->i_ino, 0);
-		if (new && !new->i_nlink)
-			trace_tlfs_activity(new, new_dir->i_ino, TLFS_ACT_DELETE, 0, 0);
-	}
+	if (!err)
+		tlfs_behave_rename(old_dir, new_dir, old, new);
 	return err;
 }
 

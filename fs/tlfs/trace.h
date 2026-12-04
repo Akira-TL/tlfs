@@ -172,6 +172,77 @@ TRACE_EVENT(tlfs_activity,
 		  __entry->offset, __entry->len, __entry->size)
 );
 
+TRACE_EVENT(tlfs_file_behave,
+	TP_PROTO(struct super_block *sb, u64 ino, const struct tlfs_file_behave *b),
+	TP_ARGS(sb, ino, b),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__array(u16, kinds, TLFS_WRITE_KINDS)
+		__array(u16, sizes, TLFS_SIZE_BUCKETS)
+		__array(u16, jumps, TLFS_JUMP_BUCKETS)
+		__array(u16, gaps, TLFS_GAP_BUCKETS)
+		__field(u16, fsyncs)
+		__field(u16, truncates)
+		__field(u16, window_moves)
+	),
+	TP_fast_assign(
+		__entry->dev = sb->s_dev;
+		__entry->ino = ino;
+		memcpy(__entry->kinds, b->kinds, sizeof(b->kinds));
+		memcpy(__entry->sizes, b->sizes, sizeof(b->sizes));
+		memcpy(__entry->jumps, b->jumps, sizeof(b->jumps));
+		memcpy(__entry->gaps, b->gaps, sizeof(b->gaps));
+		__entry->fsyncs = b->fsyncs;
+		__entry->truncates = b->truncates;
+		__entry->window_moves = b->window_moves;
+	),
+	TP_printk("dev %d:%d ino %llu kinds %s sizes %s jumps %s gaps %s fsyncs %u truncates %u window_moves %u",
+		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino,
+		  __print_array(__entry->kinds, TLFS_WRITE_KINDS, sizeof(u16)),
+		  __print_array(__entry->sizes, TLFS_SIZE_BUCKETS, sizeof(u16)),
+		  __print_array(__entry->jumps, TLFS_JUMP_BUCKETS, sizeof(u16)),
+		  __print_array(__entry->gaps, TLFS_GAP_BUCKETS, sizeof(u16)), __entry->fsyncs, __entry->truncates,
+		  __entry->window_moves)
+);
+
+TRACE_EVENT(tlfs_dir_behave,
+	TP_PROTO(struct super_block *sb, u64 ino, const struct tlfs_dir_behave *b),
+	TP_ARGS(sb, ino, b),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__field(s32, net)
+		__array(u16, made, TLFS_CHILD_KINDS)
+		__array(u16, gone, TLFS_CHILD_KINDS)
+		__array(u16, ages, TLFS_AGE_BUCKETS)
+		__array(u16, gone_sizes, TLFS_GONE_SIZE_BUCKETS)
+		__array(u16, renames, TLFS_RENAME_KINDS)
+		__array(u16, gaps, TLFS_GAP_BUCKETS)
+		__field(u16, churning)
+	),
+	TP_fast_assign(
+		__entry->dev = sb->s_dev;
+		__entry->ino = ino;
+		__entry->net = b->net;
+		memcpy(__entry->made, b->made, sizeof(b->made));
+		memcpy(__entry->gone, b->gone, sizeof(b->gone));
+		memcpy(__entry->ages, b->ages, sizeof(b->ages));
+		memcpy(__entry->gone_sizes, b->gone_sizes, sizeof(b->gone_sizes));
+		memcpy(__entry->renames, b->renames, sizeof(b->renames));
+		memcpy(__entry->gaps, b->gaps, sizeof(b->gaps));
+		__entry->churning = b->churning;
+	),
+	TP_printk("dev %d:%d ino %llu net %d made %s gone %s ages %s gone_sizes %s renames %s gaps %s churning %u",
+		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino, __entry->net,
+		  __print_array(__entry->made, TLFS_CHILD_KINDS, sizeof(u16)),
+		  __print_array(__entry->gone, TLFS_CHILD_KINDS, sizeof(u16)),
+		  __print_array(__entry->ages, TLFS_AGE_BUCKETS, sizeof(u16)),
+		  __print_array(__entry->gone_sizes, TLFS_GONE_SIZE_BUCKETS, sizeof(u16)),
+		  __print_array(__entry->renames, TLFS_RENAME_KINDS, sizeof(u16)),
+		  __print_array(__entry->gaps, TLFS_GAP_BUCKETS, sizeof(u16)), __entry->churning)
+);
+
 TRACE_EVENT(tlfs_defrag_file,
 	TP_PROTO(dev_t dev, u64 ino, u64 moved, int ret, u64 start),
 	TP_ARGS(dev, ino, moved, ret, start),

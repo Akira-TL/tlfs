@@ -122,6 +122,7 @@ static void free_fs(struct tlfs_fs *fs)
 {
 	tlfs_moved_free(fs);
 	tlfs_auto_free(fs);
+	tlfs_behave_free(fs);
 	tlfs_csum_free(fs);
 	tlfs_backref_free(fs);
 	tlfs_pack_exit(fs);
@@ -459,6 +460,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	spin_lock_init(&fs->seal_lock);
 	INIT_LIST_HEAD(&fs->seal_list);
 	tlfs_auto_init(fs);
+	tlfs_behave_init(fs);
 	tlfs_defrag_init(fs);
 	xa_init(&fs->csums);
 	xa_init(&fs->backrefs[0]);
