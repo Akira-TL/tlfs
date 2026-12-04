@@ -12,15 +12,18 @@ pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-de
 sudo debootstrap --variant=minbase --components=main,universe --include=$pkgs noble root https://mirrors.tuna.tsinghua.edu.cn/ubuntu
 ```
 
-真实场景（`scripts/scenarios.sh`）另外要在根目录里装 git、PostgreSQL 与编译依赖，并放进源码包，装完重建根镜像：
+真实场景（`scripts/scenarios.sh`）另外要在根目录里装 git、PostgreSQL、编译依赖、Rust 工具链（cargo、rustc）与 qemu-utils，并放进源码包（git、内核，以及带全部依赖、可离线编译的 ripgrep：`cargo vendor` 在 chroot 里执行，测试机里没有网络），装完重建根镜像（`scripts/xfstests.sh image`，从仓库外运行时设 `TLFS_XFSTESTS` 指向 xfstests 工作目录）：
 
 ```bash
 printf '#!/bin/sh\nexit 101\n' | sudo tee root/usr/sbin/policy-rc.d && sudo chmod +x root/usr/sbin/policy-rc.d
 sudo cp /etc/resolv.conf root/etc/resolv.conf && sudo mount -t proc proc root/proc
-sudo chroot root env DEBIAN_FRONTEND=noninteractive apt-get install -y git postgresql postgresql-contrib flex bison libelf-dev zlib1g-dev bc cpio libssl-dev
+sudo chroot root env DEBIAN_FRONTEND=noninteractive apt-get install -y git postgresql postgresql-contrib flex bison libelf-dev zlib1g-dev bc cpio libssl-dev cargo rustc qemu-utils
 sudo umount root/proc && sudo mkdir -p root/opt/src
 curl -L -o /tmp/git.tar.gz https://github.com/git/git/archive/refs/tags/v2.47.1.tar.gz && sudo cp /tmp/git.tar.gz root/opt/src/
 sudo tar -C <内核源码的上一级> --exclude=<目录名>/.git -czf root/opt/src/linux.tar.gz <目录名>
+curl -L -o /tmp/rg.tar.gz https://github.com/BurntSushi/ripgrep/archive/refs/tags/14.1.1.tar.gz && sudo mkdir -p root/opt/src/rg && sudo tar -C root/opt/src/rg --strip-components=1 -xzf /tmp/rg.tar.gz
+sudo chroot root sh -c "cd /opt/src/rg && mkdir -p .cargo && cargo vendor > .cargo/config.toml"
+sudo tar -C root/opt/src -czf root/opt/src/ripgrep.tar.gz rg && sudo rm -rf root/opt/src/rg
 ../../tlfs/scripts/xfstests.sh image
 ```
 
