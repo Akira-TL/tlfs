@@ -7,7 +7,7 @@
 #define TLFS_FILE_INPUTS 28
 #define TLFS_DIR_INPUTS 29
 #define TLFS_MAX_INPUTS TLFS_DIR_INPUTS
-#define TLFS_HIDDEN 16
+#define TLFS_HIDDEN 32
 
 enum tlfs_verdict { TLFS_KEEP = -1, TLFS_NORMAL = 0, TLFS_SWITCH = 1 };
 

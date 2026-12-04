@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-HIDDEN = 16
+HIDDEN = 32
 WEIGHT_MAX = 32767.0
 DIR_CHURN = [3, 4, 14, 15, 16, 22, 23, 24]
 DIR_GREW = 25
