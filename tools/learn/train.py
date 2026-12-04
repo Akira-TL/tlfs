@@ -91,8 +91,12 @@ def subset(rows: Rows, keep: np.ndarray) -> Rows:
     return Rows([w for w, k in zip(rows.workload, keep) if k], rows.x[keep], rows.y[keep], rows.source[keep])
 
 
-def by_run(rows: Rows, runs: set[str]) -> Rows:
-    return subset(rows, np.array([w.rsplit("-", 1)[-1] in runs for w in rows.workload]))
+def held(workload: str, out: list[str]) -> bool:
+    return any(workload.startswith(prefix) for prefix in out)
+
+
+def without(rows: Rows, out: list[str]) -> Rows:
+    return subset(rows, np.array([not held(w, out) for w in rows.workload]))
 
 
 def forward(net: Net, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -213,18 +217,18 @@ def concat(a: Rows, b: Rows) -> Rows:
                 np.concatenate([a.source, b.source]))
 
 
-def aggregated(dataset: Path, runs: set[str], epochs: int, rounds: int) -> dict[str, Net]:
+def aggregated(dataset: Path, out: list[str], epochs: int, rounds: int) -> dict[str, Net]:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         forced, known = teacher_forced(dataset, work)
-        rows = {kind: by_run(load(forced, known, kind), runs) for kind in KINDS}
+        rows = {kind: without(load(forced, known, kind), out) for kind in KINDS}
         for _ in range(rounds):
             nets = {kind: train(r, epochs) for kind, r in rows.items()}
             emit(nets["f"], nets["d"])
             rebuild()
             closed = work / "closed.tsv"
             replay(dataset, "-p", "model", "-f", str(closed))
-            rows = {kind: concat(r, by_run(load(closed, known, kind), runs)) for kind, r in rows.items()}
+            rows = {kind: concat(r, without(load(closed, known, kind), out)) for kind, r in rows.items()}
     return {kind: train(r, epochs) for kind, r in rows.items()}
 
 
@@ -233,19 +237,31 @@ def rebuild() -> None:
                     str(REPLAY)], check=True)
 
 
+def held_report(report: str, out: list[str]) -> str:
+    keep, lines = False, []
+    for line in report.splitlines():
+        if not line.startswith(" "):
+            keep = held(line.split(":")[0], out)
+        if keep:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def main() -> None:
     dataset = Path(sys.argv[1])
-    epochs = int(sys.argv[2]) if len(sys.argv) > 2 else 20
-    rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+    out = sys.argv[2].split(",") if len(sys.argv) > 2 and sys.argv[2] else []
+    epochs = int(sys.argv[3]) if len(sys.argv) > 3 else 20
+    rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 3
     rebuild()
-    held = aggregated(dataset, {"1", "2"}, epochs, rounds)
-    emit(held["f"], held["d"])
-    rebuild()
-    print("== trained on runs 1 and 2\n" + replay(dataset, "-p", "model"))
-    final = aggregated(dataset, {"1", "2", "3"}, epochs, rounds)
+    if out:
+        nets = aggregated(dataset, out, epochs, rounds)
+        emit(nets["f"], nets["d"])
+        rebuild()
+        print(f"== held out: {', '.join(out)}\n" + held_report(replay(dataset, "-p", "model"), out))
+    final = aggregated(dataset, [], epochs, rounds)
     emit(final["f"], final["d"])
     rebuild()
-    print("== trained on all runs\n" + replay(dataset, "-p", "model"))
+    print("== trained on everything\n" + replay(dataset, "-p", "model"))
 
 
 if __name__ == "__main__":
