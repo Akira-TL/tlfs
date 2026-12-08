@@ -39,6 +39,7 @@ measure() {
   tlfs-inplace)
     mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o inplace "$dev" "$mnt" &&
       tlfs policy --in-place no-history "$mnt" ;;
+  tlfs-auto) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o autopolicy,inplace "$dev" "$mnt" ;;
   ext4) mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt" ;;
   xfs) mkfs.xfs -qf "$dev" && mount -t xfs "$dev" "$mnt" ;;
   btrfs) mkfs.btrfs -qf "$dev" >/dev/null && mount -t btrfs "$dev" "$mnt" ;;
@@ -59,7 +60,7 @@ measure() {
 }
 
 for round in 1 2 3; do
-  for fs in tlfs tlfs-inplace ext4 xfs btrfs; do
+  for fs in tlfs tlfs-auto tlfs-inplace ext4 xfs btrfs; do
     measure
   done
 done
