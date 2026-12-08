@@ -9,7 +9,8 @@
 
 static bool collecting(struct tlfs_fs *fs)
 {
-	return READ_ONCE(fs->auto_policy) || trace_tlfs_file_behave_enabled() || trace_tlfs_dir_behave_enabled();
+	return READ_ONCE(fs->auto_policy) || trace_tlfs_file_behave_enabled() || trace_tlfs_dir_behave_enabled() ||
+	       trace_tlfs_gate_dir_enabled();
 }
 
 struct tlfs_behave *tlfs_behave_get(struct inode *inode)
@@ -139,6 +140,19 @@ static void judge(struct tlfs_behave *b, struct inode *inode, struct llist_head 
 		llist_add(&p->link, more);
 }
 
+static void trace_gate(struct tlfs_behave *b, struct inode *inode)
+{
+	struct tlfs_gate_dir g;
+
+	if (!trace_tlfs_gate_dir_enabled() || !READ_ONCE(b->gate.alloc_sec))
+		return;
+	spin_lock(&b->lock);
+	tlfs_gate_roll(&b->gate, ktime_get_real_ns());
+	g = b->gate;
+	spin_unlock(&b->lock);
+	trace_tlfs_gate_dir(inode->i_sb, inode->i_ino, &g);
+}
+
 static void tick_one(struct tlfs_fs *fs, struct tlfs_behave *b, struct llist_head *more)
 {
 	struct inode *inode = NULL;
@@ -168,6 +182,8 @@ static void tick_one(struct tlfs_fs *fs, struct tlfs_behave *b, struct llist_hea
 	else
 		trace_tlfs_file_behave(fs->sb, ino, &snap.file);
 	if (inode) {
+		if (dir)
+			trace_gate(b, inode);
 		judge(b, inode, more);
 		iput(inode);
 	}

@@ -8,6 +8,8 @@
 #include <linux/tracepoint.h>
 #include <linux/ktime.h>
 
+#include "core/gate.h"
+
 #define TLFS_TRACE_START(event) (trace_##event##_enabled() ? ktime_get_ns() : 0)
 #define TLFS_TRACE_SINCE(start) ((start) ? ktime_get_ns() - (start) : 0)
 
@@ -249,6 +251,34 @@ TRACE_EVENT(tlfs_dir_behave,
 		  __print_array(__entry->renames, TLFS_RENAME_KINDS, sizeof(u16)),
 		  __print_array(__entry->gaps, TLFS_GAP_BUCKETS, sizeof(u16)), __entry->late, __entry->rewritten,
 		  __entry->churning)
+);
+
+TRACE_EVENT(tlfs_gate_dir,
+	TP_PROTO(struct super_block *sb, u64 ino, const struct tlfs_gate_dir *g),
+	TP_ARGS(sb, ino, g),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__field(u32, stuck)
+		__field(u32, files)
+		__field(u32, subdirs)
+		__field(u32, proof)
+		__field(u32, tree_proof)
+		__field(u32, switched)
+	),
+	TP_fast_assign(
+		__entry->dev = sb->s_dev;
+		__entry->ino = ino;
+		__entry->stuck = g->stuck;
+		__entry->files = g->ring[TLFS_GATE_FILE].young;
+		__entry->subdirs = g->ring[TLFS_GATE_SUBDIR].young;
+		__entry->proof = g->proof;
+		__entry->tree_proof = g->tree_proof;
+		__entry->switched = g->switched;
+	),
+	TP_printk("dev %d:%d ino %llu stuck %u files %u subdirs %u proof %u tree_proof %u switched %u",
+		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino, __entry->stuck, __entry->files,
+		  __entry->subdirs, __entry->proof, __entry->tree_proof, __entry->switched)
 );
 
 TRACE_EVENT(tlfs_defrag_file,
