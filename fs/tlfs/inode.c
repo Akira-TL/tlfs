@@ -41,6 +41,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->defrag_backoff = 0;
 	ti->defrag_end = 0;
 	memset(&ti->rules, 0, sizeof(ti->rules));
+	ti->files = 0;
 	ti->behave = NULL;
 	RCU_INIT_POINTER(ti->acl, NULL);
 	ti->crypt_info = NULL;
@@ -167,6 +168,7 @@ static void fill_inode(struct inode *inode, const struct tlfs_inode_item *it)
 	set_nlink(inode, le32_to_cpu(it->nlink));
 	inode->i_rdev = new_decode_dev(le32_to_cpu(it->rdev));
 	inode->i_size = le64_to_cpu(it->size);
+	ti->files = le32_to_cpu(it->files);
 	inode->i_blocks = le64_to_cpu(it->blocks) << (TLFS_BLOCK_SHIFT - 9);
 	inode->i_generation = (u32)le64_to_cpu(it->generation);
 	inode_set_atime_to_ts(inode, ts_from_disk(&it->atime));
@@ -211,6 +213,7 @@ void tlfs_fill_item(struct tlfs_inode_item *item, struct inode *inode)
 	item->flags = cpu_to_le64(ti->flags);
 	item->parent = cpu_to_le64(ti->parent);
 	item->dir_seq = cpu_to_le64(ti->dir_seq);
+	item->files = cpu_to_le32(ti->files);
 	item->versions = cpu_to_le64(ti->versions);
 	item->history = cpu_to_le64(ti->history);
 	item->lineage = cpu_to_le64(ti->lineage);

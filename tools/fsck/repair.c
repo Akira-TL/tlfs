@@ -99,6 +99,7 @@ static int fix_inode(struct image *img, const struct fix *f)
 		it.size = cpu_to_le64(f->size);
 		it.dir_seq = cpu_to_le64(f->dir_seq);
 		it.nlink = cpu_to_le32((u32)f->nlink);
+		it.files = cpu_to_le32((u32)f->files);
 		break;
 	case FIX_ORPHAN:
 		it.nlink = 0;

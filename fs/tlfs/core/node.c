@@ -108,6 +108,8 @@ const char *tlfs_super_problem(const struct tlfs_super *sb)
 		return "unsupported block size";
 	if (!(le64_to_cpu(sb->feature_incompat) & TLFS_FEATURE_INCOMPAT_NODE16K))
 		return "old format with 4 KiB tree nodes, recreate it with mkfs.tlfs";
+	if (!(le64_to_cpu(sb->feature_incompat) & TLFS_FEATURE_INCOMPAT_DIR_FILES))
+		return "old format without directory entry counts, recreate it with mkfs.tlfs";
 	if (sb->root_level >= TLFS_MAX_LEVEL)
 		return "root level out of range";
 	if ((sb->rc_ext ? le64_to_cpu(sb->rc_pages) > TLFS_RC_PAGES(le64_to_cpu(sb->total_blocks)) :

@@ -82,6 +82,7 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 	tlfs_namelog_dirent(op, TLFS_DIR_OP_ADD, dir, buf + size, len,
 			    S_ISDIR(inode->i_mode) && (inode_state_read_once(inode) & I_NEW) ? inode : NULL);
 	TLFS_I(dir)->dir_seq++;
+	TLFS_I(dir)->files += !S_ISDIR(inode->i_mode);
 	dir->i_size += name->len;
 	return 0;
 }
@@ -102,8 +103,10 @@ static int remove_entry(struct tlfs_op *op, struct inode *dir, const struct qstr
 	err = size ? tlfs_op_put(op, &hkey, buf, size, true) : tlfs_op_delete(op, &hkey);
 	if (!err)
 		err = tlfs_dir_drop_index(op, dir->i_ino, e.index);
-	if (!err)
+	if (!err) {
+		TLFS_I(dir)->files -= e.type != DT_DIR;
 		dir->i_size -= name->len;
+	}
 	return err;
 }
 
@@ -565,8 +568,10 @@ int tlfs_op_merge_add(struct tlfs_op *op, struct inode *dir, const struct qstr *
 	if (err)
 		return err;
 	if (S_ISDIR(inode->i_mode)) {
-		if (fresh)
+		if (fresh) {
 			set_nlink(inode, 2);
+			TLFS_I(inode)->files = 0;
+		}
 		inc_nlink(dir);
 		TLFS_I(inode)->parent = dir->i_ino;
 	} else if (fresh) {

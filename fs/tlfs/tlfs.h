@@ -295,6 +295,7 @@ struct tlfs_inode {
 	u64 defrag_end;
 	u64 defrag_bnr;
 	struct tlfs_rules rules;
+	u32 files;
 	struct tlfs_behave *behave;
 	u64 disk_size;
 	struct tlfs_logged logged;

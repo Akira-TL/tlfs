@@ -294,6 +294,8 @@ struct ns_inode {
 	u64 dir_seq;
 	u32 refs;
 	u32 subdirs;
+	u32 files;
+	u32 files_seen;
 	u64 names;
 	u64 max_index;
 	u64 inline_bytes;
@@ -448,6 +450,7 @@ static void add_inode(struct ns *ns, u64 ino, const u8 *data, u16 size)
 	n->ino = ino;
 	n->mode = le32_to_cpu(it->mode);
 	n->nlink = le32_to_cpu(it->nlink);
+	n->files = le32_to_cpu(it->files);
 	n->parent = le64_to_cpu(it->parent);
 	n->size = le64_to_cpu(it->size);
 	if (n->size > INT64_MAX)
@@ -1007,7 +1010,7 @@ static void plan_directory(struct checker *c, const struct ns_inode *n)
 	u64 seq = n->dir_seq > n->max_index ? n->dir_seq : n->max_index + 1;
 
 	plan(c, (struct fix){ .kind = FIX_INODE, .ino = n->ino, .nlink = 2 + n->subdirs, .size = n->names,
-			      .dir_seq = seq });
+			      .dir_seq = seq, .files = n->files_seen });
 }
 
 static void plan_entry(struct checker *c, enum fix_kind kind, const struct ns_entry *e)
@@ -1071,6 +1074,8 @@ static void count_references(struct ns *ns)
 		if (e->type != ((target->mode & S_IFMT) >> 12))
 			report_ino(ns->c, e->ino, "directory entry type disagrees with the inode");
 		target->refs++;
+		if ((target->mode & S_IFMT) != S_IFDIR)
+			dir->files_seen++;
 		if ((target->mode & S_IFMT) == S_IFDIR) {
 			dir->subdirs++;
 			if (target->parent != e->dir)
@@ -1155,8 +1160,13 @@ static void check_inodes(struct ns *ns)
 			continue;
 		}
 		if ((n->mode & S_IFMT) == S_IFDIR) {
-			if (n->nlink != 2 + n->subdirs || n->size != n->names || n->dir_seq <= n->max_index)
+			if (n->nlink != 2 + n->subdirs || n->size != n->names || n->dir_seq <= n->max_index ||
+			    n->files != n->files_seen)
 				plan_directory(ns->c, n);
+			if (n->files != n->files_seen) {
+				snprintf(what, sizeof(what), "entry count %u, expected %u", n->files, n->files_seen);
+				report_ino(ns->c, n->ino, what);
+			}
 			if (n->nlink != 2 + n->subdirs) {
 				snprintf(what, sizeof(what), "link count %u, expected %u", n->nlink, 2 + n->subdirs);
 				report_ino(ns->c, n->ino, what);

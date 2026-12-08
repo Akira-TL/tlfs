@@ -499,7 +499,7 @@ static int merge_name(struct tlfs_op *op, u64 dir, const struct tlfs_dirent *de,
 	return err;
 }
 
-static int update_dir(struct tlfs_op *op, const struct tlfs_log_dir_op *rec, s64 size, int nlink)
+static int update_dir(struct tlfs_op *op, const struct tlfs_log_dir_op *rec, s64 size, int nlink, int files)
 {
 	u64 dir = le64_to_cpu(rec->dir);
 	struct tlfs_key key = { dir, TLFS_INODE_KEY, 0 };
@@ -509,6 +509,7 @@ static int update_dir(struct tlfs_op *op, const struct tlfs_log_dir_op *rec, s64
 		return -EUCLEAN;
 	it.size = cpu_to_le64(le64_to_cpu(it.size) + size);
 	it.nlink = cpu_to_le32(le32_to_cpu(it.nlink) + nlink);
+	it.files = cpu_to_le32(le32_to_cpu(it.files) + files);
 	it.dir_seq = cpu_to_le64(max(le64_to_cpu(it.dir_seq), le64_to_cpu(rec->dir_seq)));
 	it.changes = cpu_to_le64(max(le64_to_cpu(it.changes), le64_to_cpu(rec->changes)));
 	it.mtime = rec->mtime;
@@ -553,7 +554,7 @@ static int apply_name(struct tlfs_op *op, const struct tlfs_log_dir_op *rec, u64
 		err = 0;
 	if (!err)
 		err = update_dir(op, rec, add ? le16_to_cpu(de->name_len) : -(s64)le16_to_cpu(de->name_len),
-				 subdir ? (add ? 1 : -1) : 0);
+				 subdir ? (add ? 1 : -1) : 0, subdir ? 0 : (add ? 1 : -1));
 	if (!err && add && subdir)
 		err = set_parent(op, ino, dir);
 	return err;
@@ -571,7 +572,7 @@ static int apply_note(struct tlfs_op *op, const struct tlfs_log_dir_op *rec, u16
 		if (err == -ENOENT)
 			err = 0;
 	}
-	return err ?: update_dir(op, rec, 0, 0);
+	return err ?: update_dir(op, rec, 0, 0, 0);
 }
 
 static int apply_dir_op(struct tlfs_op *op, const struct tlfs_log_record *hdr, struct namelog_replay *r)

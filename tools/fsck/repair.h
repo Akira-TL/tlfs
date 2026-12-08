@@ -34,6 +34,7 @@ struct fix {
 	u64 nlink;
 	u64 size;
 	u64 dir_seq;
+	u64 files;
 	u16 len;
 	char name[TLFS_NAME_LEN];
 	u64 ino;
