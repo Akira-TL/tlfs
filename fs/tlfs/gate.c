@@ -48,7 +48,7 @@ static struct inode *parent_of(struct inode *inode)
 {
 	u64 parent = TLFS_I(inode)->parent;
 
-	return parent && parent != inode->i_ino ? ilookup(inode->i_sb, parent) : NULL;
+	return parent && parent != inode->i_ino ? tlfs_ilookup(TLFS_BR(inode), parent) : NULL;
 }
 
 static void prove(struct inode *dir, int delta)
