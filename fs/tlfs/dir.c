@@ -140,8 +140,6 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 		inode = ERR_PTR(err);
 	if (!IS_ERR_OR_NULL(inode) && TLFS_I(inode)->worktree)
 		inode = tlfs_worktree_enter(inode);
-	if (!IS_ERR_OR_NULL(inode))
-		tlfs_auto_lookup(dentry, inode);
 	return d_splice_alias(inode, dentry);
 }
 
@@ -367,7 +365,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 		err = tlfs_op_begin_shared(TLFS_BR(dir), &op, src, NULL);
 	if (err)
 		goto fail;
-	err = tlfs_op_auto_create(&op, dentry, inode) ?: tlfs_op_write_inode(&op, inode, true);
+	err = tlfs_op_write_inode(&op, inode, true);
 	if (!err && IS_ENCRYPTED(inode))
 		err = fscrypt_set_context(inode, &op);
 	if (!err && symname)
@@ -396,8 +394,6 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	d_instantiate_new(dentry, inode);
 	tlfs_behave_child(dir, inode, S_ISDIR(mode) ? TLFS_ACT_MKDIR : TLFS_ACT_CREATE);
 	tlfs_gate_entry(dir, inode, 1);
-	if (S_ISREG(mode))
-		tlfs_auto_created(dentry, dir);
 	return 0;
 fail:
 	put_source(src);
@@ -646,8 +642,6 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 		tlfs_gate_entry(dir, inode, -1);
 	if (!err && !inode->i_nlink)
 		tlfs_behave_child(dir, inode, TLFS_ACT_DELETE);
-	if (!err && S_ISREG(inode->i_mode) && !inode->i_nlink)
-		tlfs_auto_removed(dir, inode);
 	return err;
 }
 

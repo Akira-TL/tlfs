@@ -121,7 +121,6 @@ static int tlfs_sync_fs(struct super_block *sb, int wait)
 static void free_fs(struct tlfs_fs *fs)
 {
 	tlfs_moved_free(fs);
-	tlfs_auto_free(fs);
 	tlfs_behave_free(fs);
 	tlfs_csum_free(fs);
 	tlfs_backref_free(fs);
@@ -517,9 +516,6 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto fail;
 	}
-	err = tlfs_auto_load(fs);
-	if (err)
-		return err;
 	tlfs_snapshot_load(fs);
 	if (!sb_rdonly(sb)) {
 		struct tlfs_branch *br;

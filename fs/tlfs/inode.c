@@ -40,7 +40,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	ti->defrag_done = jiffies;
 	ti->defrag_backoff = 0;
 	ti->defrag_end = 0;
-	memset(&ti->rules, 0, sizeof(ti->rules));
+	ti->defrag_last = 0;
 	ti->files = 0;
 	ti->behave = NULL;
 	RCU_INIT_POINTER(ti->acl, NULL);

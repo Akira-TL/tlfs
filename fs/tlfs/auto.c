@@ -4,29 +4,12 @@
 
 #include "tlfs.h"
 
-struct tlfs_names {
-	struct rcu_head rcu;
-	u16 len;
-	char text[];
-};
-
 struct advice {
 	struct list_head link;
 	struct inode *inode;
 	u8 reason;
 	char path[];
 };
-
-#define NAMES_ROOM 2048
-#define TEXT_PROBE 4096
-#define NAMES_KEY ((struct tlfs_key){ TLFS_AUTO_OBJECTID, TLFS_AUTO_NAMES_KEY, 0 })
-
-static const char default_names[] = "target\nnode_modules\n__pycache__\nbuild";
-
-static struct tlfs_branch *main_branch(struct tlfs_fs *fs)
-{
-	return TLFS_BR(d_inode(fs->sb->s_root));
-}
 
 static u32 auto_policy(u8 reason)
 {
@@ -38,42 +21,6 @@ static u32 auto_policy(u8 reason)
 static bool automatic(u32 policy)
 {
 	return !(policy & TLFS_POLICY_PINNED) && (!(policy & TLFS_POLICY_LOCAL) || (policy & TLFS_POLICY_AUTO));
-}
-
-static struct tlfs_names *make_names(const char *text, u16 len)
-{
-	struct tlfs_names *n = kmalloc(sizeof(*n) + len + 1, GFP_KERNEL);
-
-	if (!n)
-		return NULL;
-	n->len = len;
-	memcpy(n->text, text, len);
-	n->text[len] = 0;
-	return n;
-}
-
-static void set_names(struct tlfs_fs *fs, struct tlfs_names *n)
-{
-	struct tlfs_names *old = rcu_replace_pointer(fs->auto_names, n, true);
-
-	if (old)
-		kfree_rcu(old, rcu);
-}
-
-static bool listed(struct tlfs_fs *fs, const struct qstr *name)
-{
-	const struct tlfs_names *n;
-	const char *p, *end;
-	bool hit = false;
-
-	rcu_read_lock();
-	n = rcu_dereference(fs->auto_names);
-	for (p = n ? n->text : ""; *p && !hit; p = *end ? end + 1 : end) {
-		end = strchrnul(p, '\n');
-		hit = end - p == name->len && !memcmp(p, name->name, name->len);
-	}
-	rcu_read_unlock();
-	return hit;
 }
 
 static int write_index(struct tlfs_op *op, struct inode *inode, u8 reason, const char *path)
@@ -100,33 +47,11 @@ int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino)
 	return err == -ENOENT ? 0 : err;
 }
 
-static bool watching(struct inode *inode, struct tlfs_op *op)
+bool tlfs_auto_watching(struct inode *inode)
 {
 	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
 	       !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
-	       !(tlfs_effective_policy(inode, op) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE | TLFS_POLICY_PINNED));
-}
-
-int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode)
-{
-	char *buf, *path;
-	int err;
-
-	if (!S_ISDIR(inode->i_mode) || !watching(inode, op) || !listed(op->fs, &dentry->d_name))
-		return 0;
-	buf = kmalloc(TLFS_AUTO_PATH_MAX, GFP_NOFS);
-	if (!buf)
-		return -ENOMEM;
-	path = dentry_path_raw(dentry, buf, TLFS_AUTO_PATH_MAX);
-	TLFS_I(inode)->policy = auto_policy(TLFS_AUTO_NAME_LIST);
-	err = write_index(op, inode, TLFS_AUTO_NAME_LIST, IS_ERR(path) ? "" : path);
-	kfree(buf);
-	return err;
-}
-
-bool tlfs_auto_watching(struct inode *inode)
-{
-	return watching(inode, NULL);
+	       !(tlfs_effective_policy(inode, NULL) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE | TLFS_POLICY_PINNED));
 }
 
 bool tlfs_auto_upgradable(struct inode *inode)
@@ -137,7 +62,7 @@ bool tlfs_auto_upgradable(struct inode *inode)
 	       !(policy & TLFS_POLICY_IN_PLACE_BIT);
 }
 
-static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
+void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	char *buf = kmalloc(TLFS_AUTO_PATH_MAX, GFP_NOFS), *path;
@@ -166,65 +91,12 @@ static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 	kfree(buf);
 }
 
-void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason)
-{
-	suggest(dentry, inode, reason);
-}
-
-void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode)
-{
-	if (S_ISDIR(inode->i_mode) && watching(inode, NULL) && listed(TLFS_FS(inode->i_sb), &dentry->d_name))
-		suggest(dentry, inode, TLFS_AUTO_NAME_LIST);
-}
-
-void tlfs_auto_created(struct dentry *dentry, struct inode *dir)
-{
-	if (watching(dir, NULL) && tlfs_rule_created(&TLFS_I(dir)->rules))
-		suggest(dentry->d_parent, dir, TLFS_AUTO_SHORT_LIVED);
-}
-
-void tlfs_auto_removed(struct inode *dir, struct inode *inode)
-{
-	if (watching(dir, NULL))
-		tlfs_rule_removed(&TLFS_I(dir)->rules, tlfs_age_ns(inode), i_size_read(inode));
-}
-
-void tlfs_auto_written(struct file *file, loff_t pos, size_t len)
-{
-	struct inode *inode = file_inode(file);
-
-	if (!tlfs_rule_scattered(&TLFS_I(inode)->rules, pos, len, i_size_read(inode)))
-		return;
-	tlfs_defrag_queue(inode, pos, len);
-	if (watching(inode, NULL) && tlfs_rule_random(&TLFS_I(inode)->rules, ktime_get_ns(), i_size_read(inode)))
-		suggest(file->f_path.dentry, inode, TLFS_AUTO_RANDOM_WRITES);
-}
-
-static bool looks_text(struct inode *inode)
-{
-	struct folio *folio = read_mapping_folio(inode->i_mapping, 0, NULL);
-	size_t n;
-	void *p;
-	bool text;
-
-	if (IS_ERR(folio))
-		return true;
-	n = min3((size_t)i_size_read(inode), folio_size(folio), (size_t)TEXT_PROBE);
-	p = kmap_local_folio(folio, 0);
-	text = !memchr(p, 0, n);
-	kunmap_local(p);
-	folio_put(folio);
-	return text;
-}
-
 static void apply(struct advice *a)
 {
 	struct inode *inode = a->inode;
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_op op;
 
-	if (a->reason == TLFS_AUTO_RANDOM_WRITES && looks_text(inode))
-		return;
 	inode_lock(inode);
 	if (inode->i_nlink && automatic(ti->policy) && !tlfs_version_seal(inode) &&
 	    !tlfs_op_begin(TLFS_BR(inode), &op)) {
@@ -261,27 +133,6 @@ void tlfs_auto_init(struct tlfs_fs *fs)
 	INIT_WORK(&fs->advice_work, tlfs_auto_work);
 }
 
-int tlfs_auto_load(struct tlfs_fs *fs)
-{
-	struct tlfs_key key = NAMES_KEY;
-	char *item = kmalloc(NAMES_ROOM + 1, GFP_KERNEL);
-	struct tlfs_names *n;
-	u16 len;
-	int err = item ? tlfs_br_lookup(main_branch(fs), &key, item, NAMES_ROOM + 1, &len) : -ENOMEM;
-
-	if (!err && !len)
-		err = -EUCLEAN;
-	if (err == -ENOENT)
-		n = make_names(default_names, sizeof(default_names) - 1);
-	else
-		n = err ? NULL : make_names(item + 1, len - 1);
-	kfree(item);
-	if (!n)
-		return err && err != -ENOENT ? err : -ENOMEM;
-	set_names(fs, n);
-	return 0;
-}
-
 void tlfs_auto_flush(struct tlfs_fs *fs)
 {
 	flush_work(&fs->advice_work);
@@ -293,68 +144,6 @@ void tlfs_auto_close(struct tlfs_fs *fs)
 	fs->advice_closed = true;
 	spin_unlock(&fs->advice_lock);
 	flush_work(&fs->advice_work);
-}
-
-void tlfs_auto_free(struct tlfs_fs *fs)
-{
-	kfree(rcu_access_pointer(fs->auto_names));
-}
-
-ssize_t tlfs_auto_names_show(struct tlfs_fs *fs, char *buf)
-{
-	const struct tlfs_names *n;
-	ssize_t len;
-
-	rcu_read_lock();
-	n = rcu_dereference(fs->auto_names);
-	len = n && n->len ? sysfs_emit(buf, "%s\n", n->text) : 0;
-	rcu_read_unlock();
-	return len;
-}
-
-static bool valid_names(const char *text, size_t len)
-{
-	const char *p = text, *end = text + len, *nl;
-
-	for (; p < end; p = nl + 1) {
-		nl = memchr(p, '\n', end - p) ?: end;
-		if (nl == p || nl - p > TLFS_NAME_LEN || memchr(p, '/', nl - p) || memchr(p, 0, nl - p) ||
-		    (nl - p == 1 && *p == '.') || (nl - p == 2 && !memcmp(p, "..", 2)))
-			return false;
-	}
-	return true;
-}
-
-ssize_t tlfs_auto_names_store(struct tlfs_fs *fs, const char *buf, size_t len)
-{
-	struct tlfs_key key = NAMES_KEY;
-	size_t given = len;
-	struct tlfs_names *n;
-	struct tlfs_op op;
-	u8 *item;
-	int err;
-
-	if (len && buf[len - 1] == '\n')
-		len--;
-	if (len >= NAMES_ROOM || !valid_names(buf, len))
-		return -EINVAL;
-	if (sb_rdonly(fs->sb))
-		return -EROFS;
-	n = make_names(buf, len);
-	item = kmalloc(len + 1, GFP_KERNEL);
-	err = n && item ? tlfs_op_begin(main_branch(fs), &op) : -ENOMEM;
-	if (!err) {
-		item[0] = 0;
-		memcpy(item + 1, buf, len);
-		err = tlfs_op_end(&op, tlfs_op_put(&op, &key, item, len + 1, true));
-	}
-	kfree(item);
-	if (err) {
-		kfree(n);
-		return err;
-	}
-	set_names(fs, n);
-	return given;
 }
 
 long tlfs_auto_ioctl(struct file *file, struct tlfs_auto_arg __user *uarg)

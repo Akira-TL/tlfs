@@ -165,7 +165,6 @@ struct tlfs_fs {
 	spinlock_t advice_lock;
 	struct list_head advice_list;
 	struct work_struct advice_work;
-	struct tlfs_names __rcu *auto_names;
 	spinlock_t behave_lock;
 	struct llist_head active;
 	struct delayed_work behave_tick;
@@ -294,7 +293,7 @@ struct tlfs_inode {
 	u64 defrag_first;
 	u64 defrag_end;
 	u64 defrag_bnr;
-	struct tlfs_rules rules;
+	u64 defrag_last;
 	u32 files;
 	struct tlfs_behave *behave;
 	u64 disk_size;
@@ -641,7 +640,7 @@ int tlfs_csum_check(struct tlfs_fs *fs, const u64 *sums, struct folio *folio, si
 		    u64 bnr, unsigned int first);
 int tlfs_csum_save(struct tlfs_fs *fs);
 void tlfs_csum_free(struct tlfs_fs *fs);
-void tlfs_defrag_queue(struct inode *inode, loff_t pos, size_t len);
+void tlfs_defrag_written(struct inode *inode, loff_t pos, size_t len);
 void tlfs_defrag_work(struct work_struct *work);
 void tlfs_defrag_init(struct tlfs_fs *fs);
 void tlfs_defrag_close(struct tlfs_fs *fs);
@@ -874,16 +873,9 @@ long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_a
 struct tlfs_auto_arg;
 long tlfs_auto_ioctl(struct file *file, struct tlfs_auto_arg __user *uarg);
 void tlfs_auto_init(struct tlfs_fs *fs);
-int tlfs_auto_load(struct tlfs_fs *fs);
 void tlfs_auto_flush(struct tlfs_fs *fs);
 void tlfs_auto_close(struct tlfs_fs *fs);
-void tlfs_auto_free(struct tlfs_fs *fs);
 void tlfs_auto_work(struct work_struct *work);
-int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode);
-void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode);
-void tlfs_auto_created(struct dentry *dentry, struct inode *dir);
-void tlfs_auto_removed(struct inode *dir, struct inode *inode);
-void tlfs_auto_written(struct file *file, loff_t pos, size_t len);
 bool tlfs_auto_watching(struct inode *inode);
 bool tlfs_auto_upgradable(struct inode *inode);
 void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason);
@@ -895,8 +887,6 @@ void tlfs_behave_release(struct inode *inode);
 void tlfs_behave_init(struct tlfs_fs *fs);
 void tlfs_behave_free(struct tlfs_fs *fs);
 int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino);
-ssize_t tlfs_auto_names_show(struct tlfs_fs *fs, char *buf);
-ssize_t tlfs_auto_names_store(struct tlfs_fs *fs, const char *buf, size_t len);
 int tlfs_sysfs_add(struct tlfs_fs *fs);
 void tlfs_sysfs_del(struct tlfs_fs *fs);
 

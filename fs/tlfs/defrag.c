@@ -11,6 +11,7 @@
 #define DEFRAG_SPAN (1ULL << DEFRAG_SPAN_SHIFT)
 #define DEFRAG_DELAY (5 * HZ)
 #define DEFRAG_BACKOFF_MAX (640 * HZ)
+#define DEFRAG_WRITE_MAX (64 << 10)
 
 struct run {
 	u64 first;
@@ -221,13 +222,15 @@ static void note_spans(struct tlfs_inode *ti, loff_t pos, size_t len)
 			xa_store(&ti->defrag_spans, w, xa_mk_value(1), GFP_NOFS);
 }
 
-void tlfs_defrag_queue(struct inode *inode, loff_t pos, size_t len)
+void tlfs_defrag_written(struct inode *inode, loff_t pos, size_t len)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_inode *ti = TLFS_I(inode);
+	bool scattered = pos != ti->defrag_last && pos + len <= i_size_read(inode);
 	unsigned long due, held;
 
-	if (!len)
+	ti->defrag_last = pos + len;
+	if (!scattered || !len || len > DEFRAG_WRITE_MAX)
 		return;
 	note_spans(ti, pos, len);
 	if (!list_empty_careful(&ti->defrag_link))

@@ -35,18 +35,6 @@ static const struct attribute_group features_group = {
 	.is_visible = feature_visible,
 };
 
-static ssize_t auto_names_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-	return tlfs_auto_names_show(container_of(kobj, struct tlfs_fs, kobj), buf);
-}
-
-static ssize_t auto_names_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t len)
-{
-	return tlfs_auto_names_store(container_of(kobj, struct tlfs_fs, kobj), buf, len);
-}
-
-static struct kobj_attribute auto_names_attr = __ATTR(auto_names, 0644, auto_names_show, auto_names_store);
-
 static ssize_t zeroout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct tlfs_fs *fs = container_of(kobj, struct tlfs_fs, kobj);
@@ -69,7 +57,6 @@ static ssize_t zeroout_store(struct kobject *kobj, struct kobj_attribute *attr, 
 static struct kobj_attribute zeroout_attr = __ATTR(extent_max_zeroout_kb, 0644, zeroout_show, zeroout_store);
 
 static struct attribute *volume_attrs[] = {
-	&auto_names_attr.attr,
 	&zeroout_attr.attr,
 	NULL,
 };
