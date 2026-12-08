@@ -64,18 +64,20 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 	struct tlfs_key hkey = hash_key(dir, name);
 	struct tlfs_key ikey = { dir->i_ino, TLFS_DIRINDEX_KEY, TLFS_I(dir)->dir_seq };
 	u16 len = tlfs_dirent_size(name->len), size = 0;
-	int err = read_hash_item(op, dir, name, buf, &size);
-	bool exists = !err;
+	u8 type = fs_umode_to_dtype(inode->i_mode);
+	int err;
 
-	if (err && err != -ENOENT)
-		return err;
-	if (!exists)
-		size = 0;
-	if (size + len > TLFS_MAX_ITEM)
-		return -ENOSPC;
-	tlfs_dirent_fill(buf + size, inode->i_ino, ikey.offset, fs_umode_to_dtype(inode->i_mode), name->name,
-			 name->len);
-	err = tlfs_op_put(op, &hkey, buf, size + len, exists);
+	tlfs_dirent_fill(buf, inode->i_ino, ikey.offset, type, name->name, name->len);
+	err = tlfs_op_put(op, &hkey, buf, len, false);
+	if (err == -EEXIST) {
+		err = read_hash_item(op, dir, name, buf, &size);
+		if (!err && size + len > TLFS_MAX_ITEM)
+			err = -ENOSPC;
+		if (!err) {
+			tlfs_dirent_fill(buf + size, inode->i_ino, ikey.offset, type, name->name, name->len);
+			err = tlfs_op_put(op, &hkey, buf, size + len, true);
+		}
+	}
 	if (!err)
 		err = tlfs_dir_delay_index(op, ikey.objectid, ikey.offset, buf + size, len);
 	if (err)

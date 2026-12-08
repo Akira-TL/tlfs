@@ -182,12 +182,12 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 	struct tlfs_key key = grave_key(dir, name);
 	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
 	struct tlfs_grave *g = (struct tlfs_grave *)buf;
-	u64 old;
+	u64 old = 0;
 	int err;
 
 	if (inode->i_nlink || !worth_keeping(op, inode))
 		return 0;
-	err = read_grave(op, dir, name, &old);
+	err = test_and_clear_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state) ? 0 : read_grave(op, dir, name, &old);
 	if (!err && old && old != inode->i_ino)
 		err = release_retired(op, dir->i_sb, old);
 	if (err)
@@ -291,8 +291,11 @@ int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qs
 	struct tlfs_inode_item it;
 	struct tlfs_heir h;
 	u64 ino;
-	int err = read_grave(op, dir, name, &ino);
+	int err;
 
+	if (test_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state))
+		return 0;
+	err = read_grave(op, dir, name, &ino);
 	if (err || !ino || tlfs_in_memory(TLFS_BR(dir), ino))
 		return err;
 	err = tlfs_op_delete(op, &key);

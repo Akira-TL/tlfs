@@ -483,6 +483,8 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->btime = simple_inode_init_ts(inode);
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
+	if (S_ISDIR(mode))
+		set_bit(TLFS_NO_GRAVES, &ti->state);
 	ti->disk_size = 0;
 	ti->flags = 0;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);
