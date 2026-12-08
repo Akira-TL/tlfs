@@ -11,6 +11,7 @@ tr=/sys/kernel/tracing
 echo 131072 >$tr/buffer_size_kb
 
 label() { [ -e "$mnt/$2" ] && echo "$(stat -c %i "$mnt/$2") $1" >>"$out/$w.labels"; }
+mark() { echo "$*" >$tr/trace_marker; }
 lost() { cat $tr/per_cpu/cpu*/stats | awk '/^overrun/ { n += $2 } /^dropped/ { n += $3 } END { print n + 0 }'; }
 
 capture() {
@@ -40,7 +41,9 @@ PY
 	echo 0 >$tr/events/tlfs/tlfs_activity/enable
 	metric "${w}_seconds" "$(($(date +%s) - start))"
 	same "$w: no events lost" "$(lost)" 0
-	sed -nE "s/^.* ([0-9]+\.[0-9]+): tlfs_activity: /\1 /p" $tr/trace | gzip -1 >"$out/$w.trace.gz"
+	sed -nE -e "s/^.* ([0-9]+\.[0-9]+): tlfs_activity: /\1 /p" \
+		-e "s/^.* ([0-9]+\.[0-9]+): tracing_mark_write: /\1 MARK /p" $tr/trace | gzip -1 >"$out/$w.trace.gz"
+	mkdir -p "$out/diag" && (cd "$mnt" && find . -printf '%i %P\n') | gzip -1 >"$out/diag/$w.names.gz"
 	metric "${w}_events" "$(zcat "$out/$w.trace.gz" | wc -l)"
 	"$1_labels"
 	pg "pg_ctl -D $mnt/pg -w stop" >/dev/null 2>&1
@@ -55,9 +58,10 @@ pick() {
 rust_prepare() { tar xzf "/opt/src/$(case $proj in rg) echo ripgrep ;; *) echo "$proj" ;; esac).tar.gz"; }
 rust_work() {
 	local jobs=$(pick 2 8 4) rounds=$(pick 3 6 4)
-	cd "$proj" && cargo build --offline -j"$jobs" || return 1
+	cd "$proj" && mark build && cargo build --offline -j"$jobs" || return 1
 	for i in $(seq 1 "$rounds"); do
-		echo "// $i" >>"$(ls src/main.rs crates/core/main.rs 2>/dev/null | head -1)" && cargo build --offline -j"$jobs" ||
+		local main=$(ls src/main.rs crates/core/main.rs 2>/dev/null | head -1)
+		mark "rebuild $i" && echo "// $i" >>"$main" && cargo build --offline -j"$jobs" ||
 			return 1
 	done
 }
@@ -69,8 +73,10 @@ kernel_labels() { label source ackernel; label build-output build; }
 
 zstd_prepare() { tar xzf /opt/src/zstd.tar.gz && mv zstd-* zstd; }
 zstd_work() {
-	cmake -S zstd/build/cmake -B zb >/dev/null && make -C zb -j"$(pick 2 8 4)" || return 1
-	for i in 1 2 3; do touch zstd/lib/common/xxhash.c && make -C zb -j"$(pick 2 8 4)" || return 1; done
+	mark cmake && cmake -S zstd/build/cmake -B zb >/dev/null && mark make && make -C zb -j"$(pick 2 8 4)" || return 1
+	for i in 1 2 3; do
+		mark "rebuild $i" && touch zstd/lib/common/xxhash.c && make -C zb -j"$(pick 2 8 4)" || return 1
+	done
 }
 zstd_labels() { label source zstd; label build-output zb; }
 
@@ -172,16 +178,50 @@ edit_work() {
 	cd git || return 1
 	for r in $(seq 1 "$rounds"); do
 		local names=$(git ls-files "*.c" "*.rs" | head -"$files")
+		mark "save $r"
 		if [ $((r % 6)) -eq 5 ]; then
 			format_all $names || return 1
 		else
 			for f in $names; do (cd "$(dirname "$f")" && save "$r" "$(basename "$f")") || return 1; done
 		fi
-		git add -A && git commit -qm "r$r" || return 1
-		[ $((r % 5)) -ne 0 ] || { git checkout -q HEAD~3 && git checkout -q -; } || return 1
+		mark "add $r" && git add -A && mark "commit $r" && git commit -qm "r$r" && mark "committed $r" || return 1
+		[ $((r % 5)) -ne 0 ] || { mark "checkout $r" && git checkout -q HEAD~3 && git checkout -q - && mark "back $r"; } ||
+			return 1
 	done
 }
 edit_labels() { label source git; }
+
+gitops_prepare() {
+	tar xzf /opt/src/ripgrep.tar.gz && rm -rf rg/vendor rg/.cargo && mv rg origin &&
+		(cd origin && git init -q && git add -A && git commit -qm base)
+}
+gitops_work() {
+	mark clone && git clone -q origin clone && cd clone || return 1
+	for r in $(seq 1 8); do
+		mark "save $r" && for f in $(git ls-files "*.rs" | head -15); do sed -i "1s/^/\/\/ $r\n/" "$f"; done
+		mark "commit $r" && git commit -qam "r$r" || return 1
+	done
+	mark gc && git gc -q && mark repack && git repack -adq && mark push && git push -q origin HEAD:side &&
+		cd ../origin && mark "origin gc" && git gc -q
+}
+gitops_labels() { label source origin; label source clone; }
+
+clonemake_prepare() {
+	tar xzf /opt/src/git.tar.gz && mv git-* origin && (cd origin && git init -q && git add -A && git commit -qm base)
+}
+clonemake_work() {
+	local opts="NO_CURL=1 NO_OPENSSL=1 NO_GETTEXT=1 NO_TCLTK=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1"
+	mark clone && git clone -q origin src && find src -type f | sort >"/tmp/$w.cloned" || return 1
+	sleep "$(pick 0 2 10)"
+	cd src && mark make && make -j4 $opts git && touch builtin/add.c && mark rebuild && make -j4 $opts git
+}
+clonemake_labels() {
+	label source origin
+	label source src
+	(cd "$mnt" && find src -type f) | sort | comm -13 "/tmp/$w.cloned" - | while read -r f; do
+		label build-output "$f"
+	done
+}
 
 AGE=${TLFS_CAPTURE_AGE:-30}
 for run in 1 2; do
@@ -189,7 +229,9 @@ for run in 1 2; do
 	for w in kernel zstd gitmake; do proj=$w capture "$w" "$run"; done
 	for proj in web app; do capture npm "$proj-$run"; done
 	for proj in git rg; do capture edit "$proj-$run"; done
+	proj=gitops capture gitops "$run"
 done
+for run in 1 2 3; do proj=clonemake capture clonemake "$run"; done
 for run in 1 2 3; do
 	for w in vm db sqlite; do AGE=0 capture "$w" "$run"; done
 done
