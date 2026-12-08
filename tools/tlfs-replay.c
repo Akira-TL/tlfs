@@ -5,36 +5,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../fs/tlfs/core/behave.h"
 #include "../fs/tlfs/core/gate.h"
-#include "../fs/tlfs/core/model.h"
 
 #define SEC 1000000000ULL
-#define FLIP_WINDOW (600 * SEC)
-#define FLIP_MAX 2
 #define TARGET_WRITES 8
-#define HINDSIGHT_WRITES 64
-#define HINDSIGHT_SIZE (1 << 20)
-#define HINDSIGHT_CREATES 64
-#define QUICK_DELETE (10 * SEC)
 #define NOT_YET UINT64_MAX
 #define OLD_AGE (86400 * SEC)
 
 enum label { L_NONE, L_ROOT, L_SOURCE, L_BUILD, L_VM, L_DB, L_COUNT };
 enum state { S_FULL, S_NO_HISTORY, S_IN_PLACE };
-enum policy { P_NONE, P_RULES, P_ORACLE, P_MODEL, P_GATES };
+enum policy { P_NONE, P_GATES };
 
 static const char *const label_names[L_COUNT] = { "-", "root", "source", "build-output", "vm-image", "database" };
 
 struct obj {
 	u64 ino, parent, created_ns, size;
 	u32 id;
-	u8 dir, label, state, queued, by_model, frozen, dead, oracle;
+	u8 dir, label, state, queued, dead;
 	u32 next;
 	struct tlfs_file_behave f;
 	struct tlfs_dir_behave d;
-	struct tlfs_rules rules;
-	u64 flip_since, switched_ns, first_ns, effective_ns;
-	u32 flips, nonappend, created, quick_deleted, subdirs;
+	u64 switched_ns, first_ns, effective_ns;
+	u32 nonappend, subdirs;
 	u64 events, covered;
 	struct tlfs_gate_dir g;
 	u8 g_on, pre;
@@ -43,9 +36,7 @@ struct obj {
 
 struct replay {
 	enum policy policy;
-	const char *oracle;
-	bool verbose, veto;
-	FILE *features, *targets, *scores;
+	bool verbose;
 	const char *name;
 	struct obj **objs;
 	u32 n, room;
@@ -56,7 +47,6 @@ struct replay {
 	u32 active, pending;
 	bool ticking;
 	u64 due, rows, events;
-	u64 renamed_into;
 	u64 vol_root;
 	u64 *labels;
 	u8 *label_of;
@@ -262,7 +252,7 @@ static void set_state(struct replay *r, struct obj *o, u8 state, u64 now)
 
 	if (o->state == state)
 		return;
-	if (r->policy == P_GATES && o->dir && p) {
+	if (o->dir && p) {
 		if (full(o))
 			tlfs_gate_add(gate(p, now), TLFS_GATE_SUBDIR, born(o), now, -1);
 		gate(p, now)->switched++;
@@ -291,92 +281,17 @@ static u64 age(const struct obj *o, u64 now)
 	return o->created_ns ? now - o->created_ns : OLD_AGE;
 }
 
-static void inputs(const struct obj *o, u64 now, s32 *x)
-{
-	if (o->dir)
-		tlfs_dir_inputs(&o->d, o->subdirs, age(o, now), x);
-	else
-		tlfs_file_inputs(&o->f, o->size, age(o, now), x);
-}
-
-static int next_verdict(struct replay *r, const struct obj *o, u64 now)
-{
-	s32 x[TLFS_MAX_INPUTS];
-
-	const struct tlfs_net *net = o->dir ? &tlfs_dir_net : &tlfs_file_net;
-	int i;
-
-	if (r->policy == P_ORACLE)
-		return o->oracle;
-	inputs(o, now, x);
-	if (r->scores) {
-		fprintf(r->scores, "%s\t%" PRIu64 "\t%" PRIu64 "\t%c\t%u\t%.2f\t%.2f\t%.2f", r->name, now / 1000000, o->ino,
-			o->dir ? 'd' : 'f', o->state, (double)tlfs_net_logit(net, x), (double)net->on, (double)net->off);
-		for (i = 0; i < (int)net->inputs; i++)
-			fprintf(r->scores, "\t%d", x[i]);
-		fputc('\n', r->scores);
-	}
-	return tlfs_net_decide(net, x);
-}
-
-static void verdict(struct replay *r, struct obj *o, u64 now)
-{
-	int v = next_verdict(r, o, now);
-	u8 want;
-
-	if (v == TLFS_KEEP)
-		return;
-	want = v == TLFS_NORMAL ? S_FULL : o->dir ? S_NO_HISTORY : S_IN_PLACE;
-	if (o->frozen || want == o->state || (want == S_FULL && !o->by_model))
-		return;
-	if (now > o->flip_since + FLIP_WINDOW) {
-		o->flip_since = now;
-		o->flips = 0;
-	}
-	if (++o->flips > FLIP_MAX) {
-		o->frozen = 1;
-		return;
-	}
-	o->by_model = 1;
-	set_state(r, o, want, now);
-}
-
-static void feature_row(struct replay *r, const struct obj *o, u64 now)
-{
-	s32 x[TLFS_MAX_INPUTS];
-	int i, n = o->dir ? TLFS_DIR_INPUTS : TLFS_FILE_INPUTS;
-
-	inputs(o, now, x);
-	fprintf(r->features, "%s\t%" PRIu64 "\t%" PRIu64 "\t%c", r->name, now / 1000000, o->ino, o->dir ? 'd' : 'f');
-	for (i = 0; i < n; i++)
-		fprintf(r->features, "\t%d", x[i]);
-	fputc('\n', r->features);
-}
-
-static bool agrees(struct replay *r, const struct obj *o, u64 now)
-{
-	s32 x[TLFS_MAX_INPUTS];
-
-	if (!r->veto)
-		return true;
-	inputs(o, now, x);
-	return tlfs_net_decide(o->dir ? &tlfs_dir_net : &tlfs_file_net, x) == TLFS_SWITCH;
-}
-
 static void judge(struct replay *r, struct obj *o, u64 now)
 {
 	enum tlfs_gate_verdict v;
 	u8 want;
 
 	if (o->dir) {
-		if (o->state == S_FULL && o->ino != r->vol_root && tlfs_gate_ready(gate(o, now), now) &&
-		    agrees(r, o, now))
+		if (o->state == S_FULL && o->ino != r->vol_root && tlfs_gate_ready(gate(o, now), now))
 			set_state(r, o, S_NO_HISTORY, now);
 		return;
 	}
 	v = tlfs_gate_file(o->f.nonappend);
-	if (v != TLFS_GATE_KEEP && !agrees(r, o, now))
-		return;
 	want = v == TLFS_GATE_IN_PLACE_FILE ? S_IN_PLACE : v == TLFS_GATE_NO_HISTORY ? S_NO_HISTORY : S_FULL;
 	if (want != S_FULL && want != o->state)
 		set_state(r, o, want, now);
@@ -394,11 +309,7 @@ static void tick(struct replay *r, u64 now)
 		r->pending = o->next;
 		o->queued = 0;
 		r->rows++;
-		if (r->features)
-			feature_row(r, o, now);
-		if (r->policy == P_ORACLE || r->policy == P_MODEL)
-			verdict(r, o, now);
-		else if (r->policy == P_GATES)
+		if (r->policy == P_GATES)
 			judge(r, o, now);
 		if (o->dir)
 			tlfs_dir_tick(&o->d);
@@ -441,34 +352,22 @@ static void count_event(struct replay *r, struct obj *dir, struct obj *file, u64
 	}
 }
 
-static bool rules_on(const struct replay *r)
-{
-	return r->policy == P_RULES;
-}
-
-static bool made(struct replay *r, struct obj *o, struct obj *p, u64 now, bool dir)
+static bool made(struct obj *o, struct obj *p, u64 now, bool dir)
 {
 	p->subdirs += dir;
 	o->dir = dir;
 	o->created_ns = now;
 	p->dir = 1;
-	p->created++;
-	if (rules_on(r) && !dir && !switched_above(r, p) && tlfs_rule_created(&p->rules))
-		set_state(r, p, S_NO_HISTORY, now);
 	return tlfs_dir_made(&p->d, now, dir ? TLFS_CHILD_DIR : TLFS_CHILD_FILE);
 }
 
-static bool gone(struct replay *r, struct obj *o, struct obj *p, u64 now, u64 size, bool dir, bool overwritten)
+static bool gone(struct obj *o, struct obj *p, u64 now, u64 size, bool dir)
 {
 	u64 age = o->created_ns ? now - o->created_ns : UINT64_MAX;
 
 	o->dead = 1;
 	p->dir = 1;
 	p->subdirs -= o->dir && p->subdirs;
-	if (o->created_ns && age <= QUICK_DELETE)
-		p->quick_deleted++;
-	if (rules_on(r) && !dir && !overwritten && !switched_above(r, p))
-		tlfs_rule_removed(&p->rules, age, size);
 	return tlfs_dir_gone(&p->d, now, dir ? TLFS_CHILD_DIR : TLFS_CHILD_FILE, age, size);
 }
 
@@ -485,9 +384,6 @@ static void written(struct replay *r, struct obj *o, struct obj *p, u64 now, u64
 		tlfs_dir_shapes(&p->d, told);
 		activate(r, p, now);
 	}
-	if (rules_on(r) && tlfs_rule_scattered(&o->rules, off, len, size) && !switched_above(r, o) &&
-	    tlfs_rule_random(&o->rules, now, size))
-		set_state(r, o, S_NO_HISTORY, now);
 }
 
 static void proven(struct replay *r, struct obj *o, struct obj *p, u64 now)
@@ -532,7 +428,6 @@ static void event(struct replay *r, const char *line)
 	s64 off;
 	struct obj *o, *p, *old;
 	bool burst = false;
-	u64 renamed_into = r->renamed_into;
 
 	if (sscanf(line, "%31s dev %*s ino %" SCNu64 " parent %" SCNu64 " %15s off %" SCNd64 " len %" SCNu64
 		   " size %" SCNu64, ts, &ino, &parent, kind, &off, &len, &size) != 7)
@@ -541,14 +436,13 @@ static void event(struct replay *r, const char *line)
 	while (r->due && now >= r->due)
 		tick(r, r->due);
 	r->events++;
-	r->renamed_into = 0;
 	o = obj(r, ino);
 	o->parent = parent;
 	p = obj(r, parent);
 	if (r->policy == P_GATES)
 		gate(p, now);
 	if (!strcmp(kind, "create") || !strcmp(kind, "mkdir")) {
-		burst = made(r, o, p, now, kind[0] == 'm');
+		burst = made(o, p, now, kind[0] == 'm');
 		if (r->policy == P_GATES && kind[0] == 'm')
 			gate(o, now);
 		if (r->policy == P_GATES)
@@ -558,7 +452,7 @@ static void event(struct replay *r, const char *line)
 	} else if (!strcmp(kind, "delete") || !strcmp(kind, "rmdir")) {
 		if (r->policy == P_GATES)
 			(o->dir ? dir_in : file_in)(r, p, o, now, -1);
-		burst = gone(r, o, p, now, size, kind[0] == 'r', renamed_into == parent);
+		burst = gone(o, p, now, size, kind[0] == 'r');
 		activate(r, p, now);
 		count_event(r, p, NULL, now, true);
 	} else if (!strcmp(kind, "rename")) {
@@ -579,7 +473,6 @@ static void event(struct replay *r, const char *line)
 			activate(r, p, now);
 		}
 		count_event(r, p, NULL, now, true);
-		r->renamed_into = parent;
 	} else {
 		if (!strcmp(kind, "write"))
 			written(r, o, p, now, (u64)off, len, size);
@@ -626,23 +519,6 @@ static void load_labels(struct replay *r, const char *path)
 		fclose(f);
 }
 
-static void load_oracle(struct replay *r)
-{
-	FILE *f = fopen(r->oracle, "r");
-	char workload[256], type[4], label[32];
-	u64 ino;
-	int t;
-
-	if (!f) {
-		perror(r->oracle);
-		exit(2);
-	}
-	while (fscanf(f, "%255s %" SCNu64 " %3s %31s %d", workload, &ino, type, label, &t) == 5)
-		if (!strcmp(workload, r->name))
-			obj(r, ino)->oracle = (u8)t;
-	fclose(f);
-}
-
 static void count_tree(struct replay *r)
 {
 	u32 i;
@@ -678,16 +554,6 @@ static void load_tree(struct replay *r, const char *path)
 		pclose(in);
 	if (r->policy == P_GATES)
 		count_tree(r);
-}
-
-static bool target(struct replay *r, struct obj *o)
-{
-	u8 l = label(r, o);
-
-	if (o->dir)
-		return l == L_BUILD || (l == L_ROOT && o->created >= HINDSIGHT_CREATES && o->quick_deleted * 2 >= o->created);
-	return ((l == L_DB || l == L_VM) && o->nonappend >= TARGET_WRITES) ||
-	       (l == L_ROOT && o->nonappend >= HINDSIGHT_WRITES && o->size >= HINDSIGHT_SIZE);
 }
 
 static void push(u64 **a, u32 *n, u64 v)
@@ -732,9 +598,6 @@ static void report(struct replay *r, struct stats *s)
 		struct obj *o = r->objs[i];
 		u8 l = label(r, o);
 
-		if (r->targets)
-			fprintf(r->targets, "%s\t%" PRIu64 "\t%c\t%s\t%d\n", r->name, o->ino, o->dir ? 'd' : 'f',
-				label_names[l], target(r, o));
 		if (o->switched_ns != NOT_YET)
 			by[l]++;
 		if (o->switched_ns != NOT_YET && l == L_SOURCE) {
@@ -800,8 +663,6 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 	r->active = UINT32_MAX;
 	r->due = r->rows = r->events = 0;
 	load_tree(r, tree);
-	if (r->policy == P_ORACLE)
-		load_oracle(r);
 	in = popen(cmd, "r");
 	if (!in) {
 		perror(cmd);
@@ -817,14 +678,13 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|rules|model|gates|gates+model|TARGETS] [-f features.tsv] "
-			"[-s scores.tsv] [-t targets.tsv] DATASET-DIR\n");
+	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|gates] DATASET-DIR\n");
 	return 2;
 }
 
 int main(int argc, char **argv)
 {
-	struct replay r = { .policy = P_RULES };
+	struct replay r = { .policy = P_GATES };
 	struct stats s = { .min_cover = 100.0 };
 	char pattern[4096];
 	glob_t g;
@@ -834,23 +694,11 @@ int main(int argc, char **argv)
 	for (a = 1; a < argc && !strcmp(argv[a], "-v"); a++)
 		r.verbose = true;
 	for (; a + 1 < argc && argv[a][0] == '-'; a += 2) {
-		if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "none"))
+		if (strcmp(argv[a], "-p"))
+			return usage();
+		if (!strcmp(argv[a + 1], "none"))
 			r.policy = P_NONE;
-		else if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "model"))
-			r.policy = P_MODEL;
-		else if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "gates"))
-			r.policy = P_GATES;
-		else if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "gates+model"))
-			r.policy = P_GATES, r.veto = true;
-		else if (!strcmp(argv[a], "-p") && strcmp(argv[a + 1], "rules"))
-			r.policy = P_ORACLE, r.oracle = argv[a + 1];
-		else if (!strcmp(argv[a], "-f"))
-			r.features = fopen(argv[a + 1], "w");
-		else if (!strcmp(argv[a], "-s"))
-			r.scores = fopen(argv[a + 1], "w");
-		else if (!strcmp(argv[a], "-t"))
-			r.targets = fopen(argv[a + 1], "w");
-		else if (strcmp(argv[a], "-p"))
+		else if (strcmp(argv[a + 1], "gates"))
 			return usage();
 	}
 	if (a + 1 != argc)

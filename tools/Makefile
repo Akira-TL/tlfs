@@ -8,7 +8,7 @@ COMMON := common/disk.c common/crc32c.c common/size.c $(CORE)
 UNIT := ../tests/unit
 HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h */*.h $(UNIT)/*.h)
 
-UNITS := $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck $(OUT)/test-behave $(OUT)/test-model $(OUT)/test-gate
+UNITS := $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck $(OUT)/test-behave $(OUT)/test-gate
 
 all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(UNITS) \
 	$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan $(OUT)/tlfs-replay
@@ -28,11 +28,8 @@ $(OUT)/fsck.tlfs: fsck/fsck.c fsck/space.c fsck/backrefs.c fsck/repair.c common/
 $(OUT)/test-core: $(UNIT)/test-core.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
-$(OUT)/test-behave: $(UNIT)/test-behave.c ../fs/tlfs/core/behave.c ../fs/tlfs/core/rules.c | $(OUT)
+$(OUT)/test-behave: $(UNIT)/test-behave.c ../fs/tlfs/core/behave.c | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
-
-$(OUT)/test-model: $(UNIT)/test-model.c ../fs/tlfs/core/model.c ../fs/tlfs/core/weights.c | $(OUT)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^) -lm
 
 $(OUT)/test-gate: $(UNIT)/test-gate.c ../fs/tlfs/core/gate.c | $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^)
@@ -46,8 +43,7 @@ $(OUT)/test-fsck: $(UNIT)/test-fsck.c common/image.c $(COMMON) | $(OUT)
 $(OUT)/tlfs-test: ../tests/vm/tlfs-test.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 
-$(OUT)/tlfs-replay: tlfs-replay.c ../fs/tlfs/core/behave.c ../fs/tlfs/core/rules.c ../fs/tlfs/core/model.c \
-	../fs/tlfs/core/weights.c ../fs/tlfs/core/gate.c | $(OUT)
+$(OUT)/tlfs-replay: tlfs-replay.c ../fs/tlfs/core/behave.c ../fs/tlfs/core/gate.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
 $(OUT)/tlfs-debug: tlfs-debug.c $(COMMON) | $(OUT)

@@ -107,31 +107,6 @@ static void saturates(void)
 	assert(b.fsyncs == 65535);
 }
 
-static void applies_threshold_rules(void)
-{
-	struct tlfs_rules r = { 0 };
-	int i;
-
-	assert(!tlfs_rule_scattered(&r, 0, 4096, 0));
-	assert(tlfs_rule_scattered(&r, 1 << 20, 4096, 128 << 20));
-	assert(!tlfs_rule_scattered(&r, (1 << 20) + 4096, 4096, 128 << 20));
-	assert(!tlfs_rule_scattered(&r, 0, 128 << 10, 128 << 20));
-	for (i = 1; i < 256; i++)
-		assert(!tlfs_rule_random(&r, i * MS, 128 << 20));
-	assert(tlfs_rule_random(&r, 300 * MS, 128 << 20));
-	assert(!tlfs_rule_random(&r, 400 * MS, 1 << 20));
-	memset(&r, 0, sizeof(r));
-	for (i = 0; i < 128; i++)
-		tlfs_rule_removed(&r, 50 * MS, 100);
-	tlfs_rule_removed(&r, 200000 * MS, 100);
-	tlfs_rule_removed(&r, 50 * MS, 1 << 20);
-	for (i = 1; i < 256; i++)
-		assert(!tlfs_rule_created(&r));
-	assert(tlfs_rule_created(&r) && !r.seen && !r.hits);
-	for (i = 0; i < 256; i++)
-		assert(!tlfs_rule_created(&r));
-}
-
 int main(void)
 {
 	buckets_by_edges();
@@ -140,7 +115,6 @@ int main(void)
 	counts_directory_events();
 	saturates();
 	reports_child_shapes();
-	applies_threshold_rules();
 	printf("test-behave: all passed\n");
 	return 0;
 }

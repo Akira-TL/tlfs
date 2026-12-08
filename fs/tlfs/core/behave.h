@@ -34,13 +34,6 @@ struct tlfs_file_behave {
 	u16 window_moves;
 };
 
-struct tlfs_rules {
-	u64 last_end;
-	u64 since_ns;
-	u32 seen;
-	u32 hits;
-};
-
 struct tlfs_dir_behave {
 	u64 last_ns;
 	s32 net;
@@ -67,9 +60,5 @@ bool tlfs_dir_gone(struct tlfs_dir_behave *b, u64 now_ns, enum tlfs_child_kind k
 void tlfs_dir_shapes(struct tlfs_dir_behave *b, unsigned int shapes);
 void tlfs_dir_renamed(struct tlfs_dir_behave *b, u64 now_ns, enum tlfs_rename_kind kind);
 void tlfs_dir_tick(struct tlfs_dir_behave *b);
-bool tlfs_rule_scattered(struct tlfs_rules *r, u64 pos, u64 len, u64 size);
-bool tlfs_rule_random(struct tlfs_rules *r, u64 now_ns, u64 size);
-bool tlfs_rule_created(struct tlfs_rules *r);
-void tlfs_rule_removed(struct tlfs_rules *r, u64 age_ns, u64 size);
 
 #endif
