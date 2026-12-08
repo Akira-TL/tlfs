@@ -44,7 +44,7 @@ struct obj {
 struct replay {
 	enum policy policy;
 	const char *oracle;
-	bool verbose;
+	bool verbose, veto;
 	FILE *features, *targets, *scores;
 	const char *name;
 	struct obj **objs;
@@ -357,17 +357,30 @@ static void feature_row(struct replay *r, const struct obj *o, u64 now)
 	fputc('\n', r->features);
 }
 
+static bool agrees(struct replay *r, const struct obj *o, u64 now)
+{
+	s32 x[TLFS_MAX_INPUTS];
+
+	if (!r->veto)
+		return true;
+	inputs(o, now, x);
+	return tlfs_net_decide(o->dir ? &tlfs_dir_net : &tlfs_file_net, x) == TLFS_SWITCH;
+}
+
 static void judge(struct replay *r, struct obj *o, u64 now)
 {
 	enum tlfs_gate_verdict v;
 	u8 want;
 
 	if (o->dir) {
-		if (o->state == S_FULL && o->ino != r->vol_root && tlfs_gate_ready(gate(o, now), now))
+		if (o->state == S_FULL && o->ino != r->vol_root && tlfs_gate_ready(gate(o, now), now) &&
+		    agrees(r, o, now))
 			set_state(r, o, S_NO_HISTORY, now);
 		return;
 	}
 	v = tlfs_gate_file(o->na);
+	if (v != TLFS_GATE_KEEP && !agrees(r, o, now))
+		return;
 	want = v == TLFS_GATE_IN_PLACE_FILE ? S_IN_PLACE : v == TLFS_GATE_NO_HISTORY ? S_NO_HISTORY : S_FULL;
 	if (want != S_FULL && want != o->state)
 		set_state(r, o, want, now);
@@ -816,8 +829,8 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|rules|model|gates|TARGETS] [-f features.tsv] [-s scores.tsv] "
-			"[-t targets.tsv] DATASET-DIR\n");
+	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|rules|model|gates|gates+model|TARGETS] [-f features.tsv] "
+			"[-s scores.tsv] [-t targets.tsv] DATASET-DIR\n");
 	return 2;
 }
 
@@ -839,6 +852,8 @@ int main(int argc, char **argv)
 			r.policy = P_MODEL;
 		else if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "gates"))
 			r.policy = P_GATES;
+		else if (!strcmp(argv[a], "-p") && !strcmp(argv[a + 1], "gates+model"))
+			r.policy = P_GATES, r.veto = true;
 		else if (!strcmp(argv[a], "-p") && strcmp(argv[a + 1], "rules"))
 			r.policy = P_ORACLE, r.oracle = argv[a + 1];
 		else if (!strcmp(argv[a], "-f"))
