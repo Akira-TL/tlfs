@@ -3,7 +3,7 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=${1:-}
 if [ ! -f "$root/tests/scenarios/$name.sh" ] || [ "$name" = common ]; then
-	echo "usage: $0 dev|db|build [full|auto|lines4k|ext4] | capture"
+	echo "usage: $0 dev [auto] | db | build [full|auto|lines4k|ext4|btrfs] | capture"
 	exit 2
 fi
 out=${TLFS_SCENARIO_DIR:-$root/logs/scenarios}/$name${2:+-$2}

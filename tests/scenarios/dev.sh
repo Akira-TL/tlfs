@@ -1,8 +1,13 @@
 . /opt/tlfs/common.sh
-name=dev
+read -r cfg </opt/tlfs/args
+name=dev${cfg:+-$cfg}
 files="diff.c refs.c object.c commit.c builtin/add.c"
 plus_minus() { grep -E '^[+-]' | grep -vE '^(\+\+\+|---)'; }
-fresh_tlfs || { bad "mount"; finish; exit; }
+case $cfg in
+'') fresh_tlfs ;;
+auto) fresh_tlfs -o autopolicy,inplace ;;
+*) false ;;
+esac || { bad "mount $cfg"; finish; exit; }
 cd "$mnt" && tar xzf /opt/src/git.tar.gz && mv git-2.47.1 src && cd src || { bad "unpacking git"; finish; exit; }
 metric git_import_seconds "$(timed sh -c 'git init -q && git add -A && git commit -qm base')"
 check "git fsck after the import" git fsck --full
@@ -69,6 +74,10 @@ rm src/Makefile && sed -i 1d src/refs.c || bad "changes after the snapshot"
 check "reverting to the snapshot" tlfs revert -s before src
 same "files back after the revert" "$(git -C src status --porcelain -- Makefile refs.c | wc -l)" 0
 tlfs snapshot delete before src >/dev/null
+if [ "$cfg" = auto ]; then
+	same "no directory switched automatically" "$(tlfs policy --auto "$mnt" | grep -c gate-dir)" 0
+	metric auto_files "$(tlfs policy --auto "$mnt" | wc -l)"
+fi
 tlfs df "$mnt" | sed "s/^/metric $name df /"
 tlfs gc -k 0 "$mnt" >/dev/null && tlfs gc -a "$mnt" >/dev/null || bad "collecting history"
 same "versions after collecting all history" "$(tlfs log src/diff.c | wc -l)" 1

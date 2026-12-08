@@ -78,8 +78,18 @@ done
 perf_run tlfs_nohistory
 cd / && umount "$mnt"
 
+fresh_tlfs -o autopolicy,inplace || { bad mount; finish; exit; }
+perf_run tlfs_auto
+metric auto_switched "$(tlfs policy --auto "$mnt" | awk '{ print $2 }' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+tlfs df "$mnt" | sed "s/^/metric $name df_auto /"
+cd / && umount "$mnt"
+check "fsck after automatic policy" fsck.tlfs "$dev"
+
 fstype=ext4
 mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt" && perf_run ext4
+cd / && umount "$mnt"
+fstype=btrfs
+mkfs.btrfs -qf "$dev" >/dev/null && mount -t btrfs "$dev" "$mnt" && perf_run btrfs
 cd / && umount "$mnt"
 fstype=tlfs
 
