@@ -14,6 +14,8 @@
 
 虚拟盘是宿主机上的稀疏文件、`cache=unsafe`，`fsync` 不落到宿主机物理盘，量的是文件系统自身的开销；四种文件系统条件相同，只看相对比例。基准把虚拟盘的丢弃设为 `discard=ignore`（`TLFS_DISCARD`，`scripts/xfstests.sh` 默认 `unmap`，`bench.sh` 默认 `ignore`）：写时复制的随机写会把几 G 数据零散地写满整块盘，下一项格式化时整盘丢弃，宿主机就在稀疏文件里打大量空洞，之后的写入要在碎片化的宿主文件里重新分配，紧接着测的那一项不论是哪种文件系统都慢两到四成（2026-12-02 tlfs#75：tlfs 随机写之后 ext4 的 `fsync` 写 6324→3484～3880，另一块盘不受影响，改成 `ignore` 后 6208，与新盘的 6634 在波动之内）。忽略丢弃后宿主文件不再打洞，各项结果不再依赖测量顺序。
 
+解包剖析套件（`tests/bench/unpack.sh`，`scripts/bench.sh unpack`，tlfs#119）：把 `/usr/include` 与 `/usr/share/perl`（约 3300 个文件、31 MiB）先打包进内存文件系统，对 tlfs（默认挂载）、根目录设成不记历史的 tlfs、ext4、btrfs 各跑 5 轮，每轮新建卷、清缓存，分别计时解包本身（`tar -x`，只进页缓存）与之后的 `sync`，并记写盘量与内核态 CPU 时间；再对 tlfs 跑一轮，按阶段与条目类型统计树修改、提交、回写完成批次与等树锁的次数和耗时；最后对四种配置各跑一轮，打开调度切换跟踪点（只记 `tar` 让出 CPU 的时刻）带调用栈，按调用栈前 7 层统计 `tar` 在哪里等待。约 5 分钟。
+
 多写者套件（`tests/bench/parallel.sh`）：8 个进程同时把同一个源码包（`/usr/include` 与 `/usr/share/perl`）解到各自的目录，`sync` 后清页缓存，再 8 个进程同时 `rm -rf` 各自的目录；tlfs 另打开 `tlfs_tree_wait` 跟踪点，报每个阶段等分支树锁的次数与总时长。对比 ext4 与 btrfs，3 轮取中位数，约 10 分钟。剖析套件（`tests/bench/profile.sh`）：只测 tlfs，解包后在删除阶段打开 `tlfs_tree_wait` 与内核的 `lock:contention_begin` 两个事件并带调用栈，在测试机里按调用栈前 6 层（去掉锁实现本身的函数）汇总次数与等树锁的时长，输出前 40 条（`PROF 次数 毫秒 事件 | 调用栈`）；性能内核没有直方图触发器，所以用调用栈选项加 `awk` 汇总。
 
 构建套件测量项（`tests/bench/build.sh`）：把 ripgrep 源码复制到被测卷后，全新调试构建（`cargo build -j4`，离线）、改 `crates/core/main.rs` 一行后的增量构建、无改动时再构建、`cargo clean`，以及新建、改名、删除 2 万个空文件（各自连 `sync` 一起计时）。被测对象是 tlfs 的“完整”“不记历史”“易失”三档（格式化后挂载时带 `volatile`，在卷根上设档位）、tmpfs（3G）、ext4、XFS 与 btrfs。
