@@ -16,6 +16,8 @@
 
 解包剖析套件（`tests/bench/unpack.sh`，`scripts/bench.sh unpack`，tlfs#119）：把 `/usr/include` 与 `/usr/share/perl`（约 3300 个文件、31 MiB）先打包进内存文件系统，对 tlfs（默认挂载）、根目录设成不记历史的 tlfs、ext4、btrfs 各跑 5 轮，每轮新建卷、清缓存，分别计时解包本身（`tar -x`，只进页缓存）与之后的 `sync`，并记写盘量与内核态 CPU 时间；再对 tlfs 跑一轮，按阶段与条目类型统计树修改、提交、回写完成批次与等树锁的次数和耗时；最后对四种配置各跑一轮，打开调度切换跟踪点（只记 `tar` 让出 CPU 的时刻）带调用栈，按调用栈前 7 层统计 `tar` 在哪里等待。约 5 分钟。
 
+解包结果（2026-12-08，pc4080，性能配置内核，测试机 4 核 8G，5 轮中位数，秒）：改前 tlfs 解包 0.123、`sync` 0.012，合计 0.134（btrfs 0.069 的 53%，ext4 0.049 的 37%）。`tar` 在解包里让出 CPU 1158 次，几乎都在 `tlfs_write_iter → tlfs_unline → filemap_write_and_wait_range`：文件写到超过内联上限时，同步回写第 0 页并等待（tlfs#117 为防克隆读到空洞加的），每个跨过上限的文件都等一次磁盘；根目录设成不记历史也一样，与封版本无关。改成只拿一次第 0 页的页锁、等进行中的内联写入结束之后：解包 0.046、`sync` 0.011，合计 0.057，是 btrfs 的 121%、ext4 的 88%；写盘 42 MiB（btrfs 37、ext4 40）。剩下的等待是查目录项与墓碑时等树读锁（约 750 次）。
+
 多写者套件（`tests/bench/parallel.sh`）：8 个进程同时把同一个源码包（`/usr/include` 与 `/usr/share/perl`）解到各自的目录，`sync` 后清页缓存，再 8 个进程同时 `rm -rf` 各自的目录；tlfs 另打开 `tlfs_tree_wait` 跟踪点，报每个阶段等分支树锁的次数与总时长。对比 ext4 与 btrfs，3 轮取中位数，约 10 分钟。剖析套件（`tests/bench/profile.sh`）：只测 tlfs，解包后在删除阶段打开 `tlfs_tree_wait` 与内核的 `lock:contention_begin` 两个事件并带调用栈，在测试机里按调用栈前 6 层（去掉锁实现本身的函数）汇总次数与等树锁的时长，输出前 40 条（`PROF 次数 毫秒 事件 | 调用栈`）；性能内核没有直方图触发器，所以用调用栈选项加 `awk` 汇总。
 
 构建套件测量项（`tests/bench/build.sh`）：把 ripgrep 源码复制到被测卷后，全新调试构建（`cargo build -j4`，离线）、改 `crates/core/main.rs` 一行后的增量构建、无改动时再构建、`cargo clean`，以及新建、改名、删除 2 万个空文件（各自连 `sync` 一起计时）。被测对象是 tlfs 的“完整”“不记历史”“易失”三档（格式化后挂载时带 `volatile`，在卷根上设档位）、tmpfs（3G）、ext4、XFS 与 btrfs。
