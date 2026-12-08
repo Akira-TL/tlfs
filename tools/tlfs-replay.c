@@ -38,7 +38,7 @@ struct obj {
 	u64 events, covered;
 	struct tlfs_gate_dir g;
 	u8 g_on, pre;
-	u32 na, nfiles, nsub, nfull;
+	u32 na, nfiles, nsub;
 };
 
 struct replay {
@@ -203,7 +203,7 @@ static bool full(const struct obj *o)
 static struct tlfs_gate_dir *gate(struct obj *d, u64 now)
 {
 	if (!d->g_on) {
-		tlfs_gate_dir_init(&d->g, now, d->nfiles + d->nfull);
+		tlfs_gate_dir_init(&d->g, now, d->nfiles + d->nsub);
 		d->g_on = 1;
 	}
 	return &d->g;
@@ -224,7 +224,6 @@ static void fullness(struct replay *r, struct obj *d, bool was, u64 now)
 
 	if (!delta || !p || d->state != S_FULL)
 		return;
-	p->nfull += delta;
 	tlfs_gate_add(gate(p, now), TLFS_GATE_SUBDIR, born(d), now, delta);
 }
 
@@ -250,7 +249,6 @@ static void dir_in(struct replay *r, struct obj *d, struct obj *s, u64 now, int 
 	if (s->state != S_FULL) {
 		gate(d, now)->switched += delta;
 	} else if (full(s)) {
-		d->nfull += delta;
 		tlfs_gate_add(gate(d, now), TLFS_GATE_SUBDIR, born(s), now, delta);
 	}
 	if (s->g_on && s->g.tree_proof)
@@ -265,10 +263,8 @@ static void set_state(struct replay *r, struct obj *o, u8 state, u64 now)
 	if (o->state == state)
 		return;
 	if (r->policy == P_GATES && o->dir && p) {
-		if (full(o)) {
-			p->nfull--;
+		if (full(o))
 			tlfs_gate_add(gate(p, now), TLFS_GATE_SUBDIR, born(o), now, -1);
-		}
 		gate(p, now)->switched++;
 	}
 	if (o->dir && p) {
@@ -660,12 +656,6 @@ static void count_tree(struct replay *r)
 			p->nsub++;
 		else if (p)
 			p->nfiles++;
-	}
-	for (i = 0; i < r->n; i++) {
-		struct obj *o = r->objs[i], *p = o->pre ? up(r, o) : NULL;
-
-		if (p && o->dir && full(o))
-			p->nfull++;
 	}
 }
 
