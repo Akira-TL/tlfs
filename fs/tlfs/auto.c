@@ -48,19 +48,16 @@ int tlfs_op_drop_auto(struct tlfs_op *op, u64 ino)
 	return err == -ENOENT ? 0 : err;
 }
 
-bool tlfs_auto_watching(struct inode *inode)
+bool tlfs_auto_wants(struct inode *inode, bool in_place)
 {
-	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
-	       !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
-	       !(tlfs_effective_policy(inode, NULL) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE | TLFS_POLICY_PINNED));
-}
+	u32 eff;
 
-bool tlfs_auto_upgradable(struct inode *inode)
-{
-	u32 policy = READ_ONCE(TLFS_I(inode)->policy);
-
-	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) && (policy & TLFS_POLICY_AUTO) && automatic(policy) &&
-	       !(policy & TLFS_POLICY_IN_PLACE_BIT);
+	if (!READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) || !automatic(READ_ONCE(TLFS_I(inode)->policy)))
+		return false;
+	eff = tlfs_effective_policy(inode, NULL);
+	if ((eff & (TLFS_POLICY_FORCE | TLFS_POLICY_PINNED)) || ((eff & TLFS_POLICY_TIER) && !(eff & TLFS_POLICY_AUTO)))
+		return false;
+	return in_place ? !(eff & TLFS_POLICY_IN_PLACE_BIT) : !(eff & TLFS_POLICY_TIER);
 }
 
 void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason)

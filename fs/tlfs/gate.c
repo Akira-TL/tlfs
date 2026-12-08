@@ -160,7 +160,7 @@ static struct tlfs_behave *decide_dir(struct tlfs_behave *b, struct inode *inode
 	struct inode *up;
 	bool ready;
 
-	if (b->decided || inode->i_ino == TLFS_ROOT_INO || !tlfs_auto_watching(inode))
+	if (b->decided || inode->i_ino == TLFS_ROOT_INO || !tlfs_auto_wants(inode, false))
 		return NULL;
 	spin_lock(&b->lock);
 	ready = tlfs_gate_ready(&b->gate, ktime_get_real_ns());
@@ -188,9 +188,7 @@ static void decide_file(struct tlfs_behave *b, struct inode *inode)
 {
 	enum tlfs_gate_verdict v = tlfs_gate_file(b->file.nonappend);
 
-	if (v <= b->verdict)
-		return;
-	if (b->verdict == TLFS_GATE_KEEP ? !tlfs_auto_watching(inode) : !tlfs_auto_upgradable(inode))
+	if (v <= b->verdict || !tlfs_auto_wants(inode, v == TLFS_GATE_IN_PLACE_FILE))
 		return;
 	b->verdict = v;
 	suggest(inode, v == TLFS_GATE_IN_PLACE_FILE ? TLFS_AUTO_GATE_IN_PLACE : TLFS_AUTO_GATE_FILE);

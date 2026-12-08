@@ -30,4 +30,8 @@ expect_eq "$(policy pinned/p.o)" "full from /mnt/pinned" "object in a directory 
 expect_eq "$(policy root.o)" "no-history auto:gate-file" "object in the volume root"
 expect_eq "$(policy .)" "full" "volume root"
 expect_eq "$(policy db)" "no-history auto:gate-in-place in-place" "database file"
+for i in $(seq 3 8); do rewrite "$MNT/out/o1" $((i * 512)) || fail "rewriting o1 failed"; done
+settle
+expect_eq "$(policy out/o1)" "no-history auto:gate-in-place in-place" "file rewritten 8 times in a switched directory"
+expect_eq "$(policy out/o2 | cut -d' ' -f1)" "no-history" "file rewritten twice in a switched directory"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after gate"; }
