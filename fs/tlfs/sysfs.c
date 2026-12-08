@@ -56,8 +56,27 @@ static ssize_t zeroout_store(struct kobject *kobj, struct kobj_attribute *attr, 
 
 static struct kobj_attribute zeroout_attr = __ATTR(extent_max_zeroout_kb, 0644, zeroout_show, zeroout_store);
 
+static ssize_t auto_policy_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(container_of(kobj, struct tlfs_fs, kobj)->auto_policy));
+}
+
+static ssize_t auto_policy_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t len)
+{
+	bool on;
+	int err = kstrtobool(buf, &on);
+
+	if (err)
+		return err;
+	WRITE_ONCE(container_of(kobj, struct tlfs_fs, kobj)->auto_policy, on);
+	return len;
+}
+
+static struct kobj_attribute auto_policy_attr = __ATTR(auto_policy, 0644, auto_policy_show, auto_policy_store);
+
 static struct attribute *volume_attrs[] = {
 	&zeroout_attr.attr,
+	&auto_policy_attr.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(volume);

@@ -12,7 +12,14 @@ mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
 build p/a || fail "writing build output without autopolicy failed"
 settle
 expect_eq "$(policy p/a)" "full" "build output without the mount option"
+switch=/sys/fs/tlfs/$(basename "$DISK")/auto_policy
+expect_eq "$(cat $switch)" "0" "sysfs switch without the mount option"
+echo 1 >$switch && build p/e || fail "turning on automatic policy through sysfs failed"
+settle
+expect_eq "$(policy p/e)" "no-history auto:gate-dir" "build output after turning the sysfs switch on"
+rm -r "$MNT/p/e" || fail "removing e failed"
 umount "$MNT" && mount -t tlfs -o commit=600,autopolicy "$DISK" "$MNT" || fail "mounting with autopolicy failed"
+expect_eq "$(cat $switch)" "1" "sysfs switch with the mount option"
 build p/b && build p/c && build p/d || fail "writing build output failed"
 settle
 expect_eq "$(policy p/b)" "no-history auto:gate-dir" "build output directory"
