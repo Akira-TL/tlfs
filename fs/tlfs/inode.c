@@ -21,6 +21,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	atomic_long_set(&ti->npending, 0);
 	ti->br = NULL;
 	ti->state = 0;
+	ti->seen = NULL;
 	ti->goal = 0;
 	ti->logged.gen = 0;
 	ti->versions = 0;
@@ -64,6 +65,7 @@ void tlfs_destroy_inode(struct inode *inode)
 
 void tlfs_free_inode(struct inode *inode)
 {
+	kfree(TLFS_I(inode)->seen);
 	fscrypt_free_inode(inode);
 	if (S_ISLNK(inode->i_mode))
 		kfree(inode->i_link);
@@ -483,8 +485,10 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	ti->btime = simple_inode_init_ts(inode);
 	ti->parent = dir->i_ino;
 	ti->dir_seq = S_ISDIR(mode) ? 2 : 0;
-	if (S_ISDIR(mode))
+	if (S_ISDIR(mode)) {
 		set_bit(TLFS_NO_GRAVES, &ti->state);
+		ti->seen = kzalloc(sizeof(*ti->seen), GFP_NOFS);
+	}
 	ti->disk_size = 0;
 	ti->flags = 0;
 	set_nlink(inode, S_ISDIR(mode) ? 2 : 1);

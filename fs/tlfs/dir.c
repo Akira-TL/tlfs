@@ -15,11 +15,43 @@ static struct tlfs_key hash_key(struct inode *dir, const struct qstr *name)
 	return (struct tlfs_key){ dir->i_ino, TLFS_DIRENT_KEY, tlfs_name_hash(name->name, name->len) };
 }
 
+static struct tlfs_names_seen *seen(struct inode *dir)
+{
+	struct tlfs_names_seen *s = TLFS_I(dir)->seen;
+
+	return s && s->count <= TLFS_SEEN_MAX && !IS_ENCRYPTED(dir) ? s : NULL;
+}
+
+static bool maybe_named(struct inode *dir, u64 hash)
+{
+	struct tlfs_names_seen *s = seen(dir);
+	int i;
+
+	for (i = 0; s && i < 3; i++)
+		if (!test_bit((hash >> (21 * i)) % TLFS_SEEN_BITS, s->bits))
+			return false;
+	return true;
+}
+
+static void note_name(struct inode *dir, u64 hash)
+{
+	struct tlfs_names_seen *s = seen(dir);
+	int i;
+
+	if (!s)
+		return;
+	for (i = 0; i < 3; i++)
+		set_bit((hash >> (21 * i)) % TLFS_SEEN_BITS, s->bits);
+	s->count++;
+}
+
 static int read_hash_item(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u8 *buf, u16 *size)
 {
 	struct tlfs_key key = hash_key(dir, name);
 	int err;
 
+	if (!maybe_named(dir, key.offset))
+		return -ENOENT;
 	if (op)
 		err = tlfs_op_lookup(op, &key, buf, TLFS_MAX_ITEM, size);
 	else
@@ -82,6 +114,7 @@ static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 		err = tlfs_dir_delay_index(op, ikey.objectid, ikey.offset, buf + size, len);
 	if (err)
 		return err;
+	note_name(dir, hkey.offset);
 	tlfs_namelog_dirent(op, TLFS_DIR_OP_ADD, dir, buf + size, len,
 			    S_ISDIR(inode->i_mode) && (inode_state_read_once(inode) & I_NEW) ? inode : NULL);
 	TLFS_I(dir)->dir_seq++;

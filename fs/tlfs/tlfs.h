@@ -49,6 +49,13 @@ enum {
 #define TLFS_NO_PACK 3
 #define TLFS_PREALLOCATED 4
 #define TLFS_NO_GRAVES 5
+#define TLFS_SEEN_BITS 4096
+#define TLFS_SEEN_MAX 1024
+
+struct tlfs_names_seen {
+	u32 count;
+	DECLARE_BITMAP(bits, TLFS_SEEN_BITS);
+};
 #define TLFS_PACK_LEVEL 3
 #define TLFS_ZUNIT_BYTES (TLFS_ZUNIT_BLOCKS * TLFS_BLOCK_SIZE)
 #define TLFS_SAVE_WINDOW (10 * HZ)
@@ -297,6 +304,7 @@ struct tlfs_inode {
 	u64 defrag_last;
 	u32 files;
 	struct tlfs_behave *behave;
+	struct tlfs_names_seen *seen;
 	u64 disk_size;
 	struct tlfs_logged logged;
 	struct timespec64 btime;
