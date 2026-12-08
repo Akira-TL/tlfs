@@ -41,7 +41,7 @@ struct replay {
 	enum policy policy;
 	const char *oracle;
 	bool verbose;
-	FILE *features, *targets;
+	FILE *features, *targets, *scores;
 	const char *name;
 	struct obj **objs;
 	u32 n, room;
@@ -227,10 +227,20 @@ static int next_verdict(struct replay *r, const struct obj *o, u64 now)
 {
 	s32 x[TLFS_MAX_INPUTS];
 
+	const struct tlfs_net *net = o->dir ? &tlfs_dir_net : &tlfs_file_net;
+	int i;
+
 	if (r->policy == P_ORACLE)
 		return o->oracle;
 	inputs(o, now, x);
-	return tlfs_net_decide(o->dir ? &tlfs_dir_net : &tlfs_file_net, x);
+	if (r->scores) {
+		fprintf(r->scores, "%s\t%" PRIu64 "\t%" PRIu64 "\t%c\t%u\t%.2f\t%.2f\t%.2f", r->name, now / 1000000, o->ino,
+			o->dir ? 'd' : 'f', o->state, (double)tlfs_net_logit(net, x), (double)net->on, (double)net->off);
+		for (i = 0; i < (int)net->inputs; i++)
+			fprintf(r->scores, "\t%d", x[i]);
+		fputc('\n', r->scores);
+	}
+	return tlfs_net_decide(net, x);
 }
 
 static void verdict(struct replay *r, struct obj *o, u64 now)
@@ -646,8 +656,8 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|rules|model|TARGETS] [-f features.tsv] [-t targets.tsv] "
-			"DATASET-DIR\n");
+	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|rules|model|TARGETS] [-f features.tsv] [-s scores.tsv] "
+			"[-t targets.tsv] DATASET-DIR\n");
 	return 2;
 }
 
@@ -671,6 +681,8 @@ int main(int argc, char **argv)
 			r.policy = P_ORACLE, r.oracle = argv[a + 1];
 		else if (!strcmp(argv[a], "-f"))
 			r.features = fopen(argv[a + 1], "w");
+		else if (!strcmp(argv[a], "-s"))
+			r.scores = fopen(argv[a + 1], "w");
 		else if (!strcmp(argv[a], "-t"))
 			r.targets = fopen(argv[a + 1], "w");
 		else if (strcmp(argv[a], "-p"))
