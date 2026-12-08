@@ -23,6 +23,7 @@ struct tlfs_file_behave {
 	u64 last_start;
 	u64 last_end;
 	u64 last_ns;
+	u32 nonappend;
 	u8 told;
 	u16 kinds[TLFS_WRITE_KINDS];
 	u16 sizes[TLFS_SIZE_BUCKETS];

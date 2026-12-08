@@ -66,6 +66,8 @@ unsigned int tlfs_file_write(struct tlfs_file_behave *b, u64 now_ns, u64 pos, u6
 	unsigned int told = shapes(b, kind, age_ns);
 
 	b->told |= told;
+	if (pos != size && b->nonappend != ~0U)
+		b->nonappend++;
 	bump(&b->kinds[kind]);
 	bump(&b->sizes[tlfs_bucket(len, size_edges, TLFS_SIZE_BUCKETS - 1)]);
 	bump(&b->jumps[tlfs_bucket(jump, jump_edges, TLFS_JUMP_BUCKETS - 1)]);

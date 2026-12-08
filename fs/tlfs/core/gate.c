@@ -45,12 +45,17 @@ void tlfs_gate_add(struct tlfs_gate_dir *d, enum tlfs_gate_item kind, u64 born_n
 	u64 born = born_ns / SEC;
 	struct tlfs_gate_ring *r = &d->ring[kind];
 
+	u16 *slot = &r->n[born % TLFS_GATE_GRACE];
+
 	tlfs_gate_roll(d, now_ns);
 	if (born < d->alloc_sec || born + TLFS_GATE_GRACE <= d->now_sec) {
-		d->stuck += delta;
+		if (delta > 0 || d->stuck)
+			d->stuck += delta;
 		return;
 	}
-	r->n[born % TLFS_GATE_GRACE] += delta;
+	if (delta < 0 && !*slot)
+		return;
+	*slot += delta;
 	r->young += delta;
 }
 

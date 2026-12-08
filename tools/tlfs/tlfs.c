@@ -976,7 +976,8 @@ static int cmd_worktree(int argc, char **argv)
 }
 
 static const char *const tiers[] = { "full", "no-history", "volatile" };
-static const char *const reasons[] = { "unknown", "name-list", "short-lived", "random-writes" };
+static const char *const reasons[] = { "unknown", "name-list", "short-lived", "random-writes",
+				       "gate-dir", "gate-file", "gate-in-place" };
 
 static const char *reason_name(unsigned int reason)
 {

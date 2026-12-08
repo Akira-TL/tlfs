@@ -62,11 +62,14 @@ while [ $i -lt 300 ]; do
 		fail "random write $i failed"
 	i=$((i + 1))
 done
+sleep 3
 sync
 expect_eq "$(tlfs policy "$MNT/docs/disk.img")" "no-history auto:random-writes" "a large binary file rewritten in place"
-expect_eq "$(tlfs policy "$MNT/docs/log.txt")" "full" "a large text file rewritten in place"
+expect_eq "$(tlfs policy "$MNT/docs/log.txt")" "no-history auto:gate-in-place in-place:inactive" \
+	"a large text file rewritten in place"
 expect_eq "$(tlfs policy "$MNT/docs")" "full" "the directory of the rewritten files"
-expect_eq "$(auto)" "short-lived /scratch random-writes /docs/disk.img " "automatic choices listed"
+expect_eq "$(auto)" "short-lived /scratch random-writes /docs/disk.img gate-in-place /docs/log.txt " \
+	"automatic choices listed"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after the usage signals"; }
 mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mounting without autopolicy failed"
 mkdir "$MNT/s2" || fail "mkdir s2 failed"

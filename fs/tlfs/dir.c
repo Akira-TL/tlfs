@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/slab.h>
 
+#include "behave.h"
 #include "tlfs.h"
 
 struct entry {
@@ -394,6 +395,7 @@ static int make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentr
 	kfree(buf);
 	d_instantiate_new(dentry, inode);
 	tlfs_behave_child(dir, inode, S_ISDIR(mode) ? TLFS_ACT_MKDIR : TLFS_ACT_CREATE);
+	tlfs_gate_entry(dir, inode, 1);
 	if (S_ISREG(mode))
 		tlfs_auto_created(dentry, dir);
 	return 0;
@@ -498,6 +500,7 @@ static int tlfs_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 		return err;
 	ihold(inode);
 	d_instantiate(dentry, inode);
+	tlfs_gate_entry(dir, inode, 1);
 	return 0;
 }
 
@@ -639,6 +642,8 @@ static int tlfs_unlink(struct inode *dir, struct dentry *dentry)
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 1)
 		tlfs_version_seal(inode);
 	err = drop_entry(dir, dentry);
+	if (!err)
+		tlfs_gate_entry(dir, inode, -1);
 	if (!err && !inode->i_nlink)
 		tlfs_behave_child(dir, inode, TLFS_ACT_DELETE);
 	if (!err && S_ISREG(inode->i_mode) && !inode->i_nlink)
@@ -658,8 +663,10 @@ static int tlfs_rmdir(struct inode *dir, struct dentry *dentry)
 	if (inode->i_size)
 		return -ENOTEMPTY;
 	err = drop_entry(dir, dentry);
-	if (!err)
+	if (!err) {
+		tlfs_gate_entry(dir, inode, -1);
 		tlfs_behave_child(dir, inode, TLFS_ACT_RMDIR);
+	}
 	return err;
 }
 
@@ -831,8 +838,10 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	kfree(buf);
 	if (!err && fresh && TLFS_I(old)->versions)
 		tlfs_version_seal(old);
-	if (!err)
+	if (!err) {
+		tlfs_gate_rename(old_dir, new_dir, old, new, flags & RENAME_EXCHANGE);
 		tlfs_behave_rename(old_dir, new_dir, old, new);
+	}
 	return err;
 }
 

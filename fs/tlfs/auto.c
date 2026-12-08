@@ -31,7 +31,13 @@ static struct tlfs_branch *main_branch(struct tlfs_fs *fs)
 static u32 auto_policy(u8 reason)
 {
 	return TLFS_POLICY_NO_HISTORY | TLFS_POLICY_LOCAL | TLFS_POLICY_AUTO |
+	       (reason == TLFS_AUTO_GATE_IN_PLACE ? TLFS_POLICY_IN_PLACE_BIT : 0) |
 	       ((u32)reason << TLFS_POLICY_REASON_SHIFT);
+}
+
+static bool automatic(u32 policy)
+{
+	return !(policy & TLFS_POLICY_PINNED) && (!(policy & TLFS_POLICY_LOCAL) || (policy & TLFS_POLICY_AUTO));
 }
 
 static struct tlfs_names *make_names(const char *text, u16 len)
@@ -98,7 +104,7 @@ static bool watching(struct inode *inode, struct tlfs_op *op)
 {
 	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) &&
 	       !(READ_ONCE(TLFS_I(inode)->policy) & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) &&
-	       !(tlfs_effective_policy(inode, op) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE));
+	       !(tlfs_effective_policy(inode, op) & (TLFS_POLICY_TIER | TLFS_POLICY_FORCE | TLFS_POLICY_PINNED));
 }
 
 int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode *inode)
@@ -116,6 +122,19 @@ int tlfs_op_auto_create(struct tlfs_op *op, struct dentry *dentry, struct inode 
 	err = write_index(op, inode, TLFS_AUTO_NAME_LIST, IS_ERR(path) ? "" : path);
 	kfree(buf);
 	return err;
+}
+
+bool tlfs_auto_watching(struct inode *inode)
+{
+	return watching(inode, NULL);
+}
+
+bool tlfs_auto_upgradable(struct inode *inode)
+{
+	u32 policy = READ_ONCE(TLFS_I(inode)->policy);
+
+	return READ_ONCE(TLFS_FS(inode->i_sb)->auto_policy) && (policy & TLFS_POLICY_AUTO) && automatic(policy) &&
+	       !(policy & TLFS_POLICY_IN_PLACE_BIT);
 }
 
 static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
@@ -145,6 +164,11 @@ static void suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 		kfree(a);
 	}
 	kfree(buf);
+}
+
+void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason)
+{
+	suggest(dentry, inode, reason);
 }
 
 void tlfs_auto_lookup(struct dentry *dentry, struct inode *inode)
@@ -202,7 +226,7 @@ static void apply(struct advice *a)
 	if (a->reason == TLFS_AUTO_RANDOM_WRITES && looks_text(inode))
 		return;
 	inode_lock(inode);
-	if (inode->i_nlink && !(ti->policy & (TLFS_POLICY_LOCAL | TLFS_POLICY_PINNED)) && !tlfs_version_seal(inode) &&
+	if (inode->i_nlink && automatic(ti->policy) && !tlfs_version_seal(inode) &&
 	    !tlfs_op_begin(TLFS_BR(inode), &op)) {
 		ti->policy = auto_policy(a->reason);
 		tlfs_policy_changed(TLFS_FS(inode->i_sb));

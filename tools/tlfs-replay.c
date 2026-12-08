@@ -38,7 +38,7 @@ struct obj {
 	u64 events, covered;
 	struct tlfs_gate_dir g;
 	u8 g_on, pre;
-	u32 na, nfiles, nsub;
+	u32 nfiles, nsub;
 };
 
 struct replay {
@@ -232,10 +232,10 @@ static void file_in(struct replay *r, struct obj *d, struct obj *f, u64 now, int
 	bool was = full(d);
 
 	d->nfiles += delta;
-	if (f->na >= TLFS_GATE_DIR_PROOF) {
+	if (f->f.nonappend >= TLFS_GATE_DIR_PROOF) {
 		gate(d, now)->proof += delta;
 		prove(r, d, now, delta);
-	} else if (!f->na) {
+	} else if (!f->f.nonappend) {
 		tlfs_gate_add(gate(d, now), TLFS_GATE_FILE, born(f), now, delta);
 	}
 	fullness(r, d, was, now);
@@ -374,7 +374,7 @@ static void judge(struct replay *r, struct obj *o, u64 now)
 			set_state(r, o, S_NO_HISTORY, now);
 		return;
 	}
-	v = tlfs_gate_file(o->na);
+	v = tlfs_gate_file(o->f.nonappend);
 	if (v != TLFS_GATE_KEEP && !agrees(r, o, now))
 		return;
 	want = v == TLFS_GATE_IN_PLACE_FILE ? S_IN_PLACE : v == TLFS_GATE_NO_HISTORY ? S_NO_HISTORY : S_FULL;
@@ -495,11 +495,9 @@ static void proven(struct replay *r, struct obj *o, struct obj *p, u64 now)
 	struct obj *a;
 	int depth = 0;
 
-	if (o->na < UINT32_MAX)
-		o->na++;
-	if (o->na == 1)
+	if (o->f.nonappend == 1)
 		tlfs_gate_add(gate(p, now), TLFS_GATE_FILE, born(o), now, -1);
-	if (o->na != TLFS_GATE_DIR_PROOF)
+	if (o->f.nonappend != TLFS_GATE_DIR_PROOF)
 		return;
 	p->g.proof++;
 	prove(r, p, now, 1);
