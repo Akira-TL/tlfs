@@ -27,7 +27,7 @@ tlfs 首先是一个通用的 Linux 内核文件系统，目标是替代 ext4、
 | `commit=秒数` | 周期提交间隔，默认 5 秒 |
 | `discard` / `nodiscard` | 提交后对真正回到空闲的块发丢弃请求（TRIM）；默认不发 |
 | `usrquota`（或 `quota`）、`grpquota`、`prjquota` | 开启用户、组、项目配额 |
-| `autopolicy` | 按读写情况自动把生成目录切到“不记历史”（见[文件版本](versions.md)的“自动判断”）；不给时不做 |
+| `autopolicy`、`noautopolicy` | 按读写行为自动切档位（构建输出目录切“不记历史”，反复改写的文件切原地覆盖，见[文件版本](versions.md)的“自动判断”）；默认开启，`noautopolicy` 关闭 |
 | `volatile` | 允许“易失”档（见[文件版本](versions.md)的“易失”）；不给时易失档设不上，已设的也不生效。重新挂载时同样要再给 |
 | `inplace` | 允许原地覆盖（见[文件版本](versions.md)的“原地覆盖”）；不给时设了原地覆盖的文件照常写时复制。重新挂载时同样要再给 |
 | `norecovery` | 只读挂载时不回放 `fsync` 日志，看到的是最后一次提交时的状态；只能和 `ro` 一起用，之后也不能重新挂成读写 |

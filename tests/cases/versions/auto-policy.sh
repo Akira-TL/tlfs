@@ -8,7 +8,7 @@ policy() { tlfs policy "$MNT/$1"; }
 settle() { sleep 3; sync; }
 saves() { tlfs log "$1" | wc -l; }
 dirs() { tlfs policy --auto "$MNT" | awk '$2 == "gate-dir" { print $3 }' | tr '\n' ' '; }
-mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+mount -t tlfs -o commit=600,noautopolicy "$DISK" "$MNT" || fail "mount failed"
 build p/a || fail "writing build output without autopolicy failed"
 settle
 expect_eq "$(policy p/a)" "full" "build output without the mount option"

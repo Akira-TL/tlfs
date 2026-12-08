@@ -17,7 +17,7 @@ lost() { cat $tr/per_cpu/cpu*/stats | awk '/^overrun/ { n += $2 } /^dropped/ { n
 capture() {
 	w=$1-$2
 	echo "$w" | grep -Eq "${TLFS_CAPTURE_ONLY:-.}" || return
-	fresh_tlfs -o inplace && chmod 777 "$mnt" || { bad "$w: mount"; return; }
+	fresh_tlfs -o inplace,noautopolicy && chmod 777 "$mnt" || { bad "$w: mount"; return; }
 	echo "$(stat -c %i "$mnt") root" >"$out/$w.labels"
 	if ! (cd "$mnt" && "$1_prepare") >"/tmp/$w.log" 2>&1; then
 		bad "$w: prepare"

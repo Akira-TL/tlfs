@@ -2,9 +2,9 @@
 read -r cfg </opt/tlfs/args
 name=build-$cfg
 case $cfg in
-full) fresh_tlfs ;;
+full) fresh_tlfs -o noautopolicy ;;
 auto) fresh_tlfs -o autopolicy,inplace ;;
-lines4k) mkfs.tlfs -f -l 4096 "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" ;;
+lines4k) mkfs.tlfs -f -l 4096 "$dev" >/dev/null && mount -t tlfs -o noautopolicy "$dev" "$mnt" ;;
 ext4)
 	fstype=ext4
 	mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt"

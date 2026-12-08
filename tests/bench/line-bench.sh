@@ -1,7 +1,7 @@
 . /lib.sh
 for sample in /extra/code.c /extra/tr.po; do
 	fresh
-	mount -t tlfs "$DISK" "$MNT" || fail "mount failed"
+	mount -t tlfs -o noautopolicy "$DISK" "$MNT" || fail "mount failed"
 	total=$(wc -l <"$sample")
 	cp "$sample" /tmp/cur && cp "$sample" "$MNT/s" || fail "first save failed"
 	i=1

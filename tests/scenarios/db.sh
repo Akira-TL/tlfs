@@ -60,7 +60,7 @@ perf_run() {
 	pg "pg_ctl -D $mnt/pg -w stop" >/dev/null
 }
 
-fresh_tlfs || { bad mount; finish; exit; }
+fresh_tlfs -o noautopolicy || { bad mount; finish; exit; }
 perf_run tlfs_full
 for f in "$mnt"/pg/base/*/*; do
 	[ -f "$f" ] && [ "$(stat -c %s "$f")" -gt 8000000 ] || continue
@@ -71,7 +71,7 @@ tlfs df "$mnt" | sed "s/^/metric $name df_full /"
 cd / && umount "$mnt"
 check "fsck after the full tier" fsck.tlfs "$dev"
 
-fresh_tlfs || { bad mount; finish; exit; }
+fresh_tlfs -o noautopolicy || { bad mount; finish; exit; }
 for d in d pg; do
 	mkdir -p "$mnt/$d" && chown postgres "$mnt/$d" && tlfs policy no-history "$mnt/$d" >/dev/null || bad "no-history $d"
 done

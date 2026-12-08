@@ -32,8 +32,9 @@ stream() {
 
 measure() {
   case $fs in
-  tlfs) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" ;;
-  tlfs-zstd) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" && tlfs policy --compress full "$mnt" ;;
+  tlfs) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o noautopolicy "$dev" "$mnt" ;;
+  tlfs-zstd) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o noautopolicy "$dev" "$mnt" &&
+    tlfs policy --compress full "$mnt" ;;
   ext4) mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt" ;;
   btrfs) mkfs.btrfs -qf "$dev" >/dev/null && mount -t btrfs "$dev" "$mnt" ;;
   btrfs-zstd) mkfs.btrfs -qf "$dev" >/dev/null && mount -t btrfs -o compress=zstd:3 "$dev" "$mnt" ;;

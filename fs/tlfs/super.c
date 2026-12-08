@@ -554,6 +554,7 @@ enum {
 	OPT_PRJQUOTA,
 	OPT_VOLATILE,
 	OPT_AUTOPOLICY,
+	OPT_NOAUTOPOLICY,
 	OPT_NORECOVERY,
 	OPT_INPLACE,
 };
@@ -568,6 +569,7 @@ static const struct fs_parameter_spec tlfs_param_spec[] = {
 	fsparam_flag("prjquota", OPT_PRJQUOTA),
 	fsparam_flag("volatile", OPT_VOLATILE),
 	fsparam_flag("autopolicy", OPT_AUTOPOLICY),
+	fsparam_flag("noautopolicy", OPT_NOAUTOPOLICY),
 	fsparam_flag("norecovery", OPT_NORECOVERY),
 	fsparam_flag("inplace", OPT_INPLACE),
 	{}
@@ -591,8 +593,8 @@ static int tlfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		opts->quota |= 1 << PRJQUOTA;
 	else if (opt == OPT_VOLATILE)
 		opts->allow_volatile = true;
-	else if (opt == OPT_AUTOPOLICY)
-		opts->auto_policy = true;
+	else if (opt == OPT_AUTOPOLICY || opt == OPT_NOAUTOPOLICY)
+		opts->auto_policy = opt == OPT_AUTOPOLICY;
 	else if (opt == OPT_NORECOVERY)
 		opts->norecovery = true;
 	else if (opt == OPT_INPLACE)
@@ -647,9 +649,12 @@ static const struct fs_context_operations tlfs_context_ops = {
 
 static int tlfs_init_fs_context(struct fs_context *fc)
 {
-	fc->fs_private = kzalloc_obj(struct tlfs_mount_opts);
-	if (!fc->fs_private)
+	struct tlfs_mount_opts *opts = kzalloc_obj(struct tlfs_mount_opts);
+
+	if (!opts)
 		return -ENOMEM;
+	opts->auto_policy = true;
+	fc->fs_private = opts;
 	fc->ops = &tlfs_context_ops;
 	return 0;
 }

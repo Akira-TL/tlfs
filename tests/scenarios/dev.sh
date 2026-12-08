@@ -4,7 +4,7 @@ name=dev${cfg:+-$cfg}
 files="diff.c refs.c object.c commit.c builtin/add.c"
 plus_minus() { grep -E '^[+-]' | grep -vE '^(\+\+\+|---)'; }
 case $cfg in
-'') fresh_tlfs ;;
+'') fresh_tlfs -o noautopolicy ;;
 auto) fresh_tlfs -o autopolicy,inplace ;;
 *) false ;;
 esac || { bad "mount $cfg"; finish; exit; }

@@ -35,9 +35,9 @@ tree() {
 
 measure() {
   case $fs in
-  tlfs) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" ;;
+  tlfs) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o noautopolicy "$dev" "$mnt" ;;
   tlfs-inplace)
-    mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o inplace "$dev" "$mnt" &&
+    mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o inplace,noautopolicy "$dev" "$mnt" &&
       tlfs policy --in-place no-history "$mnt" ;;
   tlfs-auto) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o autopolicy,inplace "$dev" "$mnt" ;;
   ext4) mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt" ;;

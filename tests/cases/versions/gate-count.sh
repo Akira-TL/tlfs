@@ -4,7 +4,7 @@ fresh
 tr=/sys/kernel/tracing
 [ -d $tr/events ] || mount -t tracefs none $tr || fail "mounting tracefs failed"
 rewrite() { dd if=/dev/zero of="$1" bs=8 count=1 seek=$(($2 / 8)) conv=notrunc 2>/dev/null; }
-mount -t tlfs -o commit=600 "$DISK" "$MNT" || fail "mount failed"
+mount -t tlfs -o commit=600,noautopolicy "$DISK" "$MNT" || fail "mount failed"
 mkdir "$MNT/a" "$MNT/b" || fail "mkdir failed"
 a=$(stat -c %i "$MNT/a")
 b=$(stat -c %i "$MNT/b")
