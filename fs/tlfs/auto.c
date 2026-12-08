@@ -3,6 +3,7 @@
 #include <linux/slab.h>
 
 #include "tlfs.h"
+#include "trace.h"
 
 struct advice {
 	struct list_head link;
@@ -102,7 +103,9 @@ static void apply(struct advice *a)
 	    !tlfs_op_begin(TLFS_BR(inode), &op)) {
 		ti->policy = auto_policy(a->reason);
 		tlfs_policy_changed(TLFS_FS(inode->i_sb));
-		tlfs_op_end(&op, write_index(&op, inode, a->reason, a->path) ?: tlfs_op_write_inode(&op, inode, false));
+		if (!tlfs_op_end(&op, write_index(&op, inode, a->reason, a->path) ?:
+					   tlfs_op_write_inode(&op, inode, false)))
+			trace_tlfs_auto_apply(inode, a->reason);
 	}
 	inode_unlock(inode);
 }

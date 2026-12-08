@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tlfs/ioctl.h>
 
 #include "../fs/tlfs/core/behave.h"
 #include "../fs/tlfs/core/gate.h"
@@ -15,7 +16,7 @@
 
 enum label { L_NONE, L_ROOT, L_SOURCE, L_BUILD, L_VM, L_DB, L_COUNT };
 enum state { S_FULL, S_NO_HISTORY, S_IN_PLACE };
-enum policy { P_NONE, P_GATES };
+enum policy { P_NONE, P_GATES, P_TRACE };
 
 static const char *const label_names[L_COUNT] = { "-", "root", "source", "build-output", "vm-image", "database" };
 
@@ -421,6 +422,21 @@ static u64 parse_ns(const char *s)
 	return sec * SEC + frac;
 }
 
+static void applied(struct replay *r, const char *line)
+{
+	char ts[32];
+	unsigned int reason;
+	u64 ino, now;
+
+	if (r->policy != P_TRACE ||
+	    sscanf(line, "%31s AUTO dev %*s ino %" SCNu64 " reason %u", ts, &ino, &reason) != 3)
+		return;
+	now = parse_ns(ts);
+	while (r->due && now >= r->due)
+		tick(r, r->due);
+	set_state(r, obj(r, ino), reason == TLFS_AUTO_GATE_IN_PLACE ? S_IN_PLACE : S_NO_HISTORY, now);
+}
+
 static void event(struct replay *r, const char *line)
 {
 	char ts[32], kind[16];
@@ -547,8 +563,7 @@ static void load_tree(struct replay *r, const char *path)
 
 			o->parent = parent;
 			o->pre = 1;
-			if (r->policy == P_GATES)
-				obj(r, parent)->dir = 1;
+			obj(r, parent)->dir = 1;
 		}
 	if (in)
 		pclose(in);
@@ -669,7 +684,10 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 		exit(2);
 	}
 	while (fgets(line, sizeof(line), in))
-		event(r, line);
+		if (strstr(line, " AUTO "))
+			applied(r, line);
+		else
+			event(r, line);
 	pclose(in);
 	if (r->due)
 		tick(r, r->due);
@@ -678,7 +696,7 @@ static void replay_one(struct replay *r, const char *trace, struct stats *s)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|gates] DATASET-DIR\n");
+	fprintf(stderr, "usage: tlfs-replay [-v] [-p none|gates|trace] DATASET-DIR\n");
 	return 2;
 }
 
@@ -698,6 +716,8 @@ int main(int argc, char **argv)
 			return usage();
 		if (!strcmp(argv[a + 1], "none"))
 			r.policy = P_NONE;
+		else if (!strcmp(argv[a + 1], "trace"))
+			r.policy = P_TRACE;
 		else if (strcmp(argv[a + 1], "gates"))
 			return usage();
 	}

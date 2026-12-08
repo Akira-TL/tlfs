@@ -174,6 +174,23 @@ TRACE_EVENT(tlfs_activity,
 		  __entry->offset, __entry->len, __entry->size)
 );
 
+TRACE_EVENT(tlfs_auto_apply,
+	TP_PROTO(struct inode *inode, u8 reason),
+	TP_ARGS(inode, reason),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(u64, ino)
+		__field(u8, reason)
+	),
+	TP_fast_assign(
+		__entry->dev = inode->i_sb->s_dev;
+		__entry->ino = inode->i_ino;
+		__entry->reason = reason;
+	),
+	TP_printk("dev %d:%d ino %llu reason %u", MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino,
+		  __entry->reason)
+);
+
 TRACE_EVENT(tlfs_file_behave,
 	TP_PROTO(struct super_block *sb, u64 ino, const struct tlfs_file_behave *b),
 	TP_ARGS(sb, ino, b),

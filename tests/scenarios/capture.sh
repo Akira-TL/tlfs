@@ -8,7 +8,7 @@ out=/opt/xfstests/results/capture
 mkdir -p "$out"
 tr=/sys/kernel/tracing
 [ -d $tr/events ] || mount -t tracefs none $tr
-echo 131072 >$tr/buffer_size_kb
+echo 393216 >$tr/buffer_size_kb
 
 label() { [ -e "$mnt/$2" ] && echo "$(stat -c %i "$mnt/$2") $1" >>"$out/$w.labels"; }
 mark() { echo "$*" >$tr/trace_marker; }
@@ -16,7 +16,7 @@ lost() { cat $tr/per_cpu/cpu*/stats | awk '/^overrun/ { n += $2 } /^dropped/ { n
 
 capture() {
 	w=$1-$2
-	echo "$w" | grep -Eq "${ONLY:-.}" || return
+	echo "$w" | grep -Eq "${TLFS_CAPTURE_ONLY:-.}" || return
 	fresh_tlfs -o inplace && chmod 777 "$mnt" || { bad "$w: mount"; return; }
 	echo "$(stat -c %i "$mnt") root" >"$out/$w.labels"
 	if ! (cd "$mnt" && "$1_prepare") >"/tmp/$w.log" 2>&1; then
@@ -34,15 +34,20 @@ for top, dirs, files in os.walk(sys.argv[1]):
 PY
 	sync && sleep "$AGE"
 	echo >$tr/trace
+	if [ -n "$AUTO" ]; then
+		echo 1 >"/sys/fs/tlfs/$(basename "$dev")/auto_policy" && echo 1 >$tr/events/tlfs/tlfs_auto_apply/enable
+	fi
 	echo 1 >$tr/events/tlfs/tlfs_activity/enable
 	local start=$(date +%s)
 	(cd "$mnt" && "$1_work") >>"/tmp/$w.log" 2>&1 || cp "/tmp/$w.log" "$out/$w.failed.log"
 	same "$w workload" "$([ -e "$out/$w.failed.log" ] && echo 1 || echo 0)" 0
 	echo 0 >$tr/events/tlfs/tlfs_activity/enable
+	echo 0 >$tr/events/tlfs/tlfs_auto_apply/enable
 	metric "${w}_seconds" "$(($(date +%s) - start))"
 	same "$w: no events lost" "$(lost)" 0
 	sed -nE -e "s/^.* ([0-9]+\.[0-9]+): tlfs_activity: /\1 /p" \
-		-e "s/^.* ([0-9]+\.[0-9]+): tracing_mark_write: /\1 MARK /p" $tr/trace | gzip -1 >"$out/$w.trace.gz"
+		-e "s/^.* ([0-9]+\.[0-9]+): tracing_mark_write: /\1 MARK /p" \
+		-e "s/^.* ([0-9]+\.[0-9]+): tlfs_auto_apply: /\1 AUTO /p" $tr/trace | gzip -1 >"$out/$w.trace.gz"
 	mkdir -p "$out/diag" && (cd "$mnt" && find . -printf '%i %P\n') | gzip -1 >"$out/diag/$w.names.gz"
 	metric "${w}_events" "$(zcat "$out/$w.trace.gz" | wc -l)"
 	"$1_labels"
@@ -224,6 +229,7 @@ clonemake_labels() {
 }
 
 AGE=${TLFS_CAPTURE_AGE:-30}
+AUTO=${TLFS_CAPTURE_AUTO:-}
 for run in 1 2; do
 	for proj in rg fd; do capture rust "$proj-$run"; done
 	for w in kernel zstd gitmake; do proj=$w capture "$w" "$run"; done
