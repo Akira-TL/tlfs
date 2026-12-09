@@ -429,10 +429,12 @@ static void check_diff(int x, int y)
 	assert(st.found == expected_diff(&models[x], &models[y]));
 }
 
+static bool deep;
+
 static void random_item(struct item *it)
 {
 	u32 e = rnd() % 4 ? 0 : 1 + rnd() % (EXTENTS - 1);
-	unsigned int big = rnd() % 10 == 0;
+	unsigned int big = deep || rnd() % 10 == 0;
 
 	it->key.objectid = 256 + rnd() % 3000;
 	it->key.type = 1 + rnd() % 4;
@@ -531,7 +533,7 @@ static void do_batch(int t)
 	unsigned int n = 1 + rnd() % BATCH_MAX, k = 0;
 
 	for (unsigned int i = 0; i < n; i++) {
-		ch[i].remove = models[t].n && rnd() % 3 == 0;
+		ch[i].remove = !deep && models[t].n && rnd() % 3 == 0;
 		if (ch[i].remove)
 			ch[i].it = models[t].items[rnd() % models[t].n];
 		else
@@ -551,6 +553,23 @@ static void do_batch(int t)
 	assert(tlfs_tree_batch(&tx_ops, NULL, s.generation, &roots[t], batch, k) == 0);
 	for (unsigned int i = 0; i < k; i++)
 		model_apply(&models[t], &ch[i].it, ch[i].remove);
+}
+
+static void deep_batches(int t)
+{
+	deep = true;
+	while (roots[t].level < 2 && models[t].n < MAX_ITEMS - BATCH_MAX)
+		do_put(t, true);
+	assert(roots[t].level >= 2);
+	for (int i = 1; i <= 2000 && models[t].n < MAX_ITEMS - BATCH_MAX; i++) {
+		do_batch(t);
+		if (i % 100 == 0) {
+			commit();
+			check_structure();
+			check_contents(t);
+		}
+	}
+	deep = false;
 }
 
 static void do_clone(int from, int to)
@@ -634,6 +653,8 @@ int main(int argc, char **argv)
 	check_structure();
 	for (int t = 0; t < TREES; t++)
 		check_contents(t);
+	deep_batches(2);
+	printf("test-tree: put-only batches on a tree of %u levels, %u items\n", roots[2].level + 1, models[2].n);
 	while (models[0].n < 5000)
 		do_put(0, false);
 	do_clone(0, 1);

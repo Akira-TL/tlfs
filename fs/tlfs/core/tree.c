@@ -468,6 +468,7 @@ struct request {
 	const struct tlfs_batch_item *rest;
 	unsigned int nrest;
 	unsigned int taken;
+	bool puts;
 };
 
 static struct tlfs_item *leaf_items(void *block)
@@ -637,7 +638,7 @@ static bool safe(void *block, unsigned int level, const struct request *rq)
 	struct tlfs_key first;
 	u16 size = 0;
 
-	if (!n || rq->nrest)
+	if (!n || (rq->nrest && !rq->puts))
 		return false;
 	tlfs_node_key(block, 0, &first);
 	if (tlfs_key_cmp(rq->key, &first) <= 0)
@@ -840,6 +841,9 @@ out:
 
 static int read_down(const struct tx *tx, u64 bnr, unsigned int level, struct request *rq, struct change *out)
 {
+	struct tlfs_key bound;
+	bool bounded = false;
+
 	for (;;) {
 		struct frame me = { NULL, NULL, 0, bnr, level, true, true };
 		void *handle;
@@ -863,8 +867,12 @@ static int read_down(const struct tx *tx, u64 bnr, unsigned int level, struct re
 		if (miss && me.slot > 0)
 			me.slot--;
 		child = tlfs_node_child(me.block, me.slot);
+		if (me.slot + 1 < tlfs_node_nritems(me.block)) {
+			tlfs_node_key(me.block, me.slot + 1, &bound);
+			bounded = true;
+		}
 		if (level - 1 <= *tx->write_level) {
-			err = apply(tx, &me, child, level - 1, rq, NULL, out);
+			err = apply(tx, &me, child, level - 1, rq, bounded ? &bound : NULL, out);
 			tx->ops->put(tx->ctx, handle);
 			if (me.locked)
 				unlock_node(tx, bnr, level, TLFS_LOCK_READ);
@@ -898,7 +906,7 @@ static int descend(const struct tx *tx, struct request *rq, struct change *out)
 
 static int run(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, struct request *rq)
 {
-	unsigned int write_level = rq->nrest ? TLFS_MAX_LEVEL : 0;
+	unsigned int write_level = rq->nrest && !rq->puts ? TLFS_MAX_LEVEL : 0;
 	struct tx tx = { ops, ctx, generation, root->owner, root, &write_level };
 	struct change top;
 	int err;
@@ -953,12 +961,14 @@ int tlfs_tree_take(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, str
 int tlfs_tree_batch(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
 		    const struct tlfs_batch_item *items, unsigned int n)
 {
-	unsigned int i;
+	unsigned int i, puts;
 	int err = 0;
 
 	for (i = 1; i < n; i++)
 		if (tlfs_key_cmp(&items[i - 1].key, &items[i].key) >= 0)
 			return -EINVAL;
+	for (puts = n; puts > 0 && !items[puts - 1].remove; puts--)
+		;
 	for (i = 0; !err && i < n; i++) {
 		struct request rq = item_request(&items[i]);
 
@@ -966,6 +976,7 @@ int tlfs_tree_batch(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, st
 			return -E2BIG;
 		rq.rest = items + i + 1;
 		rq.nrest = n - i - 1;
+		rq.puts = i >= puts;
 		err = run(ops, ctx, generation, root, &rq);
 		i += rq.taken;
 	}
