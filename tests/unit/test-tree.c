@@ -557,6 +557,9 @@ static void do_batch(int t)
 
 static void deep_batches(int t)
 {
+	assert(tlfs_tree_drop(&tx_ops, NULL, &roots[t]) == 0);
+	assert(tlfs_tree_create(&tx_ops, NULL, s.generation, (u64)t + 1, &roots[t]) == 0);
+	models[t].n = 0;
 	deep = true;
 	while (roots[t].level < 2 && models[t].n < MAX_ITEMS - BATCH_MAX)
 		do_put(t, true);
