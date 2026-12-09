@@ -700,8 +700,13 @@ struct read_bio {
 	struct work_struct work;
 	u64 bnr;
 	u64 *sums;
+	unsigned int blocks;
+	int fetch_err;
+	atomic_t pending;
 	struct bio bio;
 };
+
+#define VERIFY_ASYNC 16
 
 static struct bio_set read_bioset;
 
@@ -715,7 +720,7 @@ static void finish_read(struct bio *bio)
 
 	if (!bio->bi_status && IS_VERITY(inode))
 		fsverity_verify_bio(fsverity_get_info(inode), bio);
-	err = blk_status_to_errno(bio->bi_status);
+	err = blk_status_to_errno(bio->bi_status) ?: rb->fetch_err;
 	bio_for_each_folio_all(fi, bio) {
 		int bad = err ?: tlfs_csum_check(TLFS_FS(inode->i_sb), rb->sums, fi.folio, fi.offset, fi.length, bnr,
 						 bnr - rb->bnr);
@@ -732,35 +737,52 @@ static void read_work(struct work_struct *work)
 	finish_read(&container_of(work, struct read_bio, work)->bio);
 }
 
-static void read_end_io(struct bio *bio)
+static void read_done(struct read_bio *rb)
 {
-	struct read_bio *rb = container_of(bio, struct read_bio, bio);
-	struct inode *inode = bio_first_folio_all(bio)->mapping->host;
+	struct bio *bio = &rb->bio;
 
-	if (bio->bi_status || !IS_VERITY(inode)) {
+	bool verity;
+
+	if (!atomic_dec_and_test(&rb->pending))
+		return;
+	verity = IS_VERITY(bio_first_folio_all(bio)->mapping->host);
+	if (bio->bi_status || rb->fetch_err || (!verity && (!rb->sums || rb->blocks < VERIFY_ASYNC))) {
 		finish_read(bio);
 		return;
 	}
 	INIT_WORK(&rb->work, read_work);
-	fsverity_enqueue_verify_work(&rb->work);
+	if (verity)
+		fsverity_enqueue_verify_work(&rb->work);
+	else
+		queue_work(system_unbound_wq, &rb->work);
+}
+
+static void read_end_io(struct bio *bio)
+{
+	read_done(container_of(bio, struct read_bio, bio));
 }
 
 static void submit_read(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx)
 {
 	struct bio *bio = ctx->read_ctx;
 	struct read_bio *rb = container_of(bio, struct read_bio, bio);
+	unsigned int count = bio->bi_iter.bi_size >> TLFS_BLOCK_SHIFT;
+	u64 *sums;
 
 	rb->bnr = bio->bi_iter.bi_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-	rb->sums = tlfs_csum_fetch(TLFS_FS(iter->inode->i_sb), rb->bnr, bio->bi_iter.bi_size >> TLFS_BLOCK_SHIFT);
+	rb->sums = NULL;
+	rb->blocks = count;
+	rb->fetch_err = 0;
+	atomic_set(&rb->pending, 2);
 	bio->bi_end_io = read_end_io;
 	ctx->read_ctx = NULL;
-	if (IS_ERR(rb->sums)) {
-		bio->bi_status = errno_to_blk_status(PTR_ERR(rb->sums));
-		rb->sums = NULL;
-		bio_endio(bio);
-		return;
-	}
 	blk_crypto_submit_bio(bio);
+	sums = tlfs_csum_fetch(TLFS_FS(iter->inode->i_sb), rb->bnr, count);
+	if (IS_ERR(sums))
+		rb->fetch_err = PTR_ERR(sums);
+	else
+		rb->sums = sums;
+	read_done(rb);
 }
 
 static int read_range(const struct iomap_iter *iter, struct iomap_read_folio_ctx *ctx, size_t len)
