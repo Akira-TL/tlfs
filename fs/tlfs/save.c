@@ -78,18 +78,88 @@ void tlfs_moved_free(struct tlfs_fs *fs)
 		moved_drop(fs, m);
 }
 
-static struct tlfs_key grave_key(struct inode *dir, const struct qstr *name)
+#define GRAVE_ROOM (sizeof(struct tlfs_grave) + TLFS_NAME_LEN)
+
+struct grave_walk {
+	u64 from;
+	bool end;
+};
+
+static u64 grave_hash(const struct qstr *name)
 {
-	return (struct tlfs_key){ dir->i_ino, TLFS_GRAVE_KEY, tlfs_name_hash(name->name, name->len) };
+	return tlfs_name_hash(name->name, name->len);
 }
 
-static int read_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u64 *ino)
+static bool pending_grave(struct tlfs_op *op, struct inode *dir, u64 hash, u8 *buf, u16 *size, int *live)
 {
-	struct tlfs_key key = grave_key(dir, name);
-	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
+	u64 at;
+
+	*live = tlfs_grave_pending(op->br, dir->i_ino, hash, false, &at, buf, GRAVE_ROOM, size);
+	return *live >= 0 && at == hash;
+}
+
+static int lookup_grave(struct tlfs_op *op, struct inode *dir, u64 hash, u8 *buf, u16 *size, bool *on_tree)
+{
+	struct tlfs_key key = { dir->i_ino, TLFS_GRAVE_KEY, hash };
+	int live, err;
+
+	*on_tree = false;
+	if (pending_grave(op, dir, hash, buf, size, &live))
+		return live ? 0 : -ENOENT;
+	err = tlfs_op_lookup(op, &key, buf, GRAVE_ROOM, size);
+	*on_tree = !err;
+	return err;
+}
+
+static int walk_graves(struct tlfs_op *op, struct inode *dir, struct grave_walk *w, u64 *hash, u8 *buf, u16 *size)
+{
+	struct tlfs_key after, key;
+	u8 tmp[GRAVE_ROOM];
+	u16 tsize, psize, seen;
+	u64 at = 0;
+	int live, err, p;
+
+	if (w->end)
+		return 0;
+	p = tlfs_grave_pending(op->br, dir->i_ino, w->from, true, &at, buf, GRAVE_ROOM, &psize);
+	after = w->from ? (struct tlfs_key){ dir->i_ino, TLFS_GRAVE_KEY, w->from - 1 } :
+			  (struct tlfs_key){ dir->i_ino, TLFS_GRAVE_KEY - 1, ~0ULL };
+	for (;;) {
+		err = tlfs_op_next(op, &after, &key, tmp, sizeof(tmp), &tsize);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != dir->i_ino || key.type != TLFS_GRAVE_KEY))) {
+			err = -ENOENT;
+			break;
+		}
+		if (err)
+			return err;
+		if (p == 1 && key.offset > at)
+			break;
+		if (!pending_grave(op, dir, key.offset, NULL, &seen, &live))
+			break;
+		after = key;
+	}
+	if (!err && (p != 1 || key.offset < at)) {
+		memcpy(buf, tmp, tsize);
+		*size = tsize;
+		*hash = key.offset;
+	} else if (p == 1) {
+		*size = psize;
+		*hash = at;
+	} else {
+		return err == -ENOENT ? 0 : err;
+	}
+	w->end = *hash == U64_MAX;
+	w->from = *hash + 1;
+	return 1;
+}
+
+static int read_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, u64 *ino, bool *on_tree)
+{
+	u8 buf[GRAVE_ROOM];
 	struct tlfs_grave *g = (struct tlfs_grave *)buf;
 	u16 size;
-	int err = tlfs_op_lookup(op, &key, buf, sizeof(buf), &size);
+	int err = lookup_grave(op, dir, grave_hash(name), buf, &size, on_tree);
 
 	*ino = 0;
 	if (err)
@@ -129,23 +199,18 @@ static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
 	return tlfs_op_delete_inode(op, ino, le64_to_cpu(it.lineage), true);
 }
 
-static int release_batch(struct tlfs_op *op, struct inode *dir, struct tlfs_key *after)
+static int release_batch(struct tlfs_op *op, struct inode *dir, struct grave_walk *w)
 {
-	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
-	struct tlfs_key key;
+	u8 buf[GRAVE_ROOM];
 	u16 size;
+	u64 hash;
 	int n, err;
 
 	for (n = 0; n < TLFS_GRAVE_BATCH; n++) {
-		err = tlfs_op_next(op, after, &key, buf, sizeof(buf), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != dir->i_ino || key.type != TLFS_GRAVE_KEY)))
-			return 0;
-		if (err)
+		err = walk_graves(op, dir, w, &hash, buf, &size);
+		if (err <= 0)
 			return err;
-		*after = key;
-		err = tlfs_op_delete(op, &key);
-		if (!err && size >= sizeof(struct tlfs_grave))
+		if (size >= sizeof(struct tlfs_grave))
 			err = release_retired(op, dir->i_sb, le64_to_cpu(((struct tlfs_grave *)buf)->ino));
 		if (err)
 			return err;
@@ -155,7 +220,7 @@ static int release_batch(struct tlfs_op *op, struct inode *dir, struct tlfs_key 
 
 int tlfs_release_graves(struct inode *dir)
 {
-	struct tlfs_key after = { dir->i_ino, TLFS_GRAVE_KEY - 1, ~0ULL };
+	struct grave_walk w = { 0 };
 	struct tlfs_op op;
 	int more;
 
@@ -163,7 +228,7 @@ int tlfs_release_graves(struct inode *dir)
 		more = tlfs_op_begin_shared(TLFS_BR(dir), &op, dir, NULL);
 		if (more)
 			return more;
-		more = release_batch(&op, dir, &after);
+		more = release_batch(&op, dir, &w);
 		more = tlfs_op_end(&op, min(more, 0)) ?: more;
 	} while (more > 0);
 	return more;
@@ -179,15 +244,16 @@ static bool worth_keeping(struct tlfs_op *op, struct inode *inode)
 
 int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
 {
-	struct tlfs_key key = grave_key(dir, name);
-	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
+	u8 buf[GRAVE_ROOM];
 	struct tlfs_grave *g = (struct tlfs_grave *)buf;
+	bool on_tree = false;
 	u64 old = 0;
 	int err;
 
 	if (inode->i_nlink || !worth_keeping(op, inode))
 		return 0;
-	err = test_and_clear_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state) ? 0 : read_grave(op, dir, name, &old);
+	err = test_and_clear_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state) ? 0 :
+									   read_grave(op, dir, name, &old, &on_tree);
 	if (!err && old && old != inode->i_ino)
 		err = release_retired(op, dir->i_sb, old);
 	if (err)
@@ -196,7 +262,7 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 	g->ino = cpu_to_le64(inode->i_ino);
 	g->name_len = cpu_to_le16(name->len);
 	memcpy(g + 1, name->name, name->len);
-	err = tlfs_op_put(op, &key, buf, sizeof(*g) + name->len, true);
+	err = tlfs_grave_delay(op, dir->i_ino, grave_hash(name), buf, sizeof(*g) + name->len, on_tree);
 	if (err)
 		return err;
 	TLFS_I(inode)->retired = true;
@@ -247,25 +313,22 @@ int tlfs_retire(struct inode *inode)
 
 static int drop_graves_of(struct tlfs_op *op, struct inode *dir, u64 ino)
 {
-	struct tlfs_key after = { dir->i_ino, TLFS_GRAVE_KEY - 1, ~0ULL }, key;
-	u8 buf[sizeof(struct tlfs_grave) + TLFS_NAME_LEN];
+	struct grave_walk w = { 0 };
+	u8 buf[GRAVE_ROOM];
+	bool on_tree;
 	u16 size;
+	u64 hash;
 	int err;
 
-	for (;;) {
-		err = tlfs_op_next(op, &after, &key, buf, sizeof(buf), &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != dir->i_ino || key.type != TLFS_GRAVE_KEY)))
-			return 0;
+	while ((err = walk_graves(op, dir, &w, &hash, buf, &size)) > 0) {
+		if (size < sizeof(struct tlfs_grave) || le64_to_cpu(((struct tlfs_grave *)buf)->ino) != ino)
+			continue;
+		err = lookup_grave(op, dir, hash, buf, &size, &on_tree) ?:
+		      tlfs_grave_delay(op, dir->i_ino, hash, NULL, 0, on_tree);
 		if (err)
 			return err;
-		after = key;
-		if (size >= sizeof(struct tlfs_grave) && le64_to_cpu(((struct tlfs_grave *)buf)->ino) == ino) {
-			err = tlfs_op_delete(op, &key);
-			if (err)
-				return err;
-		}
 	}
+	return err;
 }
 
 int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
@@ -287,18 +350,18 @@ int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 
 int tlfs_op_inherit_grave(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
 {
-	struct tlfs_key key = grave_key(dir, name);
 	struct tlfs_inode_item it;
 	struct tlfs_heir h;
+	bool on_tree;
 	u64 ino;
 	int err;
 
 	if (test_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state))
 		return 0;
-	err = read_grave(op, dir, name, &ino);
+	err = read_grave(op, dir, name, &ino, &on_tree);
 	if (err || !ino || tlfs_in_memory(TLFS_BR(dir), ino))
 		return err;
-	err = tlfs_op_delete(op, &key);
+	err = tlfs_grave_delay(op, dir->i_ino, grave_hash(name), NULL, 0, on_tree);
 	if (!err)
 		err = read_retired(op, ino, &it);
 	if (err)
