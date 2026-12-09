@@ -20,6 +20,7 @@ PHASES="extract:tar import:git remove:rm"
 fresh() {
   case $fs in
   tlfs) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" ;;
+  tlfs-full) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs -o noautopolicy "$dev" "$mnt" ;;
   tlfs-nohist) mkfs.tlfs -f "$dev" >/dev/null && mount -t tlfs "$dev" "$mnt" && tlfs policy no-history "$mnt" ;;
   ext4) mkfs.ext4 -qF "$dev" && mount -t ext4 "$dev" "$mnt" ;;
   btrfs) mkfs.btrfs -qf "$dev" >/dev/null && mount -t btrfs "$dev" "$mnt" ;;
@@ -121,7 +122,7 @@ counters() {
 }
 
 for round in 1 2 3 4 5; do
-  for fs in tlfs tlfs-nohist ext4 btrfs; do
+  for fs in tlfs tlfs-full tlfs-nohist ext4 btrfs; do
     measure
   done
 done
