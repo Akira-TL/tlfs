@@ -567,7 +567,7 @@ int tlfs_op_flush_delayed(struct tlfs_op *op)
 			return err;
 		xa_erase(&br->orphans, ino);
 	}
-	err = tlfs_op_delete_evicted(op) ?: tlfs_op_flush_all_dir_index(op);
+	err = tlfs_op_drop_released(op) ?: tlfs_op_delete_evicted(op) ?: tlfs_op_flush_all_dir_index(op);
 	if (err)
 		return err;
 
@@ -599,7 +599,8 @@ int tlfs_flush_all_delayed(struct tlfs_fs *fs)
 	int err = 0;
 
 	xa_for_each(&fs->branches, id, br) {
-		if (xa_empty(&br->delayed) && xa_empty(&br->orphans) && xa_empty(&br->dir_pending))
+		if (xa_empty(&br->delayed) && xa_empty(&br->orphans) && xa_empty(&br->dir_pending) &&
+		    xa_empty(&br->released))
 			continue;
 		tlfs_op_enter(br, &op);
 		err = tlfs_op_leave(&op, tlfs_op_flush_delayed(&op));

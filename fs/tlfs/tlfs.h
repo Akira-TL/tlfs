@@ -114,6 +114,7 @@ struct tlfs_branch {
 	struct mutex names_lock;
 	unsigned int nname_ops;
 	struct xarray orphans;
+	struct xarray released;
 	struct mutex delayed_lock;
 	unsigned int ndelayed;
 	struct xarray bare;
@@ -717,6 +718,8 @@ u32 tlfs_snapshot_count(struct tlfs_fs *fs);
 void tlfs_history_work(struct work_struct *work);
 int tlfs_op_drop_version(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item);
 int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage);
+int tlfs_op_drop_released(struct tlfs_op *op);
+int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage);
 int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born);
 u64 tlfs_history_used(struct tlfs_fs *fs);
 int tlfs_lookup_version(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_version_item *item);

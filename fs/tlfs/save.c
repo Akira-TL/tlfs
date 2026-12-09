@@ -196,7 +196,7 @@ static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
 	err = read_retired(op, ino, &it);
 	if (err)
 		return err == -ENOENT ? 0 : err;
-	return tlfs_op_delete_inode(op, ino, le64_to_cpu(it.lineage), true);
+	return tlfs_op_release_later(op, ino, le64_to_cpu(it.lineage));
 }
 
 static int release_batch(struct tlfs_op *op, struct inode *dir, struct grave_walk *w)

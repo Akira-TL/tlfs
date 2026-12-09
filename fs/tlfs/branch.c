@@ -28,6 +28,7 @@ void tlfs_branch_init(struct tlfs_fs *fs, struct tlfs_branch *br, u64 id)
 	xa_init(&br->name_by_dir);
 	mutex_init(&br->names_lock);
 	xa_init(&br->orphans);
+	xa_init(&br->released);
 	mutex_init(&br->delayed_lock);
 	xa_init(&br->bare);
 	xa_init(&br->maps);
@@ -90,6 +91,7 @@ static void branch_free(struct tlfs_branch *br)
 	xa_destroy(&br->lines_pending);
 	tlfs_delayed_free(br);
 	xa_destroy(&br->orphans);
+	xa_destroy(&br->released);
 	xa_destroy(&br->bare);
 	xa_destroy(&br->maps);
 	if (br->dev)

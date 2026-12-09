@@ -352,6 +352,142 @@ int tlfs_op_drop_lineage(struct tlfs_op *op, u64 lineage)
 	}
 }
 
+#define SPAN_BATCH 64
+#define SPAN_GAP 64
+
+struct span {
+	struct tlfs_op *op;
+	struct xarray *only;
+	bool by_offset;
+	struct xarray *objects;
+	struct xarray *seqs;
+	u64 blocks;
+	unsigned int n;
+	int err;
+	struct tlfs_batch_item batch[SPAN_BATCH];
+};
+
+static int note(struct xarray *set, u64 at)
+{
+	return xa_err(xa_store(set, at, xa_mk_value(1), GFP_NOFS));
+}
+
+static int collect_span(void *arg, const struct tlfs_key *key, const void *data, u16 size)
+{
+	struct span *s = arg;
+	const struct tlfs_version_item *v = data;
+
+	if (!xa_load(s->only, s->by_offset ? key->offset : key->objectid))
+		return 0;
+	if (s->seqs && key->type == TLFS_VERSION_KEY && size == sizeof(*v)) {
+		s->err = (v->history ? note(s->objects, le64_to_cpu(v->history)) : 0) ?:
+			 note(s->seqs, le64_to_cpu(v->seq));
+	} else if (s->seqs) {
+		tlfs_op_count_line_item(s->op, key, size, -1);
+	}
+	if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_problem(key, data, size))
+		s->blocks += le64_to_cpu(((const struct tlfs_zextent *)data)->ext.blocks);
+	s->batch[s->n++] = (struct tlfs_batch_item){ .key = *key, .remove = true };
+	return s->n == SPAN_BATCH || s->err;
+}
+
+static int drop_span(struct span *s, struct tlfs_key after, const struct tlfs_key *end)
+{
+	struct tlfs_op *op = s->op;
+	int err = 0;
+
+	while (!err) {
+		s->n = 0;
+		err = tlfs_tree_range_at(&tlfs_node_ops, op->fs, &op->br->tree.root, &after, end, collect_span, s);
+		if (err == -ENOENT)
+			err = 0;
+		err = err ?: s->err;
+		if (!err && s->n)
+			err = tlfs_op_batch(op, s->batch, s->n);
+		if (s->n < SPAN_BATCH)
+			break;
+		after = s->batch[s->n - 1].key;
+	}
+	return err;
+}
+
+struct span_keys {
+	struct tlfs_key (*after)(u64 first);
+	struct tlfs_key (*end)(u64 end);
+};
+
+static struct tlfs_key object_at(u64 at)
+{
+	return (struct tlfs_key){ at, 0, 0 };
+}
+
+static struct tlfs_key index_after(u64 first)
+{
+	return first ? (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, first - 1 } :
+		       (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY - 1, ~0ULL };
+}
+
+static struct tlfs_key index_end(u64 end)
+{
+	return (struct tlfs_key){ TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, end };
+}
+
+static const struct span_keys objects_span = { object_at, object_at }, index_span = { index_after, index_end };
+
+static int drop_run(struct span *s, const struct span_keys *k, u64 first, u64 end)
+{
+	struct tlfs_key stop = k->end(end);
+
+	return first < end ? drop_span(s, k->after(first), &stop) : 0;
+}
+
+static int drop_set(struct span *s, struct xarray *set, const struct span_keys *k, bool by_offset)
+{
+	u64 first = 0, end = 0;
+	unsigned long at;
+	int err = 0;
+	void *v;
+
+	s->only = set;
+	s->by_offset = by_offset;
+	xa_for_each(set, at, v) {
+		if (at > end + SPAN_GAP || first == end) {
+			err = drop_run(s, k, first, end);
+			if (err)
+				break;
+			first = at;
+		}
+		end = at + 1;
+	}
+	err = err ?: drop_run(s, k, first, end);
+	xa_destroy(set);
+	return err;
+}
+
+int tlfs_op_drop_released(struct tlfs_op *op)
+{
+	struct xarray objects, seqs;
+	struct span *s;
+	int err;
+
+	if (xa_empty(&op->br->released))
+		return 0;
+	s = kzalloc(sizeof(*s), GFP_NOFS);
+	if (!s)
+		return -ENOMEM;
+	xa_init(&objects);
+	xa_init(&seqs);
+	*s = (struct span){ .op = op, .objects = &objects, .seqs = &seqs };
+	err = drop_set(s, &op->br->released, &objects_span, false);
+	s->seqs = NULL;
+	err = err ?: drop_set(s, &objects, &objects_span, false) ?: drop_set(s, &seqs, &index_span, true);
+	tlfs_br_add(op->br, &op->br->history_blocks, -s->blocks);
+	xa_destroy(&objects);
+	xa_destroy(&seqs);
+	kfree(s);
+	return err;
+}
+
 static int restamp(struct tlfs_op *op, u64 ino, u64 born)
 {
 	struct tlfs_key after = { ino, TLFS_EXTENT_KEY - 1, ~0ULL }, key;

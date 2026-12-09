@@ -588,18 +588,29 @@ int tlfs_op_drop_orphan(struct tlfs_op *op, u64 ino)
 }
 
 #define DELETE_BATCH 64
+#define RUN_GAP 64
 
 struct inode_items {
+	struct xarray *only;
 	u64 blocks;
 	unsigned int n;
 	bool inode;
 	struct tlfs_batch_item batch[DELETE_BATCH];
 };
 
+static bool evicted_in(struct xarray *orphans, u64 ino)
+{
+	void *v = xa_load(orphans, ino);
+
+	return v && xa_to_value(v) == TLFS_ORPHAN_EVICTED;
+}
+
 static int collect_item(void *arg, const struct tlfs_key *key, const void *data, u16 size)
 {
 	struct inode_items *it = arg;
 
+	if (it->only && !evicted_in(it->only, key->objectid))
+		return 0;
 	if (key->type == TLFS_EXTENT_KEY && !tlfs_extent_problem(key, data, size))
 		it->blocks += le64_to_cpu(((const struct tlfs_zextent *)data)->ext.blocks);
 	it->inode |= key->type == TLFS_INODE_KEY;
@@ -647,9 +658,7 @@ int tlfs_op_delete_inode(struct tlfs_op *op, u64 ino, u64 lineage, bool history)
 
 bool tlfs_evicted(struct tlfs_branch *br, u64 ino)
 {
-	void *v = xa_load(&br->orphans, ino);
-
-	return v && xa_to_value(v) == TLFS_ORPHAN_EVICTED;
+	return evicted_in(&br->orphans, ino);
 }
 
 static int delete_run(struct tlfs_op *op, u64 first, u64 end, struct inode_items *it)
@@ -657,7 +666,8 @@ static int delete_run(struct tlfs_op *op, u64 first, u64 end, struct inode_items
 	int err = first < end ? delete_range(op, first, end, it) : 0;
 
 	for (; !err && first < end; first++)
-		xa_erase(&op->br->orphans, first);
+		if (evicted_in(&op->br->orphans, first))
+			xa_erase(&op->br->orphans, first);
 	return err;
 }
 
@@ -671,10 +681,11 @@ int tlfs_op_delete_evicted(struct tlfs_op *op)
 
 	if (!it)
 		return -ENOMEM;
+	it->only = &op->br->orphans;
 	xa_for_each(&op->br->orphans, ino, v) {
 		if (xa_to_value(v) != TLFS_ORPHAN_EVICTED)
 			continue;
-		if (ino != end) {
+		if (ino > end + RUN_GAP || first == end) {
 			err = delete_run(op, first, end, it);
 			if (err)
 				break;
@@ -683,8 +694,27 @@ int tlfs_op_delete_evicted(struct tlfs_op *op)
 		end = ino + 1;
 	}
 	err = err ?: delete_run(op, first, end, it);
+	if (!err)
+		tlfs_br_add(op->br, &op->br->history_blocks, -it->blocks);
 	kfree(it);
 	return err;
+}
+
+int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
+{
+	int err = tlfs_op_drop_orphan(op, ino);
+
+	if (!err)
+		err = xa_err(xa_store(&op->br->orphans, ino, xa_mk_value(TLFS_ORPHAN_EVICTED), GFP_NOFS));
+	if (!err && lineage)
+		err = xa_err(xa_store(&op->br->released, lineage, xa_mk_value(1), GFP_NOFS));
+	if (err)
+		return err;
+	tlfs_delayed_forget(op->br, ino);
+	tlfs_br_add(op->br, &op->br->inode_count, -1);
+	op->changed = true;
+	tlfs_defer(op->fs, 4 * (sizeof(struct tlfs_item) + sizeof(struct tlfs_inode_item)));
+	return 0;
 }
 
 static bool can_defer(struct tlfs_branch *br, struct inode *inode)
