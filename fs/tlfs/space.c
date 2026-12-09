@@ -144,7 +144,7 @@ static int load_suspects(struct tlfs_fs *fs)
 
 static void set_reserve(struct tlfs_fs *fs)
 {
-	fs->reserve_blocks = min(max_t(u64, 256, fs->total_blocks / 64), fs->total_blocks / 2);
+	fs->reserve_blocks = min(max_t(u64, 256 * fs->node_blocks, fs->total_blocks / 64), fs->total_blocks / 2);
 }
 
 static int read_raw(void *ctx, u64 bnr, void *buf)
@@ -685,9 +685,9 @@ bool tlfs_defer_full(struct tlfs_fs *fs)
 
 bool tlfs_space_tight(struct tlfs_fs *fs)
 {
-	u64 r = fs->reserve_blocks;
+	u64 r = fs->reserve_blocks, free = READ_ONCE(fs->free_blocks);
 
-	return READ_ONCE(fs->free_blocks) < r / 2 && READ_ONCE(fs->pinned_count) >= max_t(u64, r / 16, 16);
+	return free < r / 4 || (free < r / 2 && READ_ONCE(fs->pinned_count) >= max_t(u64, r / 16, 16));
 }
 
 int tlfs_meta_space(struct tlfs_fs *fs)
