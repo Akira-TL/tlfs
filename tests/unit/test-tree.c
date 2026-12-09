@@ -575,6 +575,44 @@ static void deep_batches(int t)
 	deep = false;
 }
 
+static void leaf_use(u64 bnr, unsigned long *leaves, unsigned long *used)
+{
+	const u8 *block = s.mem[bnr];
+	unsigned int n = tlfs_node_nritems(block);
+
+	if (tlfs_node_level(block)) {
+		for (unsigned int i = 0; i < n; i++)
+			leaf_use(tlfs_node_child(block, i), leaves, used);
+		return;
+	}
+	++*leaves;
+	for (unsigned int i = 0; i < n; i++) {
+		u16 size;
+
+		tlfs_item_data(block, i, &size);
+		*used += sizeof(struct tlfs_item) + size;
+	}
+}
+
+static unsigned int random_fill(int t)
+{
+	unsigned long leaves = 0, used = 0;
+
+	assert(tlfs_tree_drop(&tx_ops, NULL, &roots[t]) == 0);
+	assert(tlfs_tree_create(&tx_ops, NULL, s.generation, (u64)t + 1, &roots[t]) == 0);
+	models[t].n = 0;
+	for (int i = 1; models[t].n < MAX_ITEMS / 2; i++) {
+		do_put(t, true);
+		if (i % 64 == 0)
+			commit();
+	}
+	commit();
+	check_structure();
+	check_contents(t);
+	leaf_use(roots[t].bnr, &leaves, &used);
+	return (unsigned int)(used * 1000 / (leaves * TLFS_LEAF_SPACE));
+}
+
 static void do_clone(int from, int to)
 {
 	if (from == to)
@@ -658,6 +696,10 @@ int main(int argc, char **argv)
 		check_contents(t);
 	deep_batches(2);
 	printf("test-tree: put-only batches on a tree of %u levels, %u items\n", roots[2].level + 1, models[2].n);
+	unsigned int fill = random_fill(2);
+
+	assert(fill >= 750);
+	printf("test-tree: leaves %u.%u%% full after inserts in random order\n", fill / 10, fill % 10);
 	while (models[0].n < 5000)
 		do_put(0, false);
 	do_clone(0, 1);
