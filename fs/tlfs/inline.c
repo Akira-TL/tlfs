@@ -75,14 +75,17 @@ int tlfs_op_drop_inline(struct tlfs_op *op, u64 oid)
 
 int tlfs_op_put_inline(struct tlfs_op *op, u64 oid, const void *data, u16 len, u64 born)
 {
-	struct tlfs_key key = { oid, TLFS_INLINE_KEY, TLFS_INLINE_BORN };
+	struct tlfs_batch_item items[INLINE_CHUNKS + 1];
 	__le64 b = cpu_to_le64(born);
+	unsigned int n = 0;
 	u16 done;
-	int err = tlfs_op_put(op, &key, &b, sizeof(b), true);
 
-	for (done = 0, key.offset = 0; !err && done < len; done += TLFS_INLINE_CHUNK, key.offset++)
-		err = tlfs_op_put(op, &key, data + done, min_t(u16, len - done, TLFS_INLINE_CHUNK), true);
-	return err;
+	for (done = 0; done < len; done += TLFS_INLINE_CHUNK, n++)
+		items[n] = (struct tlfs_batch_item){ .key = { oid, TLFS_INLINE_KEY, n }, .data = data + done,
+						     .size = min_t(u16, len - done, TLFS_INLINE_CHUNK) };
+	items[n++] = (struct tlfs_batch_item){ .key = { oid, TLFS_INLINE_KEY, TLFS_INLINE_BORN }, .data = &b,
+					       .size = sizeof(b) };
+	return tlfs_op_batch(op, items, n);
 }
 
 static int with_buffer(struct tlfs_op *op, u64 oid, int (*fn)(struct tlfs_op *op, void *buf, int len, u64 born,

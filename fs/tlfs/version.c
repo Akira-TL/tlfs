@@ -112,16 +112,6 @@ int tlfs_op_put_lineage(struct tlfs_op *op, u64 lineage, u64 owner, u64 born)
 	return tlfs_op_put(op, &key, &li, sizeof(li), true);
 }
 
-static int ensure_lineage(struct tlfs_op *op, struct inode *inode, u64 seq)
-{
-	struct tlfs_inode *ti = TLFS_I(inode);
-
-	if (ti->lineage)
-		return 0;
-	ti->lineage = tlfs_new_oid(op->fs);
-	return tlfs_op_put_lineage(op, ti->lineage, inode->i_ino, seq);
-}
-
 static int put_index(struct tlfs_op *op, u64 lineage, u64 version, u64 seq)
 {
 	struct tlfs_key key = { TLFS_HISTORY_OBJECTID, TLFS_HISTORY_KEY, seq };
@@ -146,10 +136,12 @@ static int put_version(struct tlfs_op *op, struct inode *inode, u64 group, const
 	struct tlfs_version_item item;
 	struct tlfs_key key;
 	u64 history, seq = tlfs_new_seq(fs);
-	int err = ensure_lineage(op, inode, seq);
+	bool fresh = !ti->lineage;
+	struct tlfs_lineage_item li = { cpu_to_le64(inode->i_ino), cpu_to_le64(seq) };
+	int err;
 
-	if (err)
-		return err;
+	if (fresh)
+		ti->lineage = tlfs_new_oid(fs);
 	history = tlfs_new_oid(fs);
 	memset(&item, 0, sizeof(item));
 	item.size = cpu_to_le64(i_size_read(inode));
@@ -163,7 +155,12 @@ static int put_version(struct tlfs_op *op, struct inode *inode, u64 group, const
 	item.seq = cpu_to_le64(seq);
 	item.group = cpu_to_le64(group);
 	key = (struct tlfs_key){ ti->lineage, TLFS_VERSION_KEY, ti->versions + 1 };
-	err = tlfs_op_put(op, &key, &item, sizeof(item), false);
+	if (fresh)
+		err = tlfs_op_batch(op, (struct tlfs_batch_item[]){
+			{ .key = key, .data = &item, .size = sizeof(item) },
+			{ .key = { ti->lineage, TLFS_LINEAGE_KEY, 0 }, .data = &li, .size = sizeof(li) } }, 2);
+	else
+		err = tlfs_op_put(op, &key, &item, sizeof(item), false);
 	if (!err)
 		err = put_index(op, ti->lineage, ti->versions + 1, seq);
 	if (err)
