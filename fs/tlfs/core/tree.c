@@ -34,7 +34,8 @@ struct change {
 	bool done;
 	bool empty;
 	bool split;
-	bool pushed;
+	bool key_gone;
+	bool narrowed;
 	u64 right;
 	struct tlfs_key right_first;
 };
@@ -508,21 +509,33 @@ static void leaf_remove(void *block, unsigned int slot)
 	hdr(block)->nritems = cpu_to_le16(n - 1);
 }
 
-static void leaf_insert(void *block, unsigned int slot, const struct request *rq)
+static void leaf_insert_run(void *block, unsigned int slot, const struct entry *e, unsigned int k)
 {
 	struct tlfs_item *it = leaf_items(block);
-	unsigned int n = tlfs_node_nritems(block), end = leaf_data_end(block), i;
+	unsigned int n = tlfs_node_nritems(block), end = leaf_data_end(block), bytes = 0, i;
 	unsigned int top = slot < n ? le16_to_cpu(it[slot].offset) + le16_to_cpu(it[slot].size) : end;
 
-	memmove((u8 *)block + end - rq->size, (u8 *)block + end, top - end);
+	for (i = 0; i < k; i++)
+		bytes += e[i].size;
+	memmove((u8 *)block + end - bytes, (u8 *)block + end, top - end);
 	for (i = slot; i < n; i++)
-		it[i].offset = cpu_to_le16(le16_to_cpu(it[i].offset) - rq->size);
-	memmove(it + slot + 1, it + slot, (n - slot) * sizeof(*it));
-	tlfs_key_to_disk(&it[slot].key, rq->key);
-	it[slot].offset = cpu_to_le16(top - rq->size);
-	it[slot].size = cpu_to_le16(rq->size);
-	memcpy((u8 *)block + top - rq->size, rq->data, rq->size);
-	hdr(block)->nritems = cpu_to_le16(n + 1);
+		it[i].offset = cpu_to_le16(le16_to_cpu(it[i].offset) - bytes);
+	memmove(it + slot + k, it + slot, (n - slot) * sizeof(*it));
+	for (i = 0; i < k; i++) {
+		top -= e[i].size;
+		tlfs_key_to_disk(&it[slot + i].key, &e[i].key);
+		it[slot + i].offset = cpu_to_le16(top);
+		it[slot + i].size = cpu_to_le16(e[i].size);
+		memcpy((u8 *)block + top, e[i].data, e[i].size);
+	}
+	hdr(block)->nritems = cpu_to_le16(n + k);
+}
+
+static void leaf_insert(void *block, unsigned int slot, const struct request *rq)
+{
+	struct entry e = { *rq->key, rq->size, rq->data };
+
+	leaf_insert_run(block, slot, &e, 1);
 }
 
 static unsigned int share(const struct leaf *l, unsigned int have, bool front)
@@ -572,8 +585,7 @@ static int open_sibling(const struct tx *tx, const struct frame *up, unsigned in
 
 static int push(const struct tx *tx, const struct frame *up, const struct leaf *l, bool left, unsigned int *moved)
 {
-	unsigned int slot = left ? up->slot - 1 : up->slot + 1, n, i;
-	struct tlfs_key first;
+	unsigned int slot = left ? up->slot - 1 : up->slot + 1;
 	void *block, *handle;
 	int got;
 
@@ -583,16 +595,11 @@ static int push(const struct tx *tx, const struct frame *up, const struct leaf *
 	if (got <= 0)
 		return got;
 	*moved = (unsigned int)got;
-	n = tlfs_node_nritems(block);
-	for (i = 0; i < *moved; i++) {
-		const struct entry *e = &l->e[left ? i : l->n - *moved + i];
-		struct request rq = { .key = &e->key, .data = e->data, .size = e->size };
-
-		leaf_insert(block, left ? n + i : i, &rq);
-	}
-	if (!left) {
-		first_key(block, &first);
-		ptr_set(up->block, slot, &first, tlfs_node_child(up->block, slot), tx->generation);
+	if (left) {
+		leaf_insert_run(block, tlfs_node_nritems(block), l->e, *moved);
+	} else {
+		leaf_insert_run(block, 0, l->e + l->n - *moved, *moved);
+		ptr_set(up->block, slot, &l->e[l->n - *moved].key, tlfs_node_child(up->block, slot), tx->generation);
 	}
 	tx->ops->put(tx->ctx, handle);
 	unlock_node(tx, tlfs_node_child(up->block, slot), 0, TLFS_LOCK_SIBLING);
@@ -600,7 +607,7 @@ static int push(const struct tx *tx, const struct frame *up, const struct leaf *
 }
 
 static int push_aside(const struct tx *tx, const struct frame *up, void *block, const struct leaf *l,
-		      struct change *out)
+		      unsigned int slot, struct change *out)
 {
 	unsigned int left = 0, right = 0;
 	int err;
@@ -616,7 +623,10 @@ static int push_aside(const struct tx *tx, const struct frame *up, void *block, 
 	first_key(block, &out->first);
 	out->empty = false;
 	out->split = false;
-	out->pushed = true;
+	out->key_gone = slot < left;
+	out->narrowed = right != 0;
+	if (right)
+		out->right_first = l->e[l->n - right].key;
 	return 1;
 }
 
@@ -634,7 +644,7 @@ static int leaf_split_insert(const struct tx *tx, const struct frame *up, void *
 	memmove(l->e + slot + 1, l->e + slot, (l->n - slot) * sizeof(l->e[0]));
 	l->e[slot] = (struct entry){ *rq->key, rq->size, rq->data };
 	l->n++;
-	err = push_aside(tx, up, block, l, out);
+	err = push_aside(tx, up, block, l, slot, out);
 	if (!err)
 		err = store_leaf(tx, block, l, slot, out);
 	tlfs_free(l);
@@ -897,10 +907,11 @@ static int apply(const struct tx *tx, struct frame *up, u64 bnr, unsigned int le
 			release_up(tx, up);
 	}
 	if (level == 0) {
-		out->pushed = false;
+		out->key_gone = false;
+		out->narrowed = false;
 		err = leaf_apply(tx, up, me.block, rq, out);
-		if (!err && !out->split && !out->pushed)
-			err = leaf_batch(tx, me.block, rq, hi, out);
+		if (!err && !out->split && !out->key_gone)
+			err = leaf_batch(tx, me.block, rq, out->narrowed ? &out->right_first : hi, out);
 		goto out;
 	}
 	miss = tlfs_node_search(me.block, rq->key, &me.slot);
