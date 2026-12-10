@@ -700,6 +700,10 @@ int main(int argc, char **argv)
 
 	assert(fill >= 750);
 	printf("test-tree: leaves %u.%u%% full after inserts in random order\n", fill / 10, fill % 10);
+	static u8 big[TLFS_MAX_ITEM + 1];
+	struct tlfs_batch_item two[2] = { { { 1, 1, 0 }, big, 4, false }, { { 1, 1, 1 }, big, sizeof(big), false } };
+
+	assert(tlfs_tree_batch(&tx_ops, NULL, s.generation, &roots[2], two, 2) == -E2BIG);
 	while (models[0].n < 5000)
 		do_put(0, false);
 	do_clone(0, 1);

@@ -1100,16 +1100,17 @@ int tlfs_tree_batch(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, st
 	unsigned int i, puts;
 	int err = 0;
 
-	for (i = 1; i < n; i++)
-		if (tlfs_key_cmp(&items[i - 1].key, &items[i].key) >= 0)
+	for (i = 0; i < n; i++) {
+		if (i && tlfs_key_cmp(&items[i - 1].key, &items[i].key) >= 0)
 			return -EINVAL;
+		if (!items[i].remove && items[i].size > TLFS_MAX_ITEM)
+			return -E2BIG;
+	}
 	for (puts = n; puts > 0 && !items[puts - 1].remove; puts--)
 		;
 	for (i = 0; !err && i < n; i++) {
 		struct request rq = item_request(&items[i]);
 
-		if (rq.op != OP_DELETE && rq.size > TLFS_MAX_ITEM)
-			return -E2BIG;
 		rq.rest = items + i + 1;
 		rq.nrest = n - i - 1;
 		rq.puts = i >= puts;
