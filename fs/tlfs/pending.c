@@ -137,7 +137,8 @@ int tlfs_dir_drop_index(struct tlfs_op *op, u64 dir, u64 seq)
 	} else {
 		pd = pending_of(op->br, dir);
 		err = pd ? xa_err(xa_store(&pd->dropped, seq, xa_mk_value(1), GFP_NOFS)) : -ENOMEM;
-		err = pd ? account(op, dir, pd, err, DROP_BYTES) : err;
+		if (pd)
+			err = account(op, dir, pd, err, DROP_BYTES);
 	}
 	mutex_unlock(&op->br->pending_lock);
 	return err;
