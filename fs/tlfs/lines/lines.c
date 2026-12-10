@@ -630,9 +630,22 @@ void tlfs_free_plan(struct tlfs_plan *p)
 	kvfree(p->hunks);
 }
 
+static u64 lined_before(struct tlfs_branch *br, u64 lineage, u64 v)
+{
+	struct tlfs_version_item item;
+	u64 from;
+
+	for (from = v - 1; from > 0; from--) {
+		if (tlfs_lookup_version(br, lineage, from, &item))
+			return 0;
+		if (le64_to_cpu(item.flags) & TLFS_VERSION_LINES)
+			return from;
+	}
+	return 0;
+}
+
 static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct tlfs_plan *p)
 {
-	struct tlfs_version_item prev;
 	int err;
 
 	memset(p, 0, sizeof(*p));
@@ -651,11 +664,12 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct t
 	if (err)
 		return err;
 	p->text = true;
-	if (v < 2 || tlfs_lookup_version(TLFS_BR(inode), lineage, v - 1, &prev) ||
-	    !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES))
+	p->from = v > 1 ? lined_before(TLFS_BR(inode), lineage, v) : 0;
+	if (!p->from)
 		return 0;
+	p->gap = p->from != v - 1;
 	p->trims = READ_ONCE(TLFS_BR(inode)->line_trims);
-	err = tlfs_load_order(TLFS_BR(inode), NULL, lineage, v - 1, &p->o);
+	err = tlfs_load_order(TLFS_BR(inode), NULL, lineage, p->from, &p->o);
 	if (!err)
 		err = tlfs_fill_lines(TLFS_BR(inode), lineage, &p->o);
 	if (!err)
@@ -682,8 +696,13 @@ int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan 
 		struct tlfs_hunk cur = h < p->nhunks && p->prev ? p->hunks[h] :
 				  (struct tlfs_hunk){ p->prev ? p->o.n : 0, 0, p->prev ? p->t.n : 0, p->prev ? 0 : p->t.n };
 
-		while (p->prev && oi < cur.old_pos)
-			ids[ni++] = p->o.rec[oi++];
+		for (; !err && p->prev && oi < cur.old_pos; oi++, ni++) {
+			if (p->gap)
+				err = write_line(op, lineage, st, p->o.line_id[oi], p->t.buf + p->t.start[ni], p->t.size[ni],
+						 &ids[ni]);
+			else
+				ids[ni] = p->o.rec[oi];
+		}
 		for (i = 0; !err && i < cur.ins; i++) {
 			u32 line = i < cur.del ? p->o.line_id[cur.old_pos + i] : (u32)le64_to_cpu(st->next_line);
 			u32 at = cur.new_pos + i;
@@ -695,7 +714,7 @@ int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan 
 		oi += cur.del;
 		cost += cur.ins + 3;
 	}
-	if (!err && p->prev && le64_to_cpu(st->since_checkpoint) + cost <= p->t.n) {
+	if (!err && p->prev && !p->gap && le64_to_cpu(st->since_checkpoint) + cost <= p->t.n) {
 		w.kind = TLFS_LINEVER_DELTA;
 		for (h = 0; !err && h < p->nhunks; h++)
 			err = w_hunk(&w, p->hunks[h].new_pos, p->hunks[h].del, ids + p->hunks[h].new_pos,
@@ -721,9 +740,9 @@ static bool owns(struct tlfs_op *op, u64 lineage, u64 ino)
 	return !tlfs_op_lookup_item(op, &key, &li, sizeof(li)) && le64_to_cpu(li.owner) == ino;
 }
 
-static bool plan_stale(struct tlfs_op *op, u64 lineage, u64 v, const struct tlfs_plan *p)
+static bool plan_stale(struct tlfs_op *op, u64 lineage, const struct tlfs_plan *p)
 {
-	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v - 1 };
+	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, p->from };
 	struct tlfs_version_item prev;
 
 	return READ_ONCE(op->br->line_trims) != p->trims || tlfs_op_lookup_item(op, &key, &prev, sizeof(prev)) ||
@@ -757,7 +776,7 @@ static int convert_one(struct inode *inode, u64 v)
 	err = tlfs_op_lookup_item(&op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, v }, &item, sizeof(item));
 	if (!err && (le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		goto out;
-	if (!err && p.prev && plan_stale(&op, lineage, v, &p))
+	if (!err && p.prev && plan_stale(&op, lineage, &p))
 		p.prev = false;
 	if (!err)
 		err = tlfs_line_state_read(TLFS_BR(inode), &op, lineage, &st);

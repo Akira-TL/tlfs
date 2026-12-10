@@ -61,7 +61,19 @@ static int map_lines(struct merge *m)
 
 static bool kept(struct merge *m, u32 i)
 {
-	return m->at[i] >= 0 && m->c->rec[m->at[i]] == m->b->rec[i];
+	s32 at = m->at[i];
+
+	return at >= 0 && (m->c->rec[at] == m->b->rec[i] || m->c->hash[at] == m->b->hash[i]);
+}
+
+static bool shares_ids(const struct merge *m)
+{
+	u32 i;
+
+	for (i = 0; i < m->b->n; i++)
+		if (m->at[i] >= 0)
+			return true;
+	return !m->b->n || !m->c->n;
 }
 
 static u32 next_after(struct merge *m, u32 gap)
@@ -281,14 +293,17 @@ int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, str
 	char *text = NULL;
 	u32 i, oi = 0;
 	int err = map_lines(&m);
+	bool shared = !err && shares_ids(&m);
 
 	for (i = 0; !err && i < f->req.nranges; i++) {
 		const struct tlfs_edit_range *r = &f->ranges[i];
 
 		if (r->start < oi || r->start > base->n || r->count > base->n - r->start)
 			err = r->start < oi ? -EINVAL : -ERANGE;
-		else
+		else if (shared)
 			err = merge_range(br, lineage, &m, f, r);
+		else
+			err = add_conflict(br, lineage, &m, f, r, TLFS_CONFLICT_CONFLICT);
 		oi = r->start + r->count;
 	}
 	if (!err) {

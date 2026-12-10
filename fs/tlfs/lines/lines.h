@@ -41,8 +41,10 @@ struct tlfs_plan {
 	struct tlfs_hunk *hunks;
 	u32 nhunks;
 	u64 trims;
+	u64 from;
 	bool text;
 	bool prev;
+	bool gap;
 };
 
 struct tlfs_conflict_rec {
