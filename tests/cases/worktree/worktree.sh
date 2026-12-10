@@ -65,6 +65,9 @@ exec 4<&-
 tlfs branch delete "$(name_of "$ub")" . || fail "deleting the kept branch failed"
 tlfs-test as 1000 tlfs worktree add src uwt >/tmp/uwt || fail "a user could not add a second worktree"
 ub=$(branch_of /tmp/uwt)
+tlfs-test as 2000 tlfs worktree remove --delete-branch uwt 2>/dev/null &&
+	fail "another user deleted the branch of a worktree"
+[ -e uwt ] && [ -n "$(name_of "$ub")" ] || fail "the worktree or its branch went with another user's request"
 tlfs-test as 1000 tlfs worktree remove --delete-branch uwt || fail "a user could not remove a worktree with its branch"
 [ -e uwt ] && fail "the worktree removed with its branch is still there"
 [ -z "$(name_of "$ub")" ] || fail "the branch of the removed worktree is still there"

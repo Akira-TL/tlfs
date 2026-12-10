@@ -202,6 +202,10 @@ static int remove(struct file *file, struct tlfs_worktree_arg *arg)
 		err = IS_ERR(link) ? PTR_ERR(link) : TLFS_I(link)->worktree ? 0 : -ENOTDIR;
 	}
 	if (!err)
+		err = tlfs_may_unlink(file_mnt_idmap(file), dir, link);
+	if (!err && (arg->flags & TLFS_WORKTREE_DELETE_BRANCH) && !inode_owner_or_capable(file_mnt_idmap(file), link))
+		err = -EPERM;
+	if (!err)
 		err = tlfs_op_begin(TLFS_BR(dir), &op);
 	if (!err) {
 		key = link_key(ino);
