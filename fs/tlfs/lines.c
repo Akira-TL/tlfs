@@ -1383,10 +1383,17 @@ static int edit_fetch(struct tlfs_edit_job *f)
 	if (!f->text)
 		return -ENOMEM;
 	for (i = 0; i < f->req.nranges; i++) {
-		if (copy_from_user(f->text + at, u64_to_user_ptr(f->ranges[i].text), f->ranges[i].len))
+		const char *t = f->text + at;
+		u32 len = f->ranges[i].len, lines = 0, k;
+
+		if (copy_from_user(f->text + at, u64_to_user_ptr(f->ranges[i].text), len))
 			return -EFAULT;
+		for (k = 0; k < len; k++)
+			lines += t[k] == '\n';
+		if (lines != f->ranges[i].lines || (len && t[len - 1] != '\n'))
+			return -EINVAL;
 		f->ranges[i].text = at;
-		at += f->ranges[i].len;
+		at += len;
 	}
 	return 0;
 }

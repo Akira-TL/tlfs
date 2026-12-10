@@ -10,11 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <linux/falloc.h>
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
 #include <linux/fsverity.h>
+#include <tlfs/ioctl.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1049,6 +1051,21 @@ static int cmd_xattr(int argc, char **argv)
 	return 0;
 }
 
+static int bad_edit(const char *path, const char *base)
+{
+	static const char text[] = "x\n";
+	struct tlfs_edit_range r = { .start = 5, .count = 5, .lines = 5, .len = sizeof(text) - 1,
+				     .text = (uintptr_t)text };
+	struct tlfs_edit_file file = { .fd = open(path, O_RDWR), .base = strtoull(base, NULL, 0), .nranges = 1,
+				       .ranges = (uintptr_t)&r };
+	struct tlfs_edit_arg arg = { .files = (uintptr_t)&file, .nfiles = 1 };
+
+	if (file.fd < 0 || !ioctl(file.fd, TLFS_IOC_EDIT, &arg))
+		return 1;
+	printf("%s\n", strerror(errno));
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && strstr(argv[1], "xattr"))
@@ -1105,10 +1122,13 @@ int main(int argc, char **argv)
 		return race(argc, argv);
 	if (argc == 4 && !strcmp(argv[1], "mapwrite"))
 		return map_write(argc, argv);
+	if (argc == 4 && !strcmp(argv[1], "bad-edit"))
+		return bad_edit(argv[2], argv[3]);
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"
 			"       tlfs-test many DIR N\n"
 			"       tlfs-test race DIR N SECONDS\n"
 			"       tlfs-test mapwrite FILE SECONDS\n"
+			"       tlfs-test bad-edit FILE BASE\n"
 			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
 			"       tlfs-test copy-direct SRC DST\n"
 			"       tlfs-test stress DIR PROCS SECONDS\n"

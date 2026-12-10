@@ -33,6 +33,7 @@ expect_eq "$(err a 3 5 2 /tmp/x a 3 6 1 /tmp/x)" "Invalid argument" "overlapping
 expect_eq "$(err b 2 1 1 /tmp/x a 9 1 1 /tmp/x)" "Stale file handle" "one bad base in a group"
 expect_eq "$(tlfs log b | wc -l)" "2" "no new version after a failed group"
 expect_eq "$(head -1 b)" "b1" "content after a failed group"
+expect_eq "$(tlfs-test bad-edit a 1)" "Invalid argument" "line count that does not match the text, on a stale base"
 
 tlfs edit a 3 1 1 /tmp/y b 2 1 1 /tmp/x >/dev/null || fail "edit before crash failed"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
