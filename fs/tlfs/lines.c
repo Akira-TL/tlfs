@@ -2152,8 +2152,7 @@ static int job_from_text(struct tlfs_edit_job *f, u64 version, struct tlfs_text 
 
 static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *arg)
 {
-	struct super_block *sb = file_inode(file)->i_sb;
-	struct tlfs_fs *fs = TLFS_FS(sb);
+	struct tlfs_fs *fs = TLFS_FS(file_inode(file)->i_sb);
 	size_t room = sizeof(struct tlfs_group) + TLFS_GROUP_FILES * sizeof(struct tlfs_group_file) + TLFS_GROUP_AGENT;
 	struct tlfs_key key = { TLFS_GROUP_OBJECTID, TLFS_GROUP_KEY, group };
 	struct tlfs_group *g = kmalloc(room, GFP_KERNEL);
@@ -2190,9 +2189,7 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 	}
 	if (!err) {
 		sort(jobs, n, sizeof(*jobs), by_ino, swap_files);
-		sb_start_write(sb);
 		err = edit_run(fs, jobs, n, "", 0, &arg->group);
-		sb_end_write(sb);
 	}
 	for (i = 0; !err && i < n; i++) {
 		u32 c;
@@ -2259,7 +2256,11 @@ long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg)
 			mnt_drop_write_file(file);
 		}
 	} else if (arg.kind == TLFS_REVERT_GROUP) {
-		err = revert_group(file, arg.target, &arg);
+		err = mnt_want_write_file(file);
+		if (!err) {
+			err = revert_group(file, arg.target, &arg);
+			mnt_drop_write_file(file);
+		}
 	} else if (arg.kind == TLFS_REVERT_DIR) {
 		err = tlfs_revert_dir(file, by, arg.target, &at, &arg);
 	} else {
