@@ -27,6 +27,8 @@ expect_eq "$(policy p)" "full" "parent that also holds an older directory"
 echo a >"$MNT/p/b/x" && echo b >"$MNT/p/b/x" || fail "saving in an automatic directory failed"
 expect_eq "$(saves "$MNT/p/b/x")" "0" "versions inside an automatic directory"
 expect_eq "$(dirs)" "/p/b /p/c /p/d " "automatic directories listed"
+expect_eq "$(tlfs-test as 1000 tlfs policy --auto "$MNT" | wc -l)" "0" \
+	"automatic entries of root listed to another user"
 tlfs policy full "$MNT/p/c" || fail "setting full on c failed"
 expect_eq "$(policy p/c)" "full set-here" "a person overrides an automatic choice"
 rm -r "$MNT/p/d" || fail "removing d failed"

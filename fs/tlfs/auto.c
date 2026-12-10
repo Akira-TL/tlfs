@@ -149,9 +149,21 @@ void tlfs_auto_close(struct tlfs_fs *fs)
 	flush_work(&fs->advice_work);
 }
 
+static bool visible(struct tlfs_branch *br, u64 ino)
+{
+	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
+	struct tlfs_inode_item it;
+	u16 size;
+
+	return capable(CAP_SYS_ADMIN) ||
+	       (!tlfs_br_lookup(br, &key, &it, sizeof(it), &size) &&
+		uid_eq(current_fsuid(), make_kuid(&init_user_ns, le32_to_cpu(it.uid))));
+}
+
 long tlfs_auto_ioctl(struct file *file, struct tlfs_auto_arg __user *uarg)
 {
 	struct tlfs_key after = { TLFS_AUTO_OBJECTID, TLFS_AUTO_KEY, 0 }, key;
+	struct tlfs_branch *br = TLFS_BR(file_inode(file));
 	struct tlfs_auto_arg *arg = kzalloc(sizeof(*arg), GFP_KERNEL);
 	u8 *item = kmalloc(TLFS_AUTO_PATH_MAX + 1, GFP_KERNEL);
 	u16 size;
@@ -159,10 +171,14 @@ long tlfs_auto_ioctl(struct file *file, struct tlfs_auto_arg __user *uarg)
 
 	if (!err && get_user(after.offset, &uarg->ino))
 		err = -EFAULT;
-	if (!err)
-		err = tlfs_br_next(TLFS_BR(file_inode(file)), &after, &key, item, TLFS_AUTO_PATH_MAX + 1, &size);
-	if (!err && (key.objectid != TLFS_AUTO_OBJECTID || key.type != TLFS_AUTO_KEY))
-		err = -ENOENT;
+	while (!err) {
+		err = tlfs_br_next(br, &after, &key, item, TLFS_AUTO_PATH_MAX + 1, &size);
+		if (!err && (key.objectid != TLFS_AUTO_OBJECTID || key.type != TLFS_AUTO_KEY))
+			err = -ENOENT;
+		if (err || visible(br, key.offset))
+			break;
+		after = key;
+	}
 	if (!err && !size)
 		err = -EUCLEAN;
 	if (!err) {
