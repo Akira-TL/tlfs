@@ -28,6 +28,7 @@ seq 1 5 | sed 's/^/g/' >g1 && seq 1 5 | sed 's/^/h/' >g2 && settle || fail "setu
 printf 'X\n' >/tmp/x && printf 'Y\n' >/tmp/y || fail "temp files failed"
 grp=$(tlfs edit g1 1 2 1 /tmp/x g2 1 3 1 /tmp/y | awk '/^group/ { print $2 }')
 printf 'g5 later\n' >/tmp/z && tlfs edit g1 2 5 1 /tmp/z >/dev/null || fail "a later edit failed"
+chmod 666 g1 g2 && tlfs-test as 1000 tlfs revert -g "$grp" . >/dev/null 2>&1 && fail "another user reverted the group"
 tlfs revert -g "$grp" . >/tmp/out || fail "reverting the group failed"
 expect_eq "$(tr '\n' ' ' <g1)$(tr '\n' ' ' <g2)" "g1 g2 g3 g4 g5 later h1 h2 h3 h4 h5 " "group revert without conflicts"
 expect_eq "$(grep -c '^conflict' /tmp/out)" "0" "no conflicts in the group revert"

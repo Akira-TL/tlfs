@@ -2173,6 +2173,8 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 	if (!err && (size < sizeof(*g) || le16_to_cpu(g->nfiles) > TLFS_GROUP_FILES ||
 		     size < sizeof(*g) + le16_to_cpu(g->nfiles) * sizeof(*gf)))
 		err = -EUCLEAN;
+	if (!err && !uid_eq(current_fsuid(), make_kuid(&init_user_ns, le32_to_cpu(g->uid))) && !capable(CAP_SYS_ADMIN))
+		err = -EPERM;
 	if (!err) {
 		n = le16_to_cpu(g->nfiles);
 		gf = (const struct tlfs_group_file *)(g + 1);
