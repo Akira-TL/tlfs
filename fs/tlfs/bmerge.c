@@ -816,16 +816,6 @@ static void count(const struct plan *p, struct tlfs_merge_arg *arg)
 	arg->nconflicts = p->total_conflicts;
 }
 
-static int sync_volume(struct super_block *sb)
-{
-	int err;
-
-	down_read(&sb->s_umount);
-	err = sync_filesystem(sb);
-	up_read(&sb->s_umount);
-	return err;
-}
-
 long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg)
 {
 	struct inode *dir = file_inode(file);
@@ -866,7 +856,7 @@ long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg)
 	err = pick_base(&p);
 	mutex_unlock(&fs->branch_lock);
 	if (!err)
-		err = sync_volume(dir->i_sb);
+		err = tlfs_sync_volume(dir->i_sb);
 	if (!err)
 		err = plan_merge(&p);
 	if (!err && !check)
