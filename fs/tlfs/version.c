@@ -637,10 +637,9 @@ static bool protected(struct tlfs_op *op, u64 lineage, u64 version, u64 seq, con
 	struct tlfs_key k = { lineage, TLFS_VERSION_KEY, version + 1 };
 	struct tlfs_version_item next;
 	u64 next_seq = U64_MAX;
-	u16 size;
 	u32 i;
 
-	if (!tlfs_op_lookup(op, &k, &next, sizeof(next), &size))
+	if (!tlfs_op_lookup_item(op, &k, &next, sizeof(next)))
 		next_seq = le64_to_cpu(next.seq);
 	for (i = 0; i < n; i++)
 		if (seq < snaps[i] && next_seq >= snaps[i])
@@ -692,12 +691,12 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	int err;
 
 	*dropped = false;
-	err = tlfs_op_lookup(op, &k, &li, sizeof(li), &size);
+	err = tlfs_op_lookup_item(op, &k, &li, sizeof(li));
 	if (err)
 		return err == -ENOENT ? 0 : err;
 	owner = le64_to_cpu(li.owner);
 	k = (struct tlfs_key){ owner, TLFS_INODE_KEY, 0 };
-	err = tlfs_op_lookup(op, &k, &it, sizeof(it), &size);
+	err = tlfs_op_lookup_item(op, &k, &it, sizeof(it));
 	if (err)
 		return err == -ENOENT ? 0 : err;
 	retired = le64_to_cpu(it.state) & TLFS_INODE_RETIRED;
@@ -711,7 +710,7 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	if (!r->urgent && r->keep && !retired && version + r->keep > le64_to_cpu(it.versions))
 		return 0;
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version };
-	err = tlfs_op_lookup(op, &k, &item, sizeof(item), &size);
+	err = tlfs_op_lookup_item(op, &k, &item, sizeof(item));
 	if (err)
 		return err == -ENOENT ? 0 : err;
 	if (protected(op, lineage, version, le64_to_cpu(item.seq), r->snaps, r->nsnaps) ||

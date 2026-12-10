@@ -181,8 +181,7 @@ static struct inode *owner_of(struct tlfs_branch *br, u64 lineage)
 	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
 	struct tlfs_lineage_item li;
 	struct inode *inode;
-	u16 size;
-	int err = tlfs_br_lookup(br, &key, &li, sizeof(li), &size);
+	int err = tlfs_br_lookup_item(br, &key, &li, sizeof(li));
 
 	if (err)
 		return ERR_PTR(err);

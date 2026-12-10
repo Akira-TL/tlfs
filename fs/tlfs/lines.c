@@ -846,8 +846,7 @@ static int set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version, u64 firs
 {
 	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, version };
 	struct tlfs_version_item item;
-	u16 size;
-	int err = tlfs_op_lookup(op, &key, &item, sizeof(item), &size);
+	int err = tlfs_op_lookup_item(op, &key, &item, sizeof(item));
 
 	if (err)
 		return err;
@@ -983,18 +982,16 @@ static bool owns(struct tlfs_op *op, u64 lineage, u64 ino)
 {
 	struct tlfs_key key = { lineage, TLFS_LINEAGE_KEY, 0 };
 	struct tlfs_lineage_item li;
-	u16 size;
 
-	return !tlfs_op_lookup(op, &key, &li, sizeof(li), &size) && le64_to_cpu(li.owner) == ino;
+	return !tlfs_op_lookup_item(op, &key, &li, sizeof(li)) && le64_to_cpu(li.owner) == ino;
 }
 
 static bool plan_stale(struct tlfs_op *op, u64 lineage, u64 v, const struct tlfs_plan *p)
 {
 	struct tlfs_key key = { lineage, TLFS_VERSION_KEY, v - 1 };
 	struct tlfs_version_item prev;
-	u16 size;
 
-	return READ_ONCE(op->br->line_trims) != p->trims || tlfs_op_lookup(op, &key, &prev, sizeof(prev), &size) ||
+	return READ_ONCE(op->br->line_trims) != p->trims || tlfs_op_lookup_item(op, &key, &prev, sizeof(prev)) ||
 	       !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES);
 }
 
@@ -1022,8 +1019,7 @@ static int convert_one(struct inode *inode, u64 v)
 	}
 	if (READ_ONCE(TLFS_I(inode)->lineage) != lineage || !owns(&op, lineage, inode->i_ino))
 		goto out;
-	err = tlfs_op_lookup(&op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, v }, &item, sizeof(item),
-			     &(u16){ 0 });
+	err = tlfs_op_lookup_item(&op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, v }, &item, sizeof(item));
 	if (!err && (le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		goto out;
 	if (!err && p.prev && plan_stale(&op, lineage, v, &p))
@@ -1186,16 +1182,15 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 	u32 i, j = 0;
 	int err;
 
-	err = tlfs_op_lookup(op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, version }, &item, sizeof(item),
-			     &(u16){ 0 });
+	err = tlfs_op_lookup_item(op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, version }, &item, sizeof(item));
 	if (err || !(le64_to_cpu(item.flags) & TLFS_VERSION_LINES))
 		return err == -ENOENT ? 0 : err;
 	WRITE_ONCE(op->br->line_trims, op->br->line_trims + 1);
 	err = tlfs_load_order(op->br, op, lineage, version, &old);
 	if (err)
 		return err;
-	keep_next = !tlfs_op_lookup(op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, version + 1 }, &next,
-				   sizeof(next), &(u16){ 0 }) && (le64_to_cpu(next.flags) & TLFS_VERSION_LINES);
+	keep_next = !tlfs_op_lookup_item(op, &(struct tlfs_key){ lineage, TLFS_VERSION_KEY, version + 1 }, &next,
+					sizeof(next)) && (le64_to_cpu(next.flags) & TLFS_VERSION_LINES);
 	if (keep_next) {
 		struct writer w = { op, lineage, version + 1, TLFS_LINEVER_CHECKPOINT };
 

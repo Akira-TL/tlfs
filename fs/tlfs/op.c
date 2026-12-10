@@ -413,6 +413,22 @@ int tlfs_br_lookup(struct tlfs_branch *br, const struct tlfs_key *key, void *out
 	return br_lookup(br, key, false, out, room, size);
 }
 
+int tlfs_br_lookup_item(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 len)
+{
+	u16 size;
+	int err = tlfs_br_lookup(br, key, out, len, &size);
+
+	return !err && size != len ? -EUCLEAN : err;
+}
+
+int tlfs_op_lookup_item(struct tlfs_op *op, const struct tlfs_key *key, void *out, u16 len)
+{
+	u16 size;
+	int err = tlfs_op_lookup(op, key, out, len, &size);
+
+	return !err && size != len ? -EUCLEAN : err;
+}
+
 int tlfs_br_lookup_near(struct tlfs_branch *br, const struct tlfs_key *key, void *out, u16 room, u16 *size)
 {
 	return br_lookup(br, key, true, out, room, size);

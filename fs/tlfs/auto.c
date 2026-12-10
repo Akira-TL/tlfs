@@ -153,10 +153,9 @@ static bool visible(struct tlfs_branch *br, u64 ino)
 {
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item it;
-	u16 size;
 
 	return capable(CAP_SYS_ADMIN) ||
-	       (!tlfs_br_lookup(br, &key, &it, sizeof(it), &size) &&
+	       (!tlfs_br_lookup_item(br, &key, &it, sizeof(it)) &&
 		uid_eq(current_fsuid(), make_kuid(&init_user_ns, le32_to_cpu(it.uid))));
 }
 
