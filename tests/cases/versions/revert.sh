@@ -47,19 +47,6 @@ tlfs edit rf 1 3 0 /tmp/q >/dev/null || fail "inserting after X on version 1 fai
 expect_eq "$(tr '\n' ' ' <rf)" "a X q b " "insert after a line a revert brought back"
 tlfs edit rf 1 2 1 - >/dev/null || fail "deleting X on version 1 failed"
 expect_eq "$(tr '\n' ' ' <rf)" "a q b " "deletion of a line a revert brought back"
-printf 'a\nX\nb\n' >gx && settle || fail "setup of gx failed"
-grp=$(tlfs edit gx 1 2 1 - | awk '/^group/ { print $2 }')
-tlfs revert -g "$grp" . >/dev/null || fail "reverting the group that deleted X failed"
-expect_eq "$(tr '\n' ' ' <gx)" "a X b " "group revert brought X back"
-tlfs edit gx 1 2 1 - >/dev/null || fail "deleting X on version 1 failed"
-expect_eq "$(tr '\n' ' ' <gx)" "a b " "deletion of a line a group revert brought back"
-printf 'a\nX\nb\n' >gy && settle || fail "setup of gy failed"
-grp=$(tlfs edit gy 1 2 1 - | awk '/^group/ { print $2 }')
-tlfs edit gy 2 2 0 /tmp/q >/dev/null || fail "a later insert into gy failed"
-tlfs revert -g "$grp" . >/dev/null || fail "reverting the group on a stale base failed"
-expect_eq "$(tr '\n' ' ' <gy)" "a q X b " "group revert merged with a later insert"
-tlfs edit gy 1 2 1 - >/dev/null || fail "deleting X of gy on version 1 failed"
-expect_eq "$(tr '\n' ' ' <gy)" "a q b " "deletion of a line a merged group revert brought back"
 
 echo one >w && echo two >w && settle && tlfs revert -v 1 w >/dev/null || fail "revert before crash failed"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"

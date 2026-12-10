@@ -35,11 +35,6 @@ struct tlfs_hunk {
 	u32 ins;
 };
 
-struct tlfs_prefer {
-	u64 hash;
-	u32 id;
-};
-
 struct tlfs_plan {
 	struct tlfs_text t;
 	struct tlfs_order o;
@@ -47,8 +42,6 @@ struct tlfs_plan {
 	u32 nhunks;
 	u64 trims;
 	u64 from;
-	struct tlfs_prefer *prefer;
-	u32 nprefer;
 	bool text;
 	bool prev;
 	bool gap;
@@ -97,7 +90,6 @@ int tlfs_line_state_put(struct tlfs_op *op, u64 lineage, const struct tlfs_line_
 int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan *p, struct tlfs_line_state *st);
 int tlfs_op_set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version, u64 first_rec);
 int tlfs_op_drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto);
-int tlfs_prefer_removed(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_plan *p);
 int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o);
 int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <linux/bsearch.h>
 #include <linux/file.h>
 #include <linux/slab.h>
 #include <linux/sort.h>
@@ -626,7 +625,6 @@ int tlfs_op_drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 
 void tlfs_free_plan(struct tlfs_plan *p)
 {
-	kvfree(p->prefer);
 	tlfs_free_text(&p->t);
 	tlfs_free_order(&p->o);
 	kvfree(p->hunks);
@@ -685,81 +683,11 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, u64 from
 	return err;
 }
 
-static int cmp_u32(const void *a, const void *b)
-{
-	u32 x = *(const u32 *)a, y = *(const u32 *)b;
-
-	return x < y ? -1 : x > y;
-}
-
-static int cmp_prefer(const void *a, const void *b)
-{
-	u64 x = ((const struct tlfs_prefer *)a)->hash, y = ((const struct tlfs_prefer *)b)->hash;
-
-	return x < y ? -1 : x > y;
-}
-
-static u32 *present_ids(const struct tlfs_plan *p)
-{
-	u32 *ids;
-
-	if (!p->nprefer || !p->prev)
-		return NULL;
-	ids = kvmalloc_array(p->o.n + 1, sizeof(u32), GFP_KERNEL);
-	if (ids) {
-		memcpy(ids, p->o.line_id, p->o.n * sizeof(u32));
-		sort(ids, p->o.n, sizeof(u32), cmp_u32, NULL);
-	}
-	return ids;
-}
-
-int tlfs_prefer_removed(struct tlfs_branch *br, u64 lineage, u64 version, struct tlfs_plan *p)
-{
-	struct tlfs_order before = { 0 }, after = { 0 };
-	u32 i;
-	int err = tlfs_load_order(br, NULL, lineage, version - 1, &before) ?: tlfs_fill_lines(br, lineage, &before) ?:
-		  tlfs_load_order(br, NULL, lineage, version, &after) ?: tlfs_fill_lines(br, lineage, &after);
-
-	if (!err) {
-		p->prefer = kvmalloc_array(before.n + 1, sizeof(*p->prefer), GFP_KERNEL);
-		err = p->prefer ? 0 : -ENOMEM;
-	}
-	if (!err) {
-		sort(after.line_id, after.n, sizeof(u32), cmp_u32, NULL);
-		for (i = 0; i < before.n; i++)
-			if (!bsearch(&before.line_id[i], after.line_id, after.n, sizeof(u32), cmp_u32))
-				p->prefer[p->nprefer++] = (struct tlfs_prefer){ before.hash[i], before.line_id[i] };
-		sort(p->prefer, p->nprefer, sizeof(*p->prefer), cmp_prefer, NULL);
-	}
-	tlfs_free_order(&before);
-	tlfs_free_order(&after);
-	return err;
-}
-
-static u32 preferred(struct tlfs_plan *p, const u32 *present, u64 hash)
-{
-	struct tlfs_prefer key = { hash, 0 }, *e;
-
-	if (!present)
-		return 0;
-	e = bsearch(&key, p->prefer, p->nprefer, sizeof(key), cmp_prefer);
-	while (e && e > p->prefer && e[-1].hash == hash)
-		e--;
-	for (; e && e < p->prefer + p->nprefer && e->hash == hash; e++) {
-		u32 id = e->id;
-
-		e->id = 0;
-		if (id && !bsearch(&id, present, p->o.n, sizeof(u32), cmp_u32))
-			return id;
-	}
-	return 0;
-}
-
 int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan *p, struct tlfs_line_state *st)
 {
 	struct writer w = { op, lineage, v, TLFS_LINEVER_CHECKPOINT, p->t.flags, p->t.n };
 	u64 *ids = kvmalloc_array(p->t.n + 1, sizeof(u64), GFP_KERNEL);
-	u32 h, i, oi = 0, ni = 0, cost = 0, *present = present_ids(p);
+	u32 h, i, oi = 0, ni = 0, cost = 0;
 	int err = ids ? 0 : -ENOMEM;
 
 	w.buf = kmalloc(PART_ROOM, GFP_KERNEL);
@@ -778,13 +706,11 @@ int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan 
 				ids[ni] = p->o.rec[oi];
 		}
 		for (i = 0; !err && i < cur.ins; i++) {
+			u32 line = i < cur.del ? p->o.line_id[cur.old_pos + i] : (u32)le64_to_cpu(st->next_line);
 			u32 at = cur.new_pos + i;
-			u32 line = i < cur.del ? p->o.line_id[cur.old_pos + i] : preferred(p, present, p->t.hash[at]);
 
-			if (!line) {
-				line = (u32)le64_to_cpu(st->next_line);
+			if (i >= cur.del)
 				st->next_line = cpu_to_le64(line + 1);
-			}
 			err = write_line(op, lineage, st, line, p->t.buf + p->t.start[at], p->t.size[at], &ids[ni++]);
 		}
 		oi += cur.del;
@@ -805,7 +731,6 @@ int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan 
 		err = w_flush(&w);
 	kfree(w.buf);
 	kvfree(ids);
-	kvfree(present);
 	return err;
 }
 
