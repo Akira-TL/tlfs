@@ -863,6 +863,7 @@ int tlfs_log_inode(struct inode *inode);
 bool tlfs_log_covers_data(struct inode *inode);
 int tlfs_log_replay(struct tlfs_fs *fs);
 void tlfs_log_release(struct tlfs_fs *fs);
+void tlfs_log_needs_commit(struct tlfs_branch *br, struct inode *inode);
 void tlfs_log_new_tx(struct tlfs_fs *fs);
 void tlfs_log_free(struct tlfs_fs *fs);
 void tlfs_log_note_extent(struct tlfs_branch *br, const struct tlfs_key *key);

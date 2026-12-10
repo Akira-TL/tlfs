@@ -1046,8 +1046,8 @@ static int convert_one(struct inode *inode, u64 v)
 		err = drop_old_history(&op, lineage, min(v, READ_ONCE(TLFS_I(inode)->versions) - 1));
 	if (!err && p.text)
 		err = tlfs_op_resolve_touched(&op, inode, lineage, v);
-	if (!err && p.text && xa_is_err(xa_store(&TLFS_BR(inode)->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-		fs->names_lost = true;
+	if (!err && p.text)
+		tlfs_log_needs_commit(op.br, inode);
 out:
 	err = tlfs_op_end(&op, err == -ENOENT ? 0 : err);
 	free_plan(&p);
@@ -1578,8 +1578,8 @@ static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 		err = tlfs_op_resolve_touched(op, inode, lineage, f->version);
 	if (!err)
 		err = tlfs_op_put_conflicts(op, lineage, f, group);
-	if (!err && xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-		op->fs->names_lost = true;
+	if (!err)
+		tlfs_log_needs_commit(op->br, inode);
 	return err;
 }
 

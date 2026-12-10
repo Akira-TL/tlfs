@@ -554,12 +554,6 @@ static int copy_extents(struct tlfs_op *op, u64 ino, u64 oid, u64 version)
 	}
 }
 
-static void need_commit(struct tlfs_op *op, struct inode *inode)
-{
-	if (xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-		op->fs->names_lost = true;
-}
-
 void tlfs_heir_of(struct tlfs_heir *h, struct inode *inode)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
@@ -591,7 +585,7 @@ int tlfs_op_take_lineage(struct tlfs_op *op, const struct tlfs_heir *from, struc
 	ti->lineage = from->lineage;
 	ti->versions = from->versions;
 	ti->history = from->history;
-	need_commit(op, to);
+	tlfs_log_needs_commit(op->br, to);
 	if (i_size_read(to) || to->i_blocks)
 		tlfs_mark_unsealed(to);
 	tlfs_history_check(op->fs);
@@ -610,7 +604,7 @@ int tlfs_op_leave_lineage(struct tlfs_op *op, struct inode *inode)
 	ti->lineage = 0;
 	ti->versions = 0;
 	ti->history = 0;
-	need_commit(op, inode);
+	tlfs_log_needs_commit(op->br, inode);
 	return tlfs_op_write_inode(op, inode, false);
 }
 

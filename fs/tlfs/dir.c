@@ -85,12 +85,6 @@ static int taken(struct inode *dir, const struct qstr *name, u8 *buf)
 	return err == -ENOENT ? 0 : err ?: -EEXIST;
 }
 
-static void names_changed(struct tlfs_op *op, struct inode *inode)
-{
-	if (inode && xa_is_err(xa_store(&op->br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-		op->fs->names_lost = true;
-}
-
 static int add_entry(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf)
 {
 	struct tlfs_key hkey = hash_key(dir, name);
@@ -486,7 +480,7 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 		err = tlfs_op_add_orphan(&op, inode);
 	if (!err) {
 		tlfs_br_add(op.br, &op.br->inode_count, 1);
-		names_changed(&op, inode);
+		tlfs_log_needs_commit(op.br, inode);
 	}
 	err = tlfs_op_end(&op, err);
 	if (err)

@@ -150,8 +150,7 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	if (!err && value)
 		err = put_parts(&op, inode->i_ino, hash, index, name, len, value, size);
 	if (!err) {
-		if (xa_is_err(xa_store(&op.br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
-			op.fs->names_lost = true;
+		tlfs_log_needs_commit(op.br, inode);
 		inode->i_flags &= ~S_NOSEC;
 		inode_set_ctime_current(inode);
 		err = tlfs_op_write_inode(&op, inode, false);

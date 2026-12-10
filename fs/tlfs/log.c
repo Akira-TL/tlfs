@@ -594,6 +594,12 @@ void tlfs_log_release(struct tlfs_fs *fs)
 	tlfs_clear_logged(fs);
 }
 
+void tlfs_log_needs_commit(struct tlfs_branch *br, struct inode *inode)
+{
+	if (xa_is_err(xa_store(&br->name_changed, inode->i_ino, xa_mk_value(1), GFP_NOFS)))
+		br->fs->names_lost = true;
+}
+
 void tlfs_log_new_tx(struct tlfs_fs *fs)
 {
 	forget_changes(fs);
