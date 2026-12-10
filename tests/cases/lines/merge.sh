@@ -27,13 +27,21 @@ expect_eq "$(tlfs conflicts c5 | awk '/^conflict/ { print $3, $4 }')" "resolved 
 mk c6 && theirs c6 3 0 S && ours c6 3 0 S
 expect_eq "$(now c6)" "x1 x2 S x3 x4 x5 x6 " "case 6 content" && expect_eq "$(nconf)" "0" "case 6 conflicts"
 mk c7 && theirs c7 2 1 - && ours c7 3 0 O
-expect_eq "$(now c7)" "x1 O x3 x4 x5 x6 " "case 7 content" && expect_eq "$(nconf)" "0" "case 7 conflicts"
+expect_eq "$(now c7)" "x1 x3 x4 x5 x6 " "case 7 content" && expect_eq "$(nconf)" "1" "case 7 conflicts"
+mk c7b && theirs c7b 3 1 - && ours c7b 3 0 O
+expect_eq "$(now c7b)" "x1 x2 x4 x5 x6 " "case 7 below content" && expect_eq "$(nconf)" "1" "case 7 below conflicts"
 mk c8 && theirs c8 3 1 T3 && ours c8 3 0 O
 expect_eq "$(now c8)" "x1 x2 O T3 x4 x5 x6 " "case 8 content" && expect_eq "$(nconf)" "0" "case 8 conflicts"
 mk c9 && theirs c9 3 1 T3 && ours c9 2 3 R
 expect_eq "$(now c9)" "x1 x2 T3 x4 x5 x6 " "case 9 content" && expect_eq "$(nconf)" "1" "case 9 conflicts"
 mk c10 && theirs c10 2 1 T2 && ours c10 5 1 O5
 expect_eq "$(now c10)" "x1 T2 x3 x4 O5 x6 " "case 10 content" && expect_eq "$(nconf)" "0" "case 10 conflicts"
+mk c11 && theirs c11 4 0 T && ours c11 2 3 -
+expect_eq "$(now c11)" "x1 x2 x3 T x4 x5 x6 " "case 11 content" && expect_eq "$(nconf)" "1" "case 11 conflicts"
+mk c11b && theirs c11b 2 3 - && ours c11b 4 0 O
+expect_eq "$(now c11b)" "x1 x5 x6 " "case 11 reversed content" && expect_eq "$(nconf)" "1" "case 11 reversed"
+mk c11c && theirs c11c 5 0 T && ours c11c 2 3 -
+expect_eq "$(now c11c)" "x1 x2 x3 x4 T x5 x6 " "case 11 after the block" && expect_eq "$(nconf)" "1" "case 11 after"
 
 mk g1 && mk g2 && theirs g1 2 1 T2 && theirs g2 2 1 T2
 put O2 && tlfs edit g1 1 2 1 /tmp/t g2 1 4 1 /tmp/t >/tmp/out || fail "group with a conflict failed"

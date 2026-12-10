@@ -201,13 +201,29 @@ static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, st
 	return err;
 }
 
+static bool context_gone(const struct merge *m, u32 s, u32 c)
+{
+	return (s > 0 && m->at[s - 1] < 0) || (s + c < m->b->n && m->at[s + c] < 0);
+}
+
+static bool inserted_around(struct merge *m, u32 s, u32 c)
+{
+	u32 lo = prev_before(m, s), hi = next_after(m, s + c), kept_lines = 0, k;
+
+	for (k = s; k < s + c; k++)
+		kept_lines += m->at[k] >= 0;
+	return hi > lo + kept_lines;
+}
+
 static int merge_range(struct tlfs_branch *br, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
 		       const struct tlfs_edit_range *r)
 {
 	const char *text = f->text + r->text;
-	u32 s = r->start, c = r->count, k, n, changed = 0, modified = 0, deleted = 0;
-	bool together = true, clash = false;
+	u32 s = r->start, c = r->count, k, n, changed = 0, modified = 0;
+	bool clash = false;
 
+	if (!c && r->lines && context_gone(m, s, 0))
+		return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 	if (!c) {
 		u32 lo = prev_before(m, s), hi = next_after(m, s);
 
@@ -231,19 +247,13 @@ static int merge_range(struct tlfs_branch *br, u64 lineage, struct merge *m, str
 		return r->lines ? emit(m, hi, 0, text, r->len, r->lines) : 0;
 	}
 	for (k = 0; k < c; k++) {
-		if (kept(m, s + k)) {
-			if (k && m->at[s + k] != m->at[s + k - 1] + 1)
-				together = false;
+		if (kept(m, s + k))
 			continue;
-		}
 		changed++;
-		if (m->at[s + k] < 0)
-			deleted++;
-		else
-			modified++;
+		modified += m->at[s + k] >= 0;
 	}
 	if (!r->lines) {
-		if (modified)
+		if (modified || inserted_around(m, s, c))
 			return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 		for (k = 0; k < c; k++)
 			if (m->at[s + k] >= 0) {
@@ -277,7 +287,7 @@ static int merge_range(struct tlfs_branch *br, u64 lineage, struct merge *m, str
 		}
 		return 0;
 	}
-	if (changed || !together)
+	if (changed || inserted_around(m, s, c) || context_gone(m, s, c))
 		return add_conflict(br, lineage, m, f, r, TLFS_CONFLICT_CONFLICT);
 	return emit(m, m->at[s], c, text, r->len, r->lines);
 }
