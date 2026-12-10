@@ -402,41 +402,35 @@ static unsigned int node_fill(void *block)
 				  - TLFS_NODE_HEADER - n * sizeof(struct tlfs_item));
 }
 
-static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsigned int level)
+static int merge_fits(const struct tx *tx, u64 abnr, u64 bbnr, unsigned int level, bool *fits)
 {
-	unsigned int left = slot > 0 ? slot - 1 : slot, right = left + 1;
 	void *a, *ah, *b, *bh;
-	u64 abnr, bbnr;
-	bool fits;
-	int err;
+	int err = read_node(tx, abnr, (int)level, &a, &ah);
 
-	if (right >= tlfs_node_nritems(parent))
-		return 0;
-	err = cow_locked(tx, tlfs_node_child(parent, left), level - 1, TLFS_LOCK_WRITE, &abnr, &a, &ah);
 	if (err)
 		return err;
-	err = cow_locked(tx, tlfs_node_child(parent, right), level - 1, TLFS_LOCK_SIBLING, &bbnr, &b, &bh);
-	if (err) {
-		tx->ops->put(tx->ctx, ah);
-		unlock_node(tx, abnr, level - 1, TLFS_LOCK_WRITE);
-		return err;
+	err = read_node(tx, bbnr, (int)level, &b, &bh);
+	if (!err) {
+		*fits = level ? tlfs_node_nritems(a) + tlfs_node_nritems(b) <= TLFS_PTRS_PER_NODE :
+				node_fill(a) + node_fill(b) <= TLFS_LEAF_SPACE;
+		tx->ops->put(tx->ctx, bh);
 	}
-	ptr_repoint(parent, left, abnr, tx->generation);
-	ptr_repoint(parent, right, bbnr, tx->generation);
-	if (level - 1 == 0) {
+	tx->ops->put(tx->ctx, ah);
+	return err;
+}
+
+static int merge_into(const struct tx *tx, void *a, const void *b, unsigned int level)
+{
+	if (level == 0) {
 		struct leaf *l = tlfs_malloc(sizeof(*l));
 
-		if (!l) {
-			err = -ENOMEM;
-			goto out;
-		}
+		if (!l)
+			return -ENOMEM;
 		l->n = 0;
 		l->used = 0;
 		leaf_append(l, a);
 		leaf_append(l, b);
-		fits = leaf_bytes(l) <= TLFS_LEAF_SPACE;
-		if (fits)
-			leaf_pack(a, l->e, l->n);
+		leaf_pack(a, l->e, l->n);
 		tlfs_free(l);
 	} else {
 		struct inner *x = tlfs_malloc(sizeof(*x)), *y = tlfs_malloc(sizeof(*y));
@@ -444,25 +438,55 @@ static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsig
 		if (!x || !y) {
 			tlfs_free(x);
 			tlfs_free(y);
-			err = -ENOMEM;
-			goto out;
+			return -ENOMEM;
 		}
 		inner_load(x, a);
 		inner_load(y, b);
-		fits = x->n + y->n <= TLFS_PTRS_PER_NODE;
-		if (fits) {
-			memcpy(x->p + x->n, y->p, y->n * sizeof(y->p[0]));
-			inner_pack(a, x->p, x->n + y->n, level - 1, tx->generation);
-		}
+		memcpy(x->p + x->n, y->p, y->n * sizeof(y->p[0]));
+		inner_pack(a, x->p, x->n + y->n, level, tx->generation);
 		tlfs_free(x);
 		tlfs_free(y);
 	}
-	if (fits) {
+	return 0;
+}
+
+static int try_merge(const struct tx *tx, void *parent, unsigned int slot, unsigned int level)
+{
+	unsigned int left = slot > 0 ? slot - 1 : slot, right = left + 1;
+	void *a, *ah, *b, *bh;
+	u64 abnr, bbnr;
+	bool fits = false;
+	int err;
+
+	if (right >= tlfs_node_nritems(parent))
+		return 0;
+	abnr = tlfs_node_child(parent, left);
+	bbnr = tlfs_node_child(parent, right);
+	tlfs_node_lock(tx->ops->locks, tx->ctx, abnr, level - 1, TLFS_LOCK_WRITE);
+	tlfs_node_lock(tx->ops->locks, tx->ctx, bbnr, level - 1, TLFS_LOCK_SIBLING);
+	err = merge_fits(tx, abnr, bbnr, level - 1, &fits);
+	unlock_node(tx, bbnr, level - 1, TLFS_LOCK_SIBLING);
+	if (err || !fits) {
+		unlock_node(tx, abnr, level - 1, TLFS_LOCK_WRITE);
+		return err;
+	}
+	err = cow_held(tx, abnr, level - 1, TLFS_LOCK_WRITE, NULL, &abnr, &a, &ah);
+	if (err)
+		return err;
+	err = cow_locked(tx, bbnr, level - 1, TLFS_LOCK_SIBLING, &bbnr, &b, &bh);
+	if (err) {
+		tx->ops->put(tx->ctx, ah);
+		unlock_node(tx, abnr, level - 1, TLFS_LOCK_WRITE);
+		return err;
+	}
+	ptr_repoint(parent, left, abnr, tx->generation);
+	ptr_repoint(parent, right, bbnr, tx->generation);
+	err = merge_into(tx, a, b, level - 1);
+	if (!err) {
 		memset(b, 0, TLFS_NODE_SIZE);
 		err = tx->ops->ref(tx->ctx, bbnr, -1);
 		tlfs_node_remove_ptr(parent, right);
 	}
-out:
 	tx->ops->put(tx->ctx, ah);
 	tx->ops->put(tx->ctx, bh);
 	unlock_node(tx, abnr, level - 1, TLFS_LOCK_WRITE);
