@@ -6,7 +6,7 @@
 #include <linux/slab.h>
 #include <linux/sort.h>
 
-#include "lines.h"
+#include "lines/lines.h"
 
 struct name_ent {
 	u64 ino;

@@ -42,7 +42,7 @@
 
 - 普通文件默认每次保存都成为一个新版本 (写句柄关闭、`fsync` 等保存时刻见 [versions.md](versions.md)「文件版本」), 不需要显式开启: `fs/tlfs/version.c` 的 `tlfs_version_seal` 对每个普通文件封版, 只跳过带“版本关闭”标志的文件.
 - `tlfs policy no-history <路径>` 把一个文件或目录设为“不记历史”, `tlfs policy full` 改回完整 (inode 条目的策略字段, `fs/tlfs/policy.c`); 没直接设过的文件和目录沿上级目录往上找最近的设置, `tlfs policy inherit` 清掉一处设置 (见 [versions.md](versions.md)「目录策略」). 改档后已有的版本保留, 之后的保存不再记版本, 也不再转按行记录.
-- 文本文件在保存后由后台转成按行记录 (`fs/tlfs/lines.c` 的 `tlfs_lines_queue`), 保存本身不变慢; 不满足文本判定或上限的版本照旧按区段记录, 同一串版本里两种可以混排.
+- 文本文件在保存后由后台转成按行记录 (`fs/tlfs/lines/lines.c` 的 `tlfs_lines_queue`), 保存本身不变慢; 不满足文本判定或上限的版本照旧按区段记录, 同一串版本里两种可以混排.
 
 ### 文本判定与上限
 

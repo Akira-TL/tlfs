@@ -9,7 +9,7 @@
 #include <tlfs/ioctl.h>
 
 #include "tlfs.h"
-#include "lines.h"
+#include "lines/lines.h"
 
 #define CHANGED_DATA 1UL
 #define CHANGED_NAMES 2UL

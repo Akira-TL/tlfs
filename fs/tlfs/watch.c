@@ -8,7 +8,7 @@
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 
-#include "lines.h"
+#include "lines/lines.h"
 
 #define WATCH_EVENTS 256
 #define WATCH_BYTES (1U << 20)
