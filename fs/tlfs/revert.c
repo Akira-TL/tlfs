@@ -31,6 +31,7 @@ struct action {
 
 struct content {
 	struct inode *inode;
+	u64 version;
 	bool lines;
 	struct tlfs_runs runs;
 	struct tlfs_edit_job *job;
@@ -345,12 +346,15 @@ static int plan_contents(struct mnt_idmap *idmap, struct tlfs_branch *br, struct
 		err = tlfs_version_seal(inode);
 		if (!err)
 			err = filemap_write_and_wait(inode->i_mapping);
+		if (!err)
+			tlfs_lines_convert(inode);
 		if (!err && !tlfs_no_history(inode) && TLFS_I(inode)->lineage)
 			err = tlfs_version_before(br, TLFS_I(inode)->lineage, &p->at, &version, &item);
 		else
 			version = 0;
 		if (!err && version && version < TLFS_I(inode)->versions) {
 			c->inode = inode;
+			c->version = version;
 			c->lines = le64_to_cpu(item.flags) & TLFS_VERSION_LINES;
 			if (c->lines) {
 				char *text = tlfs_assemble_lines(br, TLFS_I(inode)->lineage, version, le64_to_cpu(item.size));
@@ -484,7 +488,7 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 	if (!err)
 		err = tlfs_commit(fs);
 	for (i = 0; i < p.nfiles; i++) {
-		if (!err)
+		if (!err && (!p.files[i].lines || tlfs_lines_convert_as(p.files[i].inode, p.files[i].version)))
 			tlfs_lines_queue(p.files[i].inode);
 		tlfs_content_done(p.files[i].job);
 		tlfs_free_runs(&p.files[i].runs);

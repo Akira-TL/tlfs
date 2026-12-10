@@ -688,7 +688,7 @@ void tlfs_content_done(struct tlfs_edit_job *job)
 	kvfree(job);
 }
 
-static int revert_content(struct inode *inode, char *content, u64 size)
+static int revert_content(struct inode *inode, char *content, u64 size, u64 target)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_edit_job *job;
@@ -706,7 +706,7 @@ static int revert_content(struct inode *inode, char *content, u64 size)
 	tlfs_content_done(job);
 	if (!err)
 		err = tlfs_commit(fs);
-	if (!err)
+	if (!err && tlfs_lines_convert_as(inode, target))
 		tlfs_lines_queue(inode);
 	return err;
 }
@@ -729,6 +729,8 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 	err = tlfs_version_seal(inode);
 	if (!err)
 		err = filemap_write_and_wait(inode->i_mapping);
+	if (!err)
+		tlfs_lines_convert(inode);
 	if (!err && by != TLFS_REVERT_BY_VERSION)
 		err = tlfs_version_before(TLFS_BR(inode), ti->lineage, at, &version, &item);
 	if (!err && (!version || version > ti->versions))
@@ -738,7 +740,8 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 	if (!err && (le64_to_cpu(item.flags) & TLFS_VERSION_LINES)) {
 		char *content = tlfs_assemble_lines(TLFS_BR(inode), ti->lineage, version, le64_to_cpu(item.size));
 
-		err = IS_ERR(content) ? PTR_ERR(content) : revert_content(inode, content, le64_to_cpu(item.size));
+		err = IS_ERR(content) ? PTR_ERR(content) :
+					revert_content(inode, content, le64_to_cpu(item.size), version);
 		if (!IS_ERR(content))
 			kvfree(content);
 	} else if (!err) {

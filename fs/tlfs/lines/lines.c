@@ -644,7 +644,7 @@ static u64 lined_before(struct tlfs_branch *br, u64 lineage, u64 v)
 	return 0;
 }
 
-static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct tlfs_plan *p)
+static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, u64 from, struct tlfs_plan *p)
 {
 	int err;
 
@@ -664,7 +664,9 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, struct t
 	if (err)
 		return err;
 	p->text = true;
-	p->from = v > 1 ? lined_before(TLFS_BR(inode), lineage, v) : 0;
+	if (from && lined_before(TLFS_BR(inode), lineage, from + 1) != from)
+		from = 0;
+	p->from = from ?: v > 1 ? lined_before(TLFS_BR(inode), lineage, v) : 0;
 	if (!p->from)
 		return 0;
 	p->gap = p->from != v - 1;
@@ -749,7 +751,7 @@ static bool plan_stale(struct tlfs_op *op, u64 lineage, const struct tlfs_plan *
 	       !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES);
 }
 
-static int convert_one(struct inode *inode, u64 v)
+static int convert_one(struct inode *inode, u64 v, u64 from)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage);
@@ -764,7 +766,7 @@ static int convert_one(struct inode *inode, u64 v)
 		return err == -ENOENT ? 0 : err;
 	if (le64_to_cpu(item.flags) & TLFS_VERSION_LINES)
 		return 0;
-	err = make_plan(inode, lineage, v, le64_to_cpu(item.size), &p);
+	err = make_plan(inode, lineage, v, le64_to_cpu(item.size), from, &p);
 	if (!err)
 		err = tlfs_meta_space(fs) ?: tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
 	if (err) {
@@ -809,7 +811,7 @@ static bool converting(struct tlfs_fs *fs)
 	return !READ_ONCE(fs->shutdown) && !READ_ONCE(fs->stopping);
 }
 
-int tlfs_lines_convert(struct inode *inode)
+int tlfs_lines_convert_as(struct inode *inode, u64 from)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage), v, latest = READ_ONCE(TLFS_I(inode)->versions);
@@ -820,8 +822,13 @@ int tlfs_lines_convert(struct inode *inode)
 		return 0;
 	err = tlfs_line_state_read(TLFS_BR(inode), NULL, lineage, &st);
 	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && converting(fs); v++)
-		err = convert_one(inode, v);
+		err = convert_one(inode, v, v == latest ? from : 0);
 	return err;
+}
+
+int tlfs_lines_convert(struct inode *inode)
+{
+	return tlfs_lines_convert_as(inode, 0);
 }
 
 void tlfs_lines_queue(struct inode *inode)
