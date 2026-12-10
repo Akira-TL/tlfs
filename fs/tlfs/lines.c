@@ -1394,22 +1394,20 @@ static int edit_fetch(struct tlfs_edit_job *f)
 	return 0;
 }
 
-static int put_eol(char *buf, u64 *pos, bool crlf)
+static void put_eol(char *buf, u64 *pos, bool crlf)
 {
 	if (crlf)
 		buf[(*pos)++] = '\r';
 	buf[(*pos)++] = '\n';
-	return 0;
 }
 
 static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct tlfs_edit_job *f)
 {
 	struct tlfs_order *o = &f->p.o;
 	bool crlf = o->flags & TLFS_LINES_CRLF;
-	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0;
+	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0, old = 0;
 	u32 i, oi = 0, len, id, cap_hunks = 0, total = 0;
 	s64 shift = 0;
-	char *line;
 	int err = 0;
 
 	for (i = 0; i < f->req.nranges; i++) {
@@ -1418,12 +1416,9 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 	}
 	if (cap > TLFS_LINES_FILE_MAX + EDIT_TEXT * 2)
 		return -EFBIG;
-	f->p.t.buf = kvmalloc(cap, GFP_KERNEL);
-	line = kvmalloc(LINE_ROOM, GFP_KERNEL);
-	if (!f->p.t.buf || !line) {
-		kvfree(line);
+	f->p.t.buf = kvmalloc(cap + LINE_ROOM, GFP_KERNEL);
+	if (!f->p.t.buf)
 		return -ENOMEM;
-	}
 	for (i = 0; !err && i <= f->req.nranges; i++) {
 		const struct tlfs_edit_range *r = i < f->req.nranges ? &f->ranges[i] : NULL;
 		u32 until = r ? r->start : o->n, k, done = 0;
@@ -1435,6 +1430,11 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		}
 		for (; !err && oi < until; oi++) {
 			err = tlfs_read_line(br, NULL, lineage, o->rec[oi], f->p.t.buf + pos, &len, &id);
+			old += len;
+			if (!err && old > base_size)
+				err = -EUCLEAN;
+			if (err)
+				break;
 			pos += len;
 			put_eol(f->p.t.buf, &pos, crlf);
 		}
@@ -1463,7 +1463,6 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		shift += (s64)r->lines - r->count;
 		oi = r->start + r->count;
 	}
-	kvfree(line);
 	if (err)
 		return err;
 	if ((o->flags & TLFS_LINES_NOEOL) && pos)
@@ -1895,7 +1894,7 @@ static int resolve_ours(struct file *file, const struct tlfs_conflict *h, const 
 		lines += ours[i] == '\n';
 	if (!err) {
 		job->ranges = kvmalloc(sizeof(*job->ranges), GFP_KERNEL);
-		job->text = kvmemdup(ours, len + 1, GFP_KERNEL);
+		job->text = kvmemdup(ours, len, GFP_KERNEL);
 		err = job->ranges && job->text ? 0 : -ENOMEM;
 	}
 	if (!err) {
