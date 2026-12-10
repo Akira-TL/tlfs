@@ -19,9 +19,6 @@
 #define MAX_LINES 30000
 #define DIFF_LIMIT 256
 
-
-
-
 static int lnext(struct tlfs_branch *br, struct tlfs_op *op, const struct tlfs_key *after, struct tlfs_key *key,
 		 void *out, u16 room, u16 *size)
 {
@@ -892,7 +889,6 @@ static int drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 	}
 }
 
-
 static void free_plan(struct tlfs_plan *p)
 {
 	free_text(&p->t);
@@ -1034,6 +1030,8 @@ static int convert_one(struct inode *inode, u64 v)
 		p.prev = false;
 	if (!err)
 		err = read_state(TLFS_BR(inode), &op, lineage, &st);
+	if (err)
+		goto out;
 	first_rec = le64_to_cpu(st.next_rec);
 	if (!err && p.text)
 		err = store_plan(&op, lineage, v, &p, &st);
@@ -1364,7 +1362,6 @@ long tlfs_lines_ioctl(struct file *file, struct tlfs_lines_arg __user *uarg)
 
 #define EDIT_RANGES 4096
 #define EDIT_TEXT (1U << 20)
-
 
 static int edit_fetch(struct tlfs_edit_job *f)
 {
