@@ -37,26 +37,33 @@ static int cmp_pos(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-static int map_lines(struct merge *m)
+s32 *tlfs_map_ids(const struct tlfs_order *from, const struct tlfs_order *to)
 {
-	struct pos *p = kvmalloc_array(m->c->n + 1, sizeof(*p), GFP_KERNEL);
+	struct pos *p = kvmalloc_array(to->n + 1, sizeof(*p), GFP_KERNEL);
+	s32 *at = kvmalloc_array(from->n + 1, sizeof(*at), GFP_KERNEL);
 	u32 i;
 
-	m->at = kvmalloc_array(m->b->n + 1, sizeof(*m->at), GFP_KERNEL);
-	if (!p || !m->at) {
+	if (!p || !at) {
 		kvfree(p);
-		return -ENOMEM;
+		kvfree(at);
+		return NULL;
 	}
-	for (i = 0; i < m->c->n; i++)
-		p[i] = (struct pos){ m->c->line_id[i], i };
-	sort(p, m->c->n, sizeof(*p), cmp_pos, NULL);
-	for (i = 0; i < m->b->n; i++) {
-		struct pos key = { m->b->line_id[i], 0 }, *hit = bsearch(&key, p, m->c->n, sizeof(*p), cmp_pos);
+	for (i = 0; i < to->n; i++)
+		p[i] = (struct pos){ to->line_id[i], i };
+	sort(p, to->n, sizeof(*p), cmp_pos, NULL);
+	for (i = 0; i < from->n; i++) {
+		struct pos key = { from->line_id[i], 0 }, *hit = bsearch(&key, p, to->n, sizeof(*p), cmp_pos);
 
-		m->at[i] = hit ? hit->idx : -1;
+		at[i] = hit ? hit->idx : -1;
 	}
 	kvfree(p);
-	return 0;
+	return at;
+}
+
+static int map_lines(struct merge *m)
+{
+	m->at = tlfs_map_ids(m->b, m->c);
+	return m->at ? 0 : -ENOMEM;
 }
 
 static bool kept(struct merge *m, u32 i)
@@ -284,12 +291,48 @@ static int cmp_out(const void *a, const void *b)
 	return (x->h.del > 0) - (y->h.del > 0);
 }
 
+static int carry_ids(const struct tlfs_edit_job *f, const struct merge *m, u32 **out)
+{
+	u32 i, k, lines = 0, total = 0, *starts, *ids;
+
+	for (i = 0; i < f->req.nranges; i++)
+		lines += f->ranges[i].lines;
+	for (i = 0; i < m->nouts; i++)
+		total += m->outs[i].h.ins;
+	starts = kvmalloc_array(lines + 1, sizeof(u32), GFP_KERNEL);
+	ids = kvmalloc_array(total + 1, sizeof(u32), GFP_KERNEL);
+	if (!starts || !ids) {
+		kvfree(starts);
+		kvfree(ids);
+		return -ENOMEM;
+	}
+	for (i = 0, k = 0; i < f->req.nranges; i++) {
+		const char *s = f->text + f->ranges[i].text, *end = s + f->ranges[i].len;
+
+		for (; s < end; s = (const char *)memchr(s, '\n', end - s) + 1)
+			starts[k++] = s - f->text;
+	}
+	for (i = 0, total = 0; i < m->nouts; i++) {
+		u32 off = m->outs[i].text ? m->outs[i].text - f->text : 0, *hit;
+
+		if (!m->outs[i].h.ins)
+			continue;
+		hit = bsearch(&off, starts, lines, sizeof(u32), tlfs_cmp_u32);
+		for (k = 0; k < m->outs[i].h.ins; k++)
+			ids[total++] = hit ? f->ids[hit - starts + k] : 0;
+	}
+	kvfree(starts);
+	*out = ids;
+	return 0;
+}
+
 int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, struct tlfs_order *base,
 	       struct tlfs_order *cur)
 {
 	struct merge m = { base, cur };
 	struct tlfs_edit_range *ranges = NULL;
 	u64 total = 0, at = 0;
+	u32 *ids = NULL;
 	char *text = NULL;
 	u32 i, oi = 0;
 	int err = map_lines(&m);
@@ -321,17 +364,23 @@ int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, str
 						      m.outs[i].len, at };
 		at += m.outs[i].len;
 	}
+	if (!err && f->ids)
+		err = carry_ids(f, &m, &ids);
 	if (!err) {
 		kvfree(f->ranges);
 		kvfree(f->text);
+		kvfree(f->ids);
 		f->ranges = ranges;
 		f->text = text;
+		f->ids = ids;
 		f->req.nranges = m.nouts;
 		ranges = NULL;
 		text = NULL;
+		ids = NULL;
 	}
 	kvfree(ranges);
 	kvfree(text);
+	kvfree(ids);
 	kvfree(m.at);
 	kvfree(m.outs);
 	return err;
@@ -472,13 +521,6 @@ int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state)
 	return tlfs_op_put(op, &key, buf, size, true);
 }
 
-static int cmp_u64(const void *a, const void *b)
-{
-	u64 x = *(const u64 *)a, y = *(const u64 *)b;
-
-	return x < y ? -1 : x > y;
-}
-
 int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version)
 {
 	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL }, key;
@@ -508,7 +550,7 @@ int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage
 		if (!loaded) {
 			err = tlfs_load_order(op->br, op, lineage, version, &o);
 			if (!err)
-				sort(o.rec, o.n, sizeof(u64), cmp_u64, NULL);
+				sort(o.rec, o.n, sizeof(u64), tlfs_cmp_u64, NULL);
 			loaded = true;
 		}
 		if (!err)
@@ -518,7 +560,7 @@ int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage
 		for (k = 0; k < le32_to_cpu(h->nrecs) && !touched; k++) {
 			u64 rec = get_unaligned_le64(blob + sizeof(*h) + k * 8);
 
-			touched = !bsearch(&rec, o.rec, o.n, sizeof(u64), cmp_u64);
+			touched = !bsearch(&rec, o.rec, o.n, sizeof(u64), tlfs_cmp_u64);
 		}
 		if (touched)
 			err = tlfs_op_set_conflict(op, lineage, key.offset >> 8, TLFS_CONFLICT_RESOLVED);

@@ -42,6 +42,7 @@ struct tlfs_plan {
 	u32 nhunks;
 	u64 trims;
 	u64 from;
+	u32 *given;
 	bool text;
 	bool prev;
 	bool gap;
@@ -67,6 +68,7 @@ struct tlfs_edit_job {
 	struct tlfs_edit_file req;
 	struct tlfs_edit_range *ranges;
 	char *text;
+	u32 *ids;
 	struct tlfs_plan p;
 	u64 run_start[EDIT_RUNS];
 	u64 run_count[EDIT_RUNS];
@@ -90,6 +92,11 @@ int tlfs_line_state_put(struct tlfs_op *op, u64 lineage, const struct tlfs_line_
 int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan *p, struct tlfs_line_state *st);
 int tlfs_op_set_lines_flag(struct tlfs_op *op, u64 lineage, u64 version, u64 first_rec);
 int tlfs_op_drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto);
+int tlfs_cmp_u64(const void *a, const void *b);
+int tlfs_cmp_u32(const void *a, const void *b);
+u32 *tlfs_sorted_ids(const struct tlfs_order *o);
+bool tlfs_has_id(const u32 *sorted, u32 n, u32 id);
+s32 *tlfs_map_ids(const struct tlfs_order *from, const struct tlfs_order *to);
 int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o);
 int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/bsearch.h>
 #include <linux/file.h>
 #include <linux/slab.h>
 #include <linux/sort.h>
@@ -625,6 +626,7 @@ int tlfs_op_drop_old_history(struct tlfs_op *op, u64 lineage, u64 upto)
 
 void tlfs_free_plan(struct tlfs_plan *p)
 {
+	kvfree(p->given);
 	tlfs_free_text(&p->t);
 	tlfs_free_order(&p->o);
 	kvfree(p->hunks);
@@ -706,11 +708,13 @@ int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan 
 				ids[ni] = p->o.rec[oi];
 		}
 		for (i = 0; !err && i < cur.ins; i++) {
-			u32 line = i < cur.del ? p->o.line_id[cur.old_pos + i] : (u32)le64_to_cpu(st->next_line);
 			u32 at = cur.new_pos + i;
+			u32 line = p->given && p->given[at] ? p->given[at] : i < cur.del ? p->o.line_id[cur.old_pos + i] : 0;
 
-			if (i >= cur.del)
+			if (!line) {
+				line = (u32)le64_to_cpu(st->next_line);
 				st->next_line = cpu_to_le64(line + 1);
+			}
 			err = write_line(op, lineage, st, line, p->t.buf + p->t.start[at], p->t.size[at], &ids[ni++]);
 		}
 		oi += cur.del;
@@ -886,11 +890,34 @@ void tlfs_lines_work(struct work_struct *work)
 	sb_end_write(fs->sb);
 }
 
-static int cmp_u64(const void *a, const void *b)
+int tlfs_cmp_u64(const void *a, const void *b)
 {
 	u64 x = *(const u64 *)a, y = *(const u64 *)b;
 
 	return x < y ? -1 : x > y;
+}
+
+int tlfs_cmp_u32(const void *a, const void *b)
+{
+	u32 x = *(const u32 *)a, y = *(const u32 *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+u32 *tlfs_sorted_ids(const struct tlfs_order *o)
+{
+	u32 *ids = kvmalloc_array(o->n + 1, sizeof(u32), GFP_KERNEL);
+
+	if (ids) {
+		memcpy(ids, o->line_id, o->n * sizeof(u32));
+		sort(ids, o->n, sizeof(u32), tlfs_cmp_u32, NULL);
+	}
+	return ids;
+}
+
+bool tlfs_has_id(const u32 *sorted, u32 n, u32 id)
+{
+	return bsearch(&id, sorted, n, sizeof(u32), tlfs_cmp_u32);
 }
 
 static int drop_parts(struct tlfs_op *op, u64 lineage, u64 version)
@@ -970,10 +997,10 @@ int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version)
 			err = w_flush(&w);
 		kfree(w.buf);
 		if (!err)
-			sort(cur.rec, cur.n, sizeof(u64), cmp_u64, NULL);
+			sort(cur.rec, cur.n, sizeof(u64), tlfs_cmp_u64, NULL);
 	}
 	if (!err)
-		sort(old.rec, old.n, sizeof(u64), cmp_u64, NULL);
+		sort(old.rec, old.n, sizeof(u64), tlfs_cmp_u64, NULL);
 	for (i = 0; !err && i < old.n; i++) {
 		while (j < cur.n && cur.rec[j] < old.rec[i])
 			j++;

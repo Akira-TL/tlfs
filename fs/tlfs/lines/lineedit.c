@@ -72,25 +72,46 @@ static int refine(struct tlfs_plan *p)
 	return err;
 }
 
+static bool needs_restore(const struct tlfs_order *o, const u32 *alive, const struct tlfs_edit_range *r, u32 id)
+{
+	u32 k;
+
+	if (!tlfs_has_id(alive, o->n, id))
+		return true;
+	for (k = r->start; k < r->start + r->count; k++)
+		if (o->line_id[k] == id)
+			return true;
+	return false;
+}
+
 static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct tlfs_edit_job *f)
 {
 	struct tlfs_order *o = &f->p.o;
 	bool crlf = o->flags & TLFS_LINES_CRLF;
 	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0, old = 0;
-	u32 i, oi = 0, len, id, cap_hunks = 0;
+	u32 i, oi = 0, len, id, cap_hunks = 0, lines = 0, *alive = NULL;
+	const u32 *ids = f->ids;
 	s64 shift = 0;
 	int err = 0;
 
-	for (i = 0; i < f->req.nranges; i++)
+	for (i = 0; i < f->req.nranges; i++) {
 		cap += f->ranges[i].len + 2 * (u64)f->ranges[i].lines;
+		lines += f->ranges[i].lines;
+	}
 	if (cap > TLFS_LINES_FILE_MAX + EDIT_TEXT * 2)
 		return -EFBIG;
 	f->p.t.buf = kvmalloc(cap + LINE_ROOM, GFP_KERNEL);
 	if (!f->p.t.buf)
 		return -ENOMEM;
+	if (ids) {
+		alive = tlfs_sorted_ids(o);
+		f->p.given = kvcalloc(o->n + lines + 1, sizeof(u32), GFP_KERNEL);
+		if (!alive || !f->p.given)
+			err = -ENOMEM;
+	}
 	for (i = 0; !err && i <= f->req.nranges; i++) {
 		const struct tlfs_edit_range *r = i < f->req.nranges ? &f->ranges[i] : NULL;
-		u32 until = r ? r->start : o->n, k;
+		u32 until = r ? r->start : o->n, k, added;
 		const char *s, *end;
 
 		if (r && (r->start < oi || r->start > o->n || r->count > o->n - r->start)) {
@@ -111,26 +132,33 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 			break;
 		s = f->text + r->text;
 		end = s + r->len;
-		for (k = 0; k < r->lines; k++) {
+		for (k = 0, added = 0; k < r->lines; k++) {
 			const char *nl = memchr(s, '\n', end - s);
+			u32 given = ids ? *ids++ : 0;
 
 			if (!nl || nl - s > LINE_ROOM) {
 				err = nl ? -E2BIG : -EINVAL;
 				break;
 			}
-			memcpy(f->p.t.buf + pos, s, nl - s);
-			pos += nl - s;
-			put_eol(f->p.t.buf, &pos, crlf);
+			if (!given || needs_restore(o, alive, r, given)) {
+				memcpy(f->p.t.buf + pos, s, nl - s);
+				pos += nl - s;
+				put_eol(f->p.t.buf, &pos, crlf);
+				if (given)
+					f->p.given[r->start + shift + added] = given;
+				added++;
+			}
 			s = nl + 1;
 		}
 		if (!err && s != end)
 			err = -EINVAL;
-		if (!err && (r->count || r->lines))
+		if (!err && (r->count || added))
 			err = tlfs_add_hunk(&f->p.hunks, &f->p.nhunks, &cap_hunks,
-				       (struct tlfs_hunk){ r->start, r->count, r->start + shift, r->lines });
-		shift += (s64)r->lines - r->count;
+				       (struct tlfs_hunk){ r->start, r->count, r->start + shift, added });
+		shift += (s64)added - r->count;
 		oi = r->start + r->count;
 	}
+	kvfree(alive);
 	if (err)
 		return err;
 	if ((o->flags & TLFS_LINES_NOEOL) && pos)
@@ -145,7 +173,7 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		return err;
 	f->p.text = true;
 	f->p.prev = true;
-	return refine(&f->p);
+	return f->p.given ? 0 : refine(&f->p);
 }
 
 static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u64 len)
@@ -480,6 +508,7 @@ long tlfs_edit_ioctl(struct file *file, struct tlfs_edit_arg __user *uarg)
 			fput(files[i].file);
 		kvfree(files[i].ranges);
 		kvfree(files[i].text);
+		kvfree(files[i].ids);
 		tlfs_free_plan(&files[i].p);
 		tlfs_free_conflicts(&files[i]);
 	}
@@ -585,6 +614,7 @@ static int resolve_ours(struct file *file, const struct tlfs_conflict *h, const 
 			fput(job->file);
 		kvfree(job->ranges);
 		kvfree(job->text);
+		kvfree(job->ids);
 		tlfs_free_plan(&job->p);
 		tlfs_free_conflicts(job);
 		kvfree(job);
@@ -752,32 +782,125 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 	return err;
 }
 
-static int job_from_text(struct tlfs_edit_job *f, u64 version, struct tlfs_text *t);
+
+struct inverse {
+	struct tlfs_edit_job *f;
+	struct tlfs_branch *br;
+	u64 lineage;
+	const struct tlfs_order *before;
+	struct tlfs_edit_range *r;
+	u64 used;
+	u64 cap;
+	u32 nids;
+	char *line;
+};
+
+static void open_range(struct inverse *iv, u32 at)
+{
+	if (iv->r)
+		return;
+	iv->r = &iv->f->ranges[iv->f->req.nranges++];
+	*iv->r = (struct tlfs_edit_range){ .start = at, .text = iv->used };
+}
+
+static int put_back(struct inverse *iv, u32 k)
+{
+	u32 len, id;
+	int err = tlfs_read_line(iv->br, NULL, iv->lineage, iv->before->rec[k], iv->line, &len, &id);
+
+	if (!err && iv->used + len + 1 > iv->cap) {
+		u64 cap = max(2 * iv->cap, iv->used + len + 1);
+		char *more = kvrealloc(iv->f->text, cap, GFP_KERNEL);
+
+		if (!more)
+			return -ENOMEM;
+		iv->f->text = more;
+		iv->cap = cap;
+	}
+	if (err)
+		return err;
+	memcpy(iv->f->text + iv->used, iv->line, len);
+	iv->used += len;
+	iv->f->text[iv->used++] = '\n';
+	iv->r->lines++;
+	iv->r->len += len + 1;
+	iv->f->ids[iv->nids++] = iv->before->line_id[k];
+	return 0;
+}
+
+static int build_inverse(struct inverse *iv, const struct tlfs_order *after, const s32 *at)
+{
+	const struct tlfs_order *before = iv->before;
+	s32 *from = kvmalloc_array(after->n + 1, sizeof(*from), GFP_KERNEL);
+	u32 *gap = kvmalloc_array(before->n + 1, sizeof(*gap), GFP_KERNEL);
+	u32 g, k, last = 0;
+	int err = from && gap ? 0 : -ENOMEM;
+
+	for (g = 0; !err && g < after->n; g++)
+		from[g] = -1;
+	for (k = 0; !err && k < before->n; k++) {
+		if (at[k] >= 0) {
+			from[at[k]] = k;
+			last = at[k] + 1;
+		}
+		gap[k] = last;
+	}
+	for (g = 0, k = 0; !err && g <= after->n; g++) {
+		for (; !err && k < before->n && (at[k] >= 0 ? (u32)at[k] < g : gap[k] <= g); k++) {
+			if (at[k] >= 0)
+				continue;
+			open_range(iv, g);
+			err = put_back(iv, k);
+		}
+		if (err || g == after->n)
+			break;
+		if (from[g] >= 0 && after->rec[g] == before->rec[from[g]]) {
+			iv->r = NULL;
+			continue;
+		}
+		open_range(iv, g);
+		iv->r->count++;
+		if (from[g] >= 0)
+			err = put_back(iv, from[g]);
+	}
+	kvfree(from);
+	kvfree(gap);
+	return err;
+}
 
 static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 {
+	struct tlfs_branch *br = TLFS_BR(f->inode);
 	u64 lineage = TLFS_I(f->inode)->lineage;
+	struct tlfs_order before = { 0 }, after = { 0 };
+	struct inverse iv = { f, br, lineage, &before };
 	struct tlfs_version_item prev, cur;
-	struct tlfs_text t = { 0 };
+	s32 *at = NULL;
 	int err = version > 1 ? 0 : -EOPNOTSUPP;
 
 	if (!err)
-		err = tlfs_lookup_version(TLFS_BR(f->inode), lineage, version - 1, &prev);
-	if (!err)
-		err = tlfs_lookup_version(TLFS_BR(f->inode), lineage, version, &cur);
+		err = tlfs_lookup_version(br, lineage, version - 1, &prev) ?: tlfs_lookup_version(br, lineage, version, &cur);
 	if (!err && (!(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES) || !(le64_to_cpu(cur.flags) & TLFS_VERSION_LINES)))
 		err = -EILSEQ;
-	if (!err) {
-		t.buf = tlfs_assemble_lines(TLFS_BR(f->inode), lineage, version - 1, le64_to_cpu(prev.size));
-		if (IS_ERR(t.buf)) {
-			err = PTR_ERR(t.buf);
-			t.buf = NULL;
-		}
-	}
-	t.len = le64_to_cpu(prev.size);
 	if (!err)
-		err = job_from_text(f, version, &t);
-	tlfs_free_text(&t);
+		err = tlfs_load_order(br, NULL, lineage, version - 1, &before) ?: tlfs_fill_lines(br, lineage, &before) ?:
+		      tlfs_load_order(br, NULL, lineage, version, &after) ?: tlfs_fill_lines(br, lineage, &after);
+	if (!err) {
+		at = tlfs_map_ids(&before, &after);
+		f->ranges = kvmalloc_array(after.n + before.n + 1, sizeof(*f->ranges), GFP_KERNEL);
+		f->ids = kvmalloc_array(before.n + 1, sizeof(u32), GFP_KERNEL);
+		iv.line = kvmalloc(LINE_ROOM, GFP_KERNEL);
+		if (!at || !f->ranges || !f->ids || !iv.line)
+			err = -ENOMEM;
+	}
+	if (!err)
+		err = build_inverse(&iv, &after, at);
+	f->req.base = version;
+	f->loaded = true;
+	kvfree(iv.line);
+	kvfree(at);
+	tlfs_free_order(&before);
+	tlfs_free_order(&after);
 	return err;
 }
 
@@ -881,6 +1004,7 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 			iput(jobs[i].inode);
 		kvfree(jobs[i].ranges);
 		kvfree(jobs[i].text);
+		kvfree(jobs[i].ids);
 		tlfs_free_plan(&jobs[i].p);
 		tlfs_free_conflicts(&jobs[i]);
 	}
@@ -979,6 +1103,7 @@ int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *co
 	*conflicts = job.nconflicts;
 	kvfree(job.ranges);
 	kvfree(job.text);
+	kvfree(job.ids);
 	tlfs_free_plan(&job.p);
 	tlfs_free_conflicts(&job);
 	return err;
