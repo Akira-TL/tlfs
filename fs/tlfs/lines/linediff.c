@@ -252,6 +252,16 @@ static int anchored(struct span *sp, u32 as, u32 ae, u32 bs, u32 be)
 	return err;
 }
 
+int tlfs_line_diff_range(const u64 *a, u32 as, u32 ae, const u64 *b, u32 bs, u32 be, struct tlfs_hunk **list,
+			 u32 *count, u32 *cap)
+{
+	struct span sp = { a, b, list, count, *cap };
+	int err = anchored(&sp, as, ae, bs, be);
+
+	*cap = sp.cap;
+	return err;
+}
+
 int tlfs_line_diff(const struct tlfs_order *o, const struct tlfs_text *t, struct tlfs_hunk **list, u32 *count)
 {
 	struct span sp = { o->hash, t->hash, list, count, 0 };

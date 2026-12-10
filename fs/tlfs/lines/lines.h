@@ -81,6 +81,8 @@ void tlfs_free_text(struct tlfs_text *t);
 int tlfs_text_split(struct tlfs_text *t);
 void tlfs_free_plan(struct tlfs_plan *p);
 int tlfs_line_diff(const struct tlfs_order *o, const struct tlfs_text *t, struct tlfs_hunk **list, u32 *count);
+int tlfs_line_diff_range(const u64 *a, u32 as, u32 ae, const u64 *b, u32 bs, u32 be, struct tlfs_hunk **list,
+			 u32 *count, u32 *cap);
 int tlfs_line_state_read(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, struct tlfs_line_state *st);
 int tlfs_line_state_put(struct tlfs_op *op, u64 lineage, const struct tlfs_line_state *st);
 int tlfs_op_store_plan(struct tlfs_op *op, u64 lineage, u64 v, struct tlfs_plan *p, struct tlfs_line_state *st);

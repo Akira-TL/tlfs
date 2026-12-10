@@ -35,6 +35,12 @@ expect_eq "$(tlfs log b | wc -l)" "2" "no new version after a failed group"
 expect_eq "$(head -1 b)" "b1" "content after a failed group"
 expect_eq "$(tlfs-test bad-edit a 1)" "Invalid argument" "line count that does not match the text, on a stale base"
 
+seq 1 100 | sed 's/^/l/' >big && settle || fail "setup of big failed"
+{ echo new; seq 1 100 | sed 's/^/l/'; } >/tmp/p && echo q >/tmp/q || fail "temp files for big failed"
+tlfs edit big 1 1 100 /tmp/p >/dev/null || fail "replacing all of big failed"
+tlfs edit big 1 51 0 /tmp/q >/dev/null || fail "inserting into big on the old base failed"
+expect_eq "$(grep -x -e l50 -e q -e l51 big | tr '\n' ' ')" "l50 q l51 " "insert after a line a large replacement kept"
+
 tlfs edit a 3 1 1 /tmp/y b 2 1 1 /tmp/x >/dev/null || fail "edit before crash failed"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
 cd / && umount "$MNT" || fail "umount failed"

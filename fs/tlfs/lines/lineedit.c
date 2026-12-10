@@ -56,19 +56,33 @@ static void put_eol(char *buf, u64 *pos, bool crlf)
 	buf[(*pos)++] = '\n';
 }
 
+static int refine(struct tlfs_plan *p)
+{
+	struct tlfs_hunk *coarse = p->hunks;
+	u32 n = p->nhunks, cap = 0, i;
+	int err = 0;
+
+	p->hunks = NULL;
+	p->nhunks = 0;
+	for (i = 0; !err && i < n; i++)
+		err = tlfs_line_diff_range(p->o.hash, coarse[i].old_pos, coarse[i].old_pos + coarse[i].del, p->t.hash,
+					   coarse[i].new_pos, coarse[i].new_pos + coarse[i].ins, &p->hunks, &p->nhunks,
+					   &cap);
+	kvfree(coarse);
+	return err;
+}
+
 static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct tlfs_edit_job *f)
 {
 	struct tlfs_order *o = &f->p.o;
 	bool crlf = o->flags & TLFS_LINES_CRLF;
 	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0, old = 0;
-	u32 i, oi = 0, len, id, cap_hunks = 0, total = 0;
+	u32 i, oi = 0, len, id, cap_hunks = 0;
 	s64 shift = 0;
 	int err = 0;
 
-	for (i = 0; i < f->req.nranges; i++) {
+	for (i = 0; i < f->req.nranges; i++)
 		cap += f->ranges[i].len + 2 * (u64)f->ranges[i].lines;
-		total += f->ranges[i].lines;
-	}
 	if (cap > TLFS_LINES_FILE_MAX + EDIT_TEXT * 2)
 		return -EFBIG;
 	f->p.t.buf = kvmalloc(cap + LINE_ROOM, GFP_KERNEL);
@@ -76,7 +90,7 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		return -ENOMEM;
 	for (i = 0; !err && i <= f->req.nranges; i++) {
 		const struct tlfs_edit_range *r = i < f->req.nranges ? &f->ranges[i] : NULL;
-		u32 until = r ? r->start : o->n, k, done = 0;
+		u32 until = r ? r->start : o->n, k;
 		const char *s, *end;
 
 		if (r && (r->start < oi || r->start > o->n || r->count > o->n - r->start)) {
@@ -108,7 +122,6 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 			pos += nl - s;
 			put_eol(f->p.t.buf, &pos, crlf);
 			s = nl + 1;
-			done++;
 		}
 		if (!err && s != end)
 			err = -EINVAL;
@@ -132,7 +145,7 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		return err;
 	f->p.text = true;
 	f->p.prev = true;
-	return 0;
+	return refine(&f->p);
 }
 
 static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u64 len)
