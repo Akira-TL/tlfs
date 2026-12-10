@@ -69,15 +69,20 @@ int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struc
 	return err;
 }
 
+bool tlfs_dir_change_ok(const struct tlfs_dir_change *c, u16 size)
+{
+	u16 len1 = le16_to_cpu(c->len1), len2 = le16_to_cpu(c->len2);
+
+	return size >= sizeof(*c) && len1 <= TLFS_NAME_LEN && len2 <= TLFS_NAME_LEN && size == sizeof(*c) + len1 + len2;
+}
+
 static int read_change(struct tlfs_branch *br, u64 dir, u64 change, struct tlfs_dir_change *c)
 {
 	struct tlfs_key key = { dir, TLFS_DIRLOG_KEY, change };
 	u16 size;
 	int err = tlfs_br_lookup(br, &key, c, CHANGE_ROOM, &size);
 
-	if (!err && (size < sizeof(*c) || size != sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2)))
-		err = -EUCLEAN;
-	return err;
+	return !err && !tlfs_dir_change_ok(c, size) ? -EUCLEAN : err;
 }
 
 static void fill_info(struct tlfs_dir_change_info *info, u64 change, const struct tlfs_dir_change *c)
@@ -131,7 +136,7 @@ static long list_changes(struct inode *dir, struct tlfs_dir_changes_arg __user *
 			err = 0;
 			break;
 		}
-		if (!err && (size < sizeof(*c) || size != sizeof(*c) + le16_to_cpu(c->len1) + le16_to_cpu(c->len2)))
+		if (!err && !tlfs_dir_change_ok(c, size))
 			err = -EUCLEAN;
 		if (err)
 			break;
