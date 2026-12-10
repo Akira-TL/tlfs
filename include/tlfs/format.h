@@ -28,11 +28,12 @@
 #define TLFS_FEATURE_INCOMPAT_LOG_RANGE	(1ULL << 6)
 #define TLFS_FEATURE_INCOMPAT_NODE16K	(1ULL << 7)
 #define TLFS_FEATURE_INCOMPAT_DIR_FILES	(1ULL << 8)
+#define TLFS_FEATURE_INCOMPAT_CONFLICT_IDS	(1ULL << 9)
 #define TLFS_FEATURE_INCOMPAT_SUPP	(TLFS_FEATURE_INCOMPAT_NAME_LOG | TLFS_FEATURE_INCOMPAT_INLINE | \
 				 TLFS_FEATURE_INCOMPAT_DATA_CSUM | TLFS_FEATURE_INCOMPAT_DUP_META | \
 				 TLFS_FEATURE_INCOMPAT_GROWN | TLFS_FEATURE_INCOMPAT_COMPRESSED | \
 				 TLFS_FEATURE_INCOMPAT_LOG_RANGE | TLFS_FEATURE_INCOMPAT_NODE16K | \
-				 TLFS_FEATURE_INCOMPAT_DIR_FILES)
+				 TLFS_FEATURE_INCOMPAT_DIR_FILES | TLFS_FEATURE_INCOMPAT_CONFLICT_IDS)
 #define TLFS_NODE_BLOCKS(incompat)	(TLFS_NODE_SPAN * ((incompat) & TLFS_FEATURE_INCOMPAT_DUP_META ? 2 : 1))
 
 #define TLFS_BLOCK_SHIFT	12
@@ -468,18 +469,22 @@ struct tlfs_group {
 #define TLFS_CONFLICT_HINT	2
 #define TLFS_CONFLICT_PART	896
 
+#define TLFS_CONFLICT_LINE	12
+
 struct tlfs_conflict {
 	__u8 state;
 	__u8 kind;
 	__le16 reserved0;
 	__le32 base_start;
 	__le32 base_count;
-	__le32 nrecs;
+	__le32 nlines;
 	__le64 base;
 	__le64 theirs;
 	__le64 ours;
 	__le64 group;
-	__le64 anchor;
+	__le64 resolver;
+	__le32 before;
+	__le32 after;
 	struct tlfs_timespec time;
 	__le32 uid;
 	__le32 pid;

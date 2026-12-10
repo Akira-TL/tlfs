@@ -269,8 +269,10 @@ static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 		err = tlfs_line_state_put(op, lineage, &st);
 	if (!err)
 		err = tlfs_op_drop_old_history(op, lineage, f->version - 1);
+	if (!err && f->undo_hi)
+		err = tlfs_op_reopen_conflicts(op, inode, lineage, f->undo_lo, f->undo_hi);
 	if (!err)
-		err = tlfs_op_resolve_touched(op, inode, lineage, f->version);
+		err = tlfs_op_resolve_touched(op, inode, lineage, f->version, f->base);
 	if (!err)
 		err = tlfs_op_put_conflicts(op, lineage, f, group);
 	if (!err)
@@ -354,11 +356,11 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	if (!err && f->req.base != ti->versions)
 		err = tlfs_load_order(TLFS_BR(f->inode), NULL, ti->lineage, f->req.base, &old);
 	if (!err && f->req.base != ti->versions)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), ti->lineage, &old);
+		err = tlfs_fill_lines(TLFS_BR(f->inode), NULL, ti->lineage, &old);
 	if (!err)
 		err = tlfs_load_order(TLFS_BR(f->inode), NULL, ti->lineage, ti->versions, &f->p.o);
 	if (!err)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), ti->lineage, &f->p.o);
+		err = tlfs_fill_lines(TLFS_BR(f->inode), NULL, ti->lineage, &f->p.o);
 	if (!err && !f->loaded)
 		err = edit_fetch(f);
 	if (!err && f->req.base != ti->versions)
@@ -556,40 +558,23 @@ long tlfs_group_ioctl(struct file *file, struct tlfs_group_info __user *uarg)
 	return err;
 }
 
-static int resolve_ours(struct file *file, const struct tlfs_conflict *h, const u8 *blob)
+static int resolve_ours(struct file *file, const struct tlfs_conflict *h)
 {
 	struct inode *inode = file_inode(file);
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
-	u32 nrecs = le32_to_cpu(h->nrecs), len = le32_to_cpu(h->ours_len), i, k, lo = U32_MAX, hi = 0, found = 0;
-	const u8 *recs = blob + sizeof(*h);
-	const char *ours = (const char *)recs + nrecs * 8ULL;
+	u32 len = le32_to_cpu(h->ours_len), i, start = 0, count = 0, lines = 0;
+	const char *ours = (const char *)tlfs_conflict_ours(h);
 	struct tlfs_edit_job *job = kvzalloc(sizeof(*job), GFP_KERNEL);
+	struct tlfs_branch *br = TLFS_BR(inode);
 	struct tlfs_order o = { 0 };
-	u64 version, group, anchor = le64_to_cpu(h->anchor);
-	u32 start, count = 0, lines = 0;
+	u64 lineage = READ_ONCE(TLFS_I(inode)->lineage), version, group;
 	int err = job ? tlfs_lines_convert(inode) : -ENOMEM;
 
 	version = READ_ONCE(TLFS_I(inode)->versions);
 	if (!err)
-		err = tlfs_load_order(TLFS_BR(file_inode(file)), NULL, READ_ONCE(TLFS_I(inode)->lineage), version, &o);
-	start = o.n;
-	for (i = 0; !err && i < o.n; i++) {
-		for (k = 0; k < nrecs && get_unaligned_le64(recs + k * 8ULL) != o.rec[i]; k++)
-			;
-		if (k < nrecs) {
-			lo = min(lo, i);
-			hi = max(hi, i);
-			found++;
-		} else if (anchor && o.rec[i] == anchor && start == o.n) {
-			start = i;
-		}
-	}
-	if (!err && found && hi - lo + 1 != found)
-		err = -ESTALE;
-	if (!err && found) {
-		start = lo;
-		count = found;
-	}
+		err = tlfs_load_order(br, NULL, lineage, version, &o) ?: tlfs_fill_lines(br, NULL, lineage, &o);
+	if (!err)
+		err = tlfs_conflict_area(h, &o, &start, &count);
 	for (i = 0; i < len; i++)
 		lines += ours[i] == '\n';
 	if (!err) {
@@ -646,7 +631,7 @@ long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg)
 	if (h->state != TLFS_CONFLICT_OPEN || h->kind != TLFS_CONFLICT_CONFLICT)
 		err = -EINVAL;
 	if (!err && arg.choice == TLFS_RESOLVE_OURS)
-		err = resolve_ours(file, h, blob);
+		err = resolve_ours(file, h);
 	kvfree(blob);
 	if (!err)
 		err = tlfs_op_begin(TLFS_BR(file_inode(file)), &op);
@@ -656,7 +641,7 @@ long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg)
 	if (err)
 		return tlfs_op_end(&op, err);
 	if (((struct tlfs_conflict *)blob)->state == TLFS_CONFLICT_OPEN) {
-		err = tlfs_op_set_conflict(&op, lineage, arg.id, TLFS_CONFLICT_RESOLVED);
+		err = tlfs_op_set_conflict(&op, lineage, arg.id, TLFS_CONFLICT_RESOLVED, 0);
 		if (!err)
 			tlfs_conflict_event(&op, inode, TLFS_EVENT_RESOLVED, arg.id, blob);
 	}
@@ -664,7 +649,7 @@ long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg)
 	return tlfs_op_end(&op, err);
 }
 
-int tlfs_content_prepare(struct inode *inode, char *content, u64 size, struct tlfs_edit_job **out)
+int tlfs_content_prepare(struct inode *inode, char *content, u64 size, u64 target, struct tlfs_edit_job **out)
 {
 	struct tlfs_edit_job *job = kvzalloc(sizeof(*job), GFP_KERNEL);
 	int err;
@@ -673,6 +658,8 @@ int tlfs_content_prepare(struct inode *inode, char *content, u64 size, struct tl
 	if (!job)
 		return -ENOMEM;
 	job->inode = inode;
+	job->undo_lo = target + 1;
+	job->undo_hi = U64_MAX;
 	job->p.t.buf = content;
 	job->p.t.len = size;
 	err = edit_write(TLFS_FS(inode->i_sb), job);
@@ -707,7 +694,8 @@ int tlfs_op_apply_content(struct tlfs_op *op, struct tlfs_edit_job *job)
 	i_size_write(inode, size);
 	ti->disk_size = size;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
-	return tlfs_op_seal(op, inode, 0);
+	err = tlfs_op_seal(op, inode, 0);
+	return err ?: tlfs_op_reopen_conflicts(op, inode, ti->lineage, job->undo_lo, job->undo_hi);
 }
 
 void tlfs_content_done(struct tlfs_edit_job *job)
@@ -723,7 +711,7 @@ static int revert_content(struct inode *inode, char *content, u64 size, u64 targ
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	struct tlfs_edit_job *job;
 	struct tlfs_op op;
-	int err = tlfs_content_prepare(inode, content, size, &job);
+	int err = tlfs_content_prepare(inode, content, size, target, &job);
 
 	if (err)
 		return err;
@@ -883,8 +871,8 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 	if (!err && (!(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES) || !(le64_to_cpu(cur.flags) & TLFS_VERSION_LINES)))
 		err = -EILSEQ;
 	if (!err)
-		err = tlfs_load_order(br, NULL, lineage, version - 1, &before) ?: tlfs_fill_lines(br, lineage, &before) ?:
-		      tlfs_load_order(br, NULL, lineage, version, &after) ?: tlfs_fill_lines(br, lineage, &after);
+		err = tlfs_load_order(br, NULL, lineage, version - 1, &before) ?: tlfs_fill_lines(br, NULL, lineage, &before) ?:
+		      tlfs_load_order(br, NULL, lineage, version, &after) ?: tlfs_fill_lines(br, NULL, lineage, &after);
 	if (!err) {
 		at = tlfs_map_ids(&before, &after);
 		f->ranges = kvmalloc_array(after.n + before.n + 1, sizeof(*f->ranges), GFP_KERNEL);
@@ -914,7 +902,7 @@ static int job_from_text(struct tlfs_edit_job *f, u64 version, struct tlfs_text 
 	int err = tlfs_load_order(TLFS_BR(f->inode), NULL, lineage, version, &o);
 
 	if (!err)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), lineage, &o);
+		err = tlfs_fill_lines(TLFS_BR(f->inode), NULL, lineage, &o);
 	if (!err)
 		err = tlfs_text_split(t);
 	if (!err)
@@ -986,6 +974,7 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 			err = inode_permission(file_mnt_idmap(file), inode, MAY_WRITE);
 		if (!err)
 			err = inverse_job(fs, &jobs[i], le64_to_cpu(gf[i].version));
+		jobs[i].undo_lo = jobs[i].undo_hi = le64_to_cpu(gf[i].version);
 	}
 	if (!err) {
 		sort(jobs, n, sizeof(*jobs), by_ino, swap_files);

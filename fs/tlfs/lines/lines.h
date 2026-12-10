@@ -52,9 +52,11 @@ struct tlfs_conflict_rec {
 	u8 kind;
 	u32 base_start;
 	u32 base_count;
-	u64 anchor;
-	u64 *recs;
-	u32 nrecs;
+	u32 before;
+	u32 after;
+	u32 *ids;
+	u64 *hashes;
+	u32 nlines;
 	char *ours;
 	u32 ours_len;
 	char *theirs;
@@ -75,6 +77,8 @@ struct tlfs_edit_job {
 	u32 nruns;
 	u64 version;
 	u64 base;
+	u64 undo_lo;
+	u64 undo_hi;
 	struct tlfs_conflict_rec *conflicts;
 	u32 nconflicts;
 	bool loaded;
@@ -100,8 +104,8 @@ s32 *tlfs_map_ids(const struct tlfs_order *from, const struct tlfs_order *to);
 int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 version, struct tlfs_order *o);
 int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);
-int tlfs_fill_lines(struct tlfs_branch *br, u64 lineage, struct tlfs_order *o);
-int tlfs_content_prepare(struct inode *inode, char *content, u64 size, struct tlfs_edit_job **out);
+int tlfs_fill_lines(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, struct tlfs_order *o);
+int tlfs_content_prepare(struct inode *inode, char *content, u64 size, u64 target, struct tlfs_edit_job **out);
 int tlfs_op_apply_content(struct tlfs_op *op, struct tlfs_edit_job *job);
 void tlfs_content_done(struct tlfs_edit_job *job);
 int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_point *at, struct tlfs_revert_arg *arg);
@@ -111,8 +115,10 @@ int tlfs_merge(struct tlfs_branch *br, u64 lineage, struct tlfs_edit_job *f, str
 	       struct tlfs_order *cur);
 void tlfs_free_conflicts(struct tlfs_edit_job *f);
 int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job *f, u64 group);
-int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version);
+int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version, u64 base);
+int tlfs_op_reopen_conflicts(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 lo, u64 hi);
 int tlfs_read_conflict(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 id, u8 **out, u64 *size);
-int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state);
+int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state, u64 resolver);
+int tlfs_conflict_area(const struct tlfs_conflict *h, const struct tlfs_order *o, u32 *start, u32 *count);
 
 #endif

@@ -227,7 +227,7 @@ void tlfs_conflict_event(struct tlfs_op *op, struct inode *inode, u16 type, u64 
 {
 	const struct tlfs_conflict *h = (const struct tlfs_conflict *)blob;
 	u32 ours_len = min(le32_to_cpu(h->ours_len), EVENT_TEXT), theirs_len = min(le32_to_cpu(h->theirs_len), EVENT_TEXT);
-	const u8 *ours = blob + sizeof(*h) + le32_to_cpu(h->nrecs) * 8ULL;
+	const u8 *ours = tlfs_conflict_ours(h);
 	const u8 *theirs = ours + le32_to_cpu(h->ours_len);
 	struct tlfs_version_item item = { 0 };
 	struct tlfs_key key = { TLFS_I(inode)->lineage, TLFS_VERSION_KEY, le64_to_cpu(h->theirs) };

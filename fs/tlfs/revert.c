@@ -360,7 +360,8 @@ static int plan_contents(struct mnt_idmap *idmap, struct tlfs_branch *br, struct
 				char *text = tlfs_assemble_lines(br, TLFS_I(inode)->lineage, version, le64_to_cpu(item.size));
 
 				err = IS_ERR(text) ? PTR_ERR(text) :
-						     tlfs_content_prepare(inode, text, le64_to_cpu(item.size), &c->job);
+						     tlfs_content_prepare(inode, text, le64_to_cpu(item.size), version,
+								      &c->job);
 				if (!IS_ERR(text))
 					kvfree(text);
 			} else {

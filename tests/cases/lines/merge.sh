@@ -9,6 +9,8 @@ theirs() { put "$4"; [ "$4" = "-" ] && t=- || t=/tmp/t; tlfs edit "$1" 1 "$2" "$
 ours() { put "$4"; [ "$4" = "-" ] && t=- || t=/tmp/t; tlfs edit "$1" 1 "$2" "$3" $t >/tmp/out || fail "ours $1"; }
 now() { tr '\n' ' ' <"$1"; }
 nconf() { grep -c ' conflict ' /tmp/out; }
+last() { tlfs log "$1" | tail -1 | awk '{ print $2 }'; }
+state() { tlfs conflicts "$1" | awk '/^conflict/ { print $3 }'; }
 
 mk c1 && theirs c1 2 1 T2 && ours c1 2 1 O2
 expect_eq "$(now c1)" "x1 T2 x3 x4 x5 x6 " "case 1 content" && expect_eq "$(nconf)" "1" "case 1 conflicts"
@@ -59,6 +61,24 @@ expect_eq "$(tlfs conflicts c9 | awk '/^conflict/ { print $3 }')" "resolved" "co
 id3=$(tlfs conflicts c3 | awk '/^conflict/ { print $2 }')
 tlfs resolve "$id3" theirs c3 && expect_eq "$(now c3)" "x1 x3 x4 x5 x6 " "content after choosing theirs"
 expect_eq "$(tlfs conflicts c3 | awk '/^conflict/ { print $3 }')" "resolved" "conflict resolved by choosing theirs"
+
+mk r1 && theirs r1 2 1 T2 && ours r1 2 1 O2 && put Z && tlfs edit r1 2 2 1 /tmp/t >/dev/null || fail "stale save"
+expect_eq "$(now r1)$(state r1)" "x1 Z x3 x4 x5 x6 open" "a save not knowing the conflict leaves it open"
+put F && tlfs edit r1 "$(last r1)" 2 1 /tmp/t >/dev/null && expect_eq "$(state r1)" "resolved" "a save knowing it"
+mk r3 && theirs r3 2 1 - && ours r3 2 1 O2 && put L && tlfs edit r3 "$(last r3)" 4 1 /tmp/t >/dev/null
+expect_eq "$(state r3)" "open" "a save elsewhere leaves a conflict over a deleted area open"
+put O2b && tlfs edit r3 "$(last r3)" 2 0 /tmp/t >/dev/null || fail "filling the gap failed"
+expect_eq "$(now r3)$(state r3)" "x1 O2b x3 x4 L x6 resolved" "filling the gap of a deleted area resolves it"
+mk r4 && theirs r4 2 1 T2 && ours r4 2 1 O2 && put F
+grp=$(tlfs edit r4 "$(last r4)" 2 1 /tmp/t | awk '/^group/ { print $2 }') && tlfs revert -g "$grp" . >/dev/null
+expect_eq "$(now r4)$(state r4)" "x1 T2 x3 x4 x5 x6 open" "reverting the resolving group reopens the conflict"
+put L && tlfs edit r4 "$(last r4)" 5 1 /tmp/t >/dev/null && expect_eq "$(state r4)" "open" "reopened stays open"
+mk r5 && theirs r5 2 1 T2 && ours r5 2 1 O2 && put F && tlfs edit r5 3 2 1 /tmp/t >/dev/null
+tlfs revert -v 3 r5 >/dev/null && expect_eq "$(now r5)$(state r5)" "x1 T2 x3 x4 x5 x6 open" "file revert reopens"
+sed -i 's/x5/y5/' r5 && settle && put L && tlfs edit r5 "$(last r5)" 6 1 /tmp/t >/dev/null
+expect_eq "$(now r5)$(state r5)" "x1 T2 x3 x4 y5 L open" "later saves keep it open"
+put L && tlfs edit c3 "$(last c3)" 4 1 /tmp/t >/dev/null && tlfs revert -v 3 c3 >/dev/null
+expect_eq "$(state c3)" "resolved" "a conflict resolved by choosing theirs stays resolved after a revert"
 
 seq 1 8 | sed 's/^/s/' >s && sleep 1
 for p in 1 2 3 4; do

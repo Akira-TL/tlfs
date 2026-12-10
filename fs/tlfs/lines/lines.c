@@ -389,7 +389,7 @@ int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 
 	return -EUCLEAN;
 }
 
-int tlfs_fill_lines(struct tlfs_branch *br, u64 lineage, struct tlfs_order *o)
+int tlfs_fill_lines(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, struct tlfs_order *o)
 {
 	char *line = kvmalloc(LINE_ROOM, GFP_KERNEL);
 	u32 i, len;
@@ -400,7 +400,7 @@ int tlfs_fill_lines(struct tlfs_branch *br, u64 lineage, struct tlfs_order *o)
 	if (!line || !o->line_id || !o->hash)
 		err = -ENOMEM;
 	for (i = 0; !err && i < o->n; i++) {
-		err = tlfs_read_line(br, NULL, lineage, o->rec[i], line, &len, &o->line_id[i]);
+		err = tlfs_read_line(br, op, lineage, o->rec[i], line, &len, &o->line_id[i]);
 		if (!err)
 			o->hash[i] = xxh64(line, len, 0);
 	}
@@ -675,7 +675,7 @@ static int make_plan(struct inode *inode, u64 lineage, u64 v, u64 size, u64 from
 	p->trims = READ_ONCE(TLFS_BR(inode)->line_trims);
 	err = tlfs_load_order(TLFS_BR(inode), NULL, lineage, p->from, &p->o);
 	if (!err)
-		err = tlfs_fill_lines(TLFS_BR(inode), lineage, &p->o);
+		err = tlfs_fill_lines(TLFS_BR(inode), NULL, lineage, &p->o);
 	if (!err)
 		err = tlfs_line_diff(&p->o, &p->t, &p->hunks, &p->nhunks);
 	if (err && READ_ONCE(TLFS_BR(inode)->line_trims) != p->trims)
@@ -799,7 +799,7 @@ static int convert_one(struct inode *inode, u64 v, u64 from)
 	if (!err && p.text)
 		err = tlfs_op_drop_old_history(&op, lineage, min(v, READ_ONCE(TLFS_I(inode)->versions) - 1));
 	if (!err && p.text)
-		err = tlfs_op_resolve_touched(&op, inode, lineage, v);
+		err = tlfs_op_resolve_touched(&op, inode, lineage, v, v - 1);
 	if (!err && p.text)
 		tlfs_log_needs_commit(op.br, inode);
 out:

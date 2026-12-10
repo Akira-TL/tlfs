@@ -4,7 +4,7 @@
 
 ## 布局
 
-块大小固定 4096 字节，树节点固定 16 KiB（4 块，同 btrfs 的默认 nodesize；btrfs 3.11 之前是 4 KiB，节点越大打包越紧、冷读的请求越少，tlfs#94），所有整数为小端。节点大小由不兼容位 `NODE16K` 标明，没有这一位的旧格式卷（4 KiB 节点）内核、`fsck.tlfs` 与 `tlfs-debug` 一律拒绝（`tlfs_super_problem`：“old format with 4 KiB tree nodes”），需要重新格式化，不提供迁移。不兼容位 8 `DIR_FILES`：目录 inode 条目的 `files` 字段（原保留字段的低 32 位）记着目录里非目录子项的个数（子目录数仍由链接数减 2 得到），供自动档位的行为门槛在 O(1) 内取得“目录统计分配时已有的子项”这一基数（见 [versions.md](versions.md)「自动判断」，tlfs#113）；没有这一位的旧卷同样一律拒绝（“old format without directory entry counts”）。计数只在目录项增删处（`add_entry`、`remove_entry`，与目录大小同处）随子项不是目录时加减一，日志回放按记录的增删调整，分支合并在目标上新建目录时与链接数一起清零。
+块大小固定 4096 字节，树节点固定 16 KiB（4 块，同 btrfs 的默认 nodesize；btrfs 3.11 之前是 4 KiB，节点越大打包越紧、冷读的请求越少，tlfs#94），所有整数为小端。节点大小由不兼容位 `NODE16K` 标明，没有这一位的旧格式卷（4 KiB 节点）内核、`fsck.tlfs` 与 `tlfs-debug` 一律拒绝（`tlfs_super_problem`：“old format with 4 KiB tree nodes”），需要重新格式化，不提供迁移。不兼容位 8 `DIR_FILES`：目录 inode 条目的 `files` 字段（原保留字段的低 32 位）记着目录里非目录子项的个数（子目录数仍由链接数减 2 得到），供自动档位的行为门槛在 O(1) 内取得“目录统计分配时已有的子项”这一基数（见 [versions.md](versions.md)「自动判断」，tlfs#113）；没有这一位的旧卷同样一律拒绝（“old format without directory entry counts”）。计数只在目录项增删处（`add_entry`、`remove_entry`，与目录大小同处）随子项不是目录时加减一，日志回放按记录的增删调整，分支合并在目标上新建目录时与链接数一起清零。不兼容位 9 `CONFLICT_IDS`：冲突条目按行编号与内容散列登记冲突区，并记着前后相邻行的编号与解决它的版本（见 [versions.md](versions.md)「按行三方合并与冲突」，tlfs#131）；旧布局按记录号登记，内核读到会按错的长度解析，没有这一位的旧卷同样一律拒绝（“old format with conflicts kept by record”）。
 
 | 块号 | 内容 |
 | --- | --- |
@@ -22,7 +22,7 @@
 
 挂载与检查时选“校验和正确、布局与设备大小自洽（引用计数页数等于总块数按每页计数向上取整，扩容过的卷不超过它、余下的由扩展区覆盖；数据区起点在设备内、根树在数据区内、空闲块数不超过总块数）、代数最大”的超级块；被篡改却重算了校验和的槽因此会被跳过、退回另一个槽，而不是挂载失败。
 
-格式特性位（参考 ext4 的三类）：超级块有 `feature_compat`、`feature_ro_compat`、`feature_incompat` 三个 64 位字段，`include/tlfs/format.h` 的 `TLFS_FEATURE_*_SUPP` 是这一版认识的位（现在有兼容位 0、1，只读兼容位 0、1，不兼容位 0 至 6）。超级块本身合法、只是带了不认识的位时，按类处理：不认识的不兼容位，内核拒绝挂载，`fsck.tlfs` 报告后不检查；不认识的只读兼容位，内核只允许只读挂载（重新挂成读写也拒绝），`fsck.tlfs` 同样报告后不检查；不认识的兼容位照常读写，内核提交时原样写回，`fsck.tlfs` 注明后照常检查。
+格式特性位（参考 ext4 的三类）：超级块有 `feature_compat`、`feature_ro_compat`、`feature_incompat` 三个 64 位字段，`include/tlfs/format.h` 的 `TLFS_FEATURE_*_SUPP` 是这一版认识的位（现在有兼容位 0、1，只读兼容位 0、1，不兼容位 0 至 9）。超级块本身合法、只是带了不认识的位时，按类处理：不认识的不兼容位，内核拒绝挂载，`fsck.tlfs` 报告后不检查；不认识的只读兼容位，内核只允许只读挂载（重新挂成读写也拒绝），`fsck.tlfs` 同样报告后不检查；不认识的兼容位照常读写，内核提交时原样写回，`fsck.tlfs` 注明后照常检查。
 
 登记规则：以后每次改磁盘格式都登记一位，不再改 `version`。旧内核读到新格式会读错或写坏的，记不兼容位；旧内核只读不会出错、但写会破坏新结构的，记只读兼容位；旧内核完全可以忽略的，记兼容位。新位在 `format.h` 里定义、加进对应的 `_SUPP`，在本节列出位号、含义与引入的版本；`mkfs.tlfs` 只为新建卷上用到的功能置位，已有卷第一次用到新功能时由内核置位并随下次提交写盘。`tlfs-debug set-feature 镜像 类别 位号` 可在镜像上置位，供用例模拟新格式。
 

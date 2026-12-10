@@ -150,8 +150,8 @@ static int add_theirs(struct tlfs_conflict_rec *c, u32 *cap, const char *line, u
 static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
 			const struct tlfs_edit_range *r, u8 kind)
 {
+	u32 lo = prev_before(m, r->start), hi = next_after(m, r->start + r->count), i, len, id, cap = 0;
 	struct tlfs_conflict_rec *c, *more;
-	u32 lo = m->c->n, hi = 0, i, len, id, cap = 0;
 	char *line;
 	int err = 0;
 
@@ -164,38 +164,25 @@ static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, st
 	c->kind = kind;
 	c->base_start = r->start;
 	c->base_count = r->count;
-	for (i = r->start; i < r->start + r->count; i++)
-		if (m->at[i] >= 0) {
-			lo = min_t(u32, lo, m->at[i]);
-			hi = max_t(u32, hi, m->at[i]);
-		}
-	if (kind == TLFS_CONFLICT_HINT) {
-		lo = prev_before(m, r->start);
-		hi = next_after(m, r->start);
-		hi = hi > lo ? hi - 1 : lo;
-		if (next_after(m, r->start) == lo)
-			lo = m->c->n;
-	}
-	c->anchor = next_after(m, r->start + r->count) < m->c->n ? m->c->rec[next_after(m, r->start + r->count)] : 0;
+	c->before = lo ? m->c->line_id[lo - 1] : 0;
+	c->after = hi < m->c->n ? m->c->line_id[hi] : 0;
+	c->nlines = hi - lo;
 	c->ours = kvmalloc(r->len + 1, GFP_KERNEL);
+	c->ids = kvmalloc_array(c->nlines + 1, sizeof(u32), GFP_KERNEL);
+	c->hashes = kvmalloc_array(c->nlines + 1, sizeof(u64), GFP_KERNEL);
 	line = kvmalloc(LINE_ROOM, GFP_KERNEL);
-	if (!c->ours || !line) {
+	if (!c->ours || !c->ids || !c->hashes || !line) {
 		kvfree(line);
 		return -ENOMEM;
 	}
 	memcpy(c->ours, f->text + r->text, r->len);
 	c->ours_len = r->len;
-	if (lo <= hi && lo < m->c->n) {
-		c->nrecs = hi - lo + 1;
-		c->recs = kvmalloc_array(c->nrecs, sizeof(u64), GFP_KERNEL);
-		if (!c->recs)
-			err = -ENOMEM;
-		for (i = 0; !err && i < c->nrecs; i++) {
-			c->recs[i] = m->c->rec[lo + i];
-			err = tlfs_read_line(br, NULL, lineage, c->recs[i], line, &len, &id);
-			if (!err)
-				err = add_theirs(c, &cap, line, len);
-		}
+	for (i = 0; !err && i < c->nlines; i++) {
+		c->ids[i] = m->c->line_id[lo + i];
+		c->hashes[i] = m->c->hash[lo + i];
+		err = tlfs_read_line(br, NULL, lineage, m->c->rec[lo + i], line, &len, &id);
+		if (!err)
+			err = add_theirs(c, &cap, line, len);
 	}
 	kvfree(line);
 	return err;
@@ -401,7 +388,8 @@ void tlfs_free_conflicts(struct tlfs_edit_job *f)
 	u32 i;
 
 	for (i = 0; i < f->nconflicts; i++) {
-		kvfree(f->conflicts[i].recs);
+		kvfree(f->conflicts[i].ids);
+		kvfree(f->conflicts[i].hashes);
 		kvfree(f->conflicts[i].ours);
 		kvfree(f->conflicts[i].theirs);
 	}
@@ -437,7 +425,7 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 	ktime_get_real_ts64(&now);
 	for (i = 0; !err && i < f->nconflicts; i++) {
 		struct tlfs_conflict_rec *c = &f->conflicts[i];
-		u64 size = sizeof(struct tlfs_conflict) + c->nrecs * 8ULL + c->ours_len + c->theirs_len;
+		u64 size = sizeof(struct tlfs_conflict) + c->nlines * (u64)TLFS_CONFLICT_LINE + c->ours_len + c->theirs_len;
 		struct tlfs_conflict *h = kvzalloc(size, GFP_KERNEL);
 		u8 *p = (u8 *)(h + 1);
 		u32 k;
@@ -449,12 +437,13 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 			.kind = c->kind,
 			.base_start = cpu_to_le32(c->base_start),
 			.base_count = cpu_to_le32(c->base_count),
-			.nrecs = cpu_to_le32(c->nrecs),
+			.nlines = cpu_to_le32(c->nlines),
 			.base = cpu_to_le64(f->base),
 			.theirs = cpu_to_le64(f->req.base),
 			.ours = cpu_to_le64(f->version),
 			.group = cpu_to_le64(group),
-			.anchor = cpu_to_le64(c->anchor),
+			.before = cpu_to_le32(c->before),
+			.after = cpu_to_le32(c->after),
 			.time = { cpu_to_le64(now.tv_sec), cpu_to_le32(now.tv_nsec) },
 			.uid = cpu_to_le32(from_kuid(&init_user_ns, current_fsuid())),
 			.pid = cpu_to_le32(task_tgid_nr(current)),
@@ -462,8 +451,10 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 			.theirs_len = cpu_to_le32(c->theirs_len),
 		};
 		strscpy_pad(h->comm, current->comm);
-		for (k = 0; k < c->nrecs; k++, p += 8)
-			put_unaligned_le64(c->recs[k], p);
+		for (k = 0; k < c->nlines; k++, p += 4)
+			put_unaligned_le32(c->ids[k], p);
+		for (k = 0; k < c->nlines; k++, p += 8)
+			put_unaligned_le64(c->hashes[k], p);
 		memcpy(p, c->ours, c->ours_len);
 		memcpy(p + c->ours_len, c->theirs, c->theirs_len);
 		c->id = op->fs->next_conflict++;
@@ -507,8 +498,7 @@ int tlfs_read_conflict(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, 
 	if (!err) {
 		const struct tlfs_conflict *h = (const struct tlfs_conflict *)buf;
 
-		if (*size != sizeof(*h) + le32_to_cpu(h->nrecs) * 8ULL + le32_to_cpu(h->ours_len) +
-			     le32_to_cpu(h->theirs_len))
+		if (*size != tlfs_conflict_ours(h) - buf + le32_to_cpu(h->ours_len) + le32_to_cpu(h->theirs_len))
 			err = -EUCLEAN;
 	}
 	if (err)
@@ -518,69 +508,182 @@ int tlfs_read_conflict(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, 
 	return err;
 }
 
-int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state)
+int tlfs_op_set_conflict(struct tlfs_op *op, u64 lineage, u64 id, u8 state, u64 resolver)
 {
 	struct tlfs_key key = { lineage, TLFS_CONFLICT_KEY, id << 8 };
 	u8 buf[TLFS_CONFLICT_PART];
+	struct tlfs_conflict *h = (struct tlfs_conflict *)buf;
 	u16 size;
 	int err = tlfs_op_lookup(op, &key, buf, sizeof(buf), &size);
 
 	if (err)
 		return err;
-	((struct tlfs_conflict *)buf)->state = state;
+	h->state = state;
+	h->resolver = cpu_to_le64(resolver);
 	return tlfs_op_put(op, &key, buf, size, true);
 }
 
-int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version)
+#define MISSING S64_MIN
+
+static s64 neighbour(u32 id, s32 at, s64 edge)
 {
-	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL }, key;
-	struct tlfs_order o = { 0 };
+	return !id ? edge : at >= 0 ? at : MISSING;
+}
+
+static int locate(const struct tlfs_conflict *h, const struct tlfs_order *o, s32 **at)
+{
+	u32 n = le32_to_cpu(h->nlines), k;
+	u32 *ids = kvmalloc_array(n + 2, sizeof(u32), GFP_KERNEL);
+	const u8 *p = (const u8 *)(h + 1);
+	struct tlfs_order probe = { .n = n + 2, .line_id = ids };
+
+	if (!ids)
+		return -ENOMEM;
+	ids[0] = le32_to_cpu(h->before);
+	for (k = 0; k < n; k++)
+		ids[k + 1] = get_unaligned_le32(p + k * 4ULL);
+	ids[n + 1] = le32_to_cpu(h->after);
+	*at = tlfs_map_ids(&probe, o);
+	kvfree(ids);
+	return *at ? 0 : -ENOMEM;
+}
+
+static bool area_changed(const struct tlfs_conflict *h, const struct tlfs_order *o, const s32 *at)
+{
+	u32 n = le32_to_cpu(h->nlines), k;
+	const u8 *hashes = (const u8 *)(h + 1) + n * 4ULL;
+	s64 before = neighbour(le32_to_cpu(h->before), at[0], -1);
+	s64 after = neighbour(le32_to_cpu(h->after), at[n + 1], o->n);
+
+	for (k = 0; k < n; k++)
+		if (at[k + 1] < 0 || o->hash[at[k + 1]] != get_unaligned_le64(hashes + k * 8ULL))
+			return true;
+	return before != MISSING && after != MISSING && after - before - 1 != n;
+}
+
+int tlfs_conflict_area(const struct tlfs_conflict *h, const struct tlfs_order *o, u32 *start, u32 *count)
+{
+	u32 n = le32_to_cpu(h->nlines), k, lo = U32_MAX, hi = 0;
+	s64 before, after;
+	s32 *at;
+	int err = locate(h, o, &at);
+
+	if (err)
+		return err;
+	before = neighbour(le32_to_cpu(h->before), at[0], -1);
+	after = neighbour(le32_to_cpu(h->after), at[n + 1], o->n);
+	for (k = 0; k < n; k++)
+		if (at[k + 1] >= 0) {
+			lo = min_t(u32, lo, at[k + 1]);
+			hi = max_t(u32, hi, at[k + 1]);
+		}
+	if (before != MISSING && after != MISSING && after > before) {
+		*start = before + 1;
+		*count = after - before - 1;
+	} else if (lo <= hi) {
+		*start = lo;
+		*count = hi - lo + 1;
+	} else {
+		err = -ESTALE;
+	}
+	kvfree(at);
+	return err;
+}
+
+static int next_conflict(struct tlfs_op *op, u64 lineage, struct tlfs_key *after, u8 *part, u64 *id)
+{
+	const struct tlfs_conflict *h = (const struct tlfs_conflict *)part;
+	struct tlfs_key key;
+	u16 size;
+	int err;
+
+	for (;;) {
+		err = tlfs_op_next(op, after, &key, part, TLFS_CONFLICT_PART, &size);
+		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
+				       (key.objectid != lineage || key.type != TLFS_CONFLICT_KEY)))
+			return -ENOENT;
+		if (err)
+			return err;
+		*after = (struct tlfs_key){ lineage, TLFS_CONFLICT_KEY, key.offset | 0xff };
+		if (!(key.offset & 0xff) && size >= sizeof(*h) && h->kind == TLFS_CONFLICT_CONFLICT) {
+			*id = key.offset >> 8;
+			return 0;
+		}
+	}
+}
+
+static int resolve_one(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 id, const struct tlfs_order *o,
+		       u64 version)
+{
+	const struct tlfs_conflict *h;
+	u64 size;
+	s32 *at = NULL;
+	u8 *blob;
+	int err = tlfs_read_conflict(op->br, op, lineage, id, &blob, &size);
+
+	if (err)
+		return err;
+	h = (const struct tlfs_conflict *)blob;
+	err = locate(h, o, &at);
+	if (!err && area_changed(h, o, at)) {
+		err = tlfs_op_set_conflict(op, lineage, id, TLFS_CONFLICT_RESOLVED, version);
+		if (!err)
+			tlfs_conflict_event(op, inode, TLFS_EVENT_RESOLVED, id, blob);
+	}
+	kvfree(at);
+	kvfree(blob);
+	return err;
+}
+
+int tlfs_op_resolve_touched(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 version, u64 base)
+{
+	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL };
 	u8 *part = kmalloc(TLFS_CONFLICT_PART, GFP_KERNEL);
 	const struct tlfs_conflict *h = (const struct tlfs_conflict *)part;
+	struct tlfs_order o = { 0 };
 	bool loaded = false;
-	u16 size;
 	int err = part ? 0 : -ENOMEM;
+	u64 id;
 
-	while (!err) {
-		u8 *blob;
-		u64 bsize, k;
-		bool touched = false;
-
-		err = tlfs_op_next(op, &after, &key, part, TLFS_CONFLICT_PART, &size);
-		if (err == -ENOENT || ((!err || err == -EOVERFLOW) &&
-				       (key.objectid != lineage || key.type != TLFS_CONFLICT_KEY))) {
-			err = 0;
-			break;
-		}
-		if (err)
-			break;
-		after = (struct tlfs_key){ lineage, TLFS_CONFLICT_KEY, key.offset | 0xff };
-		if ((key.offset & 0xff) || size < sizeof(*h) || h->state != TLFS_CONFLICT_OPEN || !h->nrecs)
+	while (!err && !(err = next_conflict(op, lineage, &after, part, &id))) {
+		if (h->state != TLFS_CONFLICT_OPEN || base < le64_to_cpu(h->ours))
 			continue;
 		if (!loaded) {
-			err = tlfs_load_order(op->br, op, lineage, version, &o);
-			if (!err)
-				sort(o.rec, o.n, sizeof(u64), tlfs_cmp_u64, NULL);
+			err = tlfs_load_order(op->br, op, lineage, version, &o) ?:
+			      tlfs_fill_lines(op->br, op, lineage, &o);
 			loaded = true;
 		}
 		if (!err)
-			err = tlfs_read_conflict(op->br, op, lineage, key.offset >> 8, &blob, &bsize);
-		if (err)
-			break;
-		for (k = 0; k < le32_to_cpu(h->nrecs) && !touched; k++) {
-			u64 rec = get_unaligned_le64(blob + sizeof(*h) + k * 8);
-
-			touched = !bsearch(&rec, o.rec, o.n, sizeof(u64), tlfs_cmp_u64);
-		}
-		if (touched)
-			err = tlfs_op_set_conflict(op, lineage, key.offset >> 8, TLFS_CONFLICT_RESOLVED);
-		if (touched && !err)
-			tlfs_conflict_event(op, inode, TLFS_EVENT_RESOLVED, key.offset >> 8, blob);
-		kvfree(blob);
+			err = resolve_one(op, inode, lineage, id, &o, version);
 	}
 	tlfs_free_order(&o);
 	kfree(part);
-	return err;
+	return err == -ENOENT ? 0 : err;
+}
+
+int tlfs_op_reopen_conflicts(struct tlfs_op *op, struct inode *inode, u64 lineage, u64 lo, u64 hi)
+{
+	struct tlfs_key after = { lineage, TLFS_CONFLICT_KEY - 1, ~0ULL };
+	u8 *part = kmalloc(TLFS_CONFLICT_PART, GFP_KERNEL);
+	const struct tlfs_conflict *h = (const struct tlfs_conflict *)part;
+	int err = part ? 0 : -ENOMEM;
+	u64 id, by, size;
+	u8 *blob;
+
+	while (!err && !(err = next_conflict(op, lineage, &after, part, &id))) {
+		by = le64_to_cpu(h->resolver);
+		if (h->state != TLFS_CONFLICT_RESOLVED || by < lo || by > hi || le64_to_cpu(h->ours) >= lo)
+			continue;
+		err = tlfs_op_set_conflict(op, lineage, id, TLFS_CONFLICT_OPEN, 0);
+		if (!err)
+			err = tlfs_read_conflict(op->br, op, lineage, id, &blob, &size);
+		if (!err) {
+			tlfs_conflict_event(op, inode, TLFS_EVENT_NEW, id, blob);
+			kvfree(blob);
+		}
+	}
+	kfree(part);
+	return err == -ENOENT ? 0 : err;
 }
 
 long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *uarg)
@@ -635,8 +738,7 @@ long tlfs_conflicts_ioctl(struct file *file, struct tlfs_conflicts_arg __user *u
 			.state = h.state, .kind = h.kind,
 		};
 		memcpy(info.comm, h.comm, sizeof(info.comm));
-		if (copy_to_user(u64_to_user_ptr(arg.text + used), blob + sizeof(h) + le32_to_cpu(h.nrecs) * 8ULL,
-				 text) ||
+		if (copy_to_user(u64_to_user_ptr(arg.text + used), tlfs_conflict_ours((struct tlfs_conflict *)blob), text) ||
 		    copy_to_user(u64_to_user_ptr(arg.info + (u64)arg.filled * sizeof(info)), &info, sizeof(info)))
 			err = -EFAULT;
 		kvfree(blob);

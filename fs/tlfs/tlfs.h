@@ -837,6 +837,11 @@ struct tlfs_revert_arg;
 long tlfs_revert_ioctl(struct file *file, struct tlfs_revert_arg __user *uarg);
 void tlfs_watch_detach(struct tlfs_fs *fs);
 void tlfs_conflict_event(struct tlfs_op *op, struct inode *inode, u16 type, u64 id, const u8 *blob);
+
+static inline const u8 *tlfs_conflict_ours(const struct tlfs_conflict *h)
+{
+	return (const u8 *)(h + 1) + le32_to_cpu(h->nlines) * (u64)TLFS_CONFLICT_LINE;
+}
 void tlfs_lines_work(struct work_struct *work);
 int tlfs_op_trim_lines(struct tlfs_op *op, u64 lineage, u64 version);
 void tlfs_op_count_line_item(struct tlfs_op *op, const struct tlfs_key *key, u16 size, int sign);
