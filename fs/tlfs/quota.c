@@ -21,7 +21,7 @@ static int tlfs_get_projid(struct inode *inode, kprojid_t *projid)
 	return 0;
 }
 
-const struct dquot_operations tlfs_dquot_ops = {
+static const struct dquot_operations tlfs_dquot_ops = {
 	.write_dquot = dquot_commit,
 	.acquire_dquot = dquot_acquire,
 	.release_dquot = dquot_release,

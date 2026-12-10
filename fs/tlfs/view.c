@@ -204,7 +204,7 @@ int tlfs_view_xattrs(const struct tlfs_view *v, u64 ino, tlfs_xattr_fn fn, void 
 		prefix = tlfs_xattr_prefix(x->index);
 		if (err || got != sizeof(*x) + x->name_len || !prefix || strlen(prefix) + x->name_len > XATTR_NAME_MAX)
 			return -EUCLEAN;
-		snprintf(name, sizeof(name), "%s%.*s", prefix, x->name_len, (const char *)(x + 1));
+		scnprintf(name, sizeof(name), "%s%.*s", prefix, x->name_len, (const char *)(x + 1));
 		len = le32_to_cpu(x->value_len);
 		value = kvmalloc(len ?: 1, GFP_KERNEL);
 		err = value ? read_value(v, ino, key.offset, value, len) : -ENOMEM;
