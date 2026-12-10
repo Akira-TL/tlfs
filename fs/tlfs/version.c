@@ -712,11 +712,12 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 		return 0;
 	k = (struct tlfs_key){ lineage, TLFS_VERSION_KEY, version };
 	err = tlfs_op_lookup(op, &k, &item, sizeof(item), &size);
-	if (!err && protected(op, lineage, version, le64_to_cpu(item.seq), r->snaps, r->nsnaps))
+	if (err)
+		return err == -ENOENT ? 0 : err;
+	if (protected(op, lineage, version, le64_to_cpu(item.seq), r->snaps, r->nsnaps) ||
+	    held_by_conflict(op, lineage, version, r->buf))
 		return 0;
-	if (!err && held_by_conflict(op, lineage, version, r->buf))
-		return 0;
-	if (!err && !(retired && version >= le64_to_cpu(it.versions)))
+	if (!(retired && version >= le64_to_cpu(it.versions)))
 		err = tlfs_op_trim_lines(op, lineage, version);
 	if (!err)
 		err = tlfs_op_drop_version(op, lineage, version, &item);
