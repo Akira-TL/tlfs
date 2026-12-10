@@ -219,6 +219,8 @@ int tlfs_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
 		return -EROFS;
 
 	owner = acts_for_owner(inode, current_cred(), rcu);
+	if (owner < 0)
+		return owner;
 	err = by_list(inode, mask, owner, &system);
 
 	if (err == -ENODATA)
