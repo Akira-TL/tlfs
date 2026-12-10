@@ -387,7 +387,7 @@ static int apply(struct tlfs_fs *fs, struct inode *dir, struct plan_dir *p, stru
 
 		if (!a->add)
 			continue;
-		err = tlfs_op_unretire(&op, dir, &q, a->inode);
+		err = tlfs_op_unretire(&op, dir, a->inode);
 		if (!err)
 			err = tlfs_op_link_name(&op, dir, &q, a->inode, buf);
 		arg->restored++;

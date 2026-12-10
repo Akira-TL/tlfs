@@ -824,7 +824,7 @@ int tlfs_op_merge_add(struct tlfs_op *op, struct inode *dir, const struct qstr *
 int tlfs_op_merge_move_out(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode,
 			   u8 *buf);
 int tlfs_op_link_name(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode, u8 *buf);
-int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode);
+int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, struct inode *inode);
 int tlfs_revert_prepare(struct inode *inode, u64 version, u64 size, struct tlfs_runs *r);
 int tlfs_op_apply_runs(struct tlfs_op *op, struct inode *inode, struct tlfs_runs *r);
 void tlfs_free_runs(struct tlfs_runs *r);

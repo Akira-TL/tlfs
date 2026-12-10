@@ -186,7 +186,7 @@ static int read_retired(struct tlfs_op *op, u64 ino, struct tlfs_inode_item *it)
 	return 0;
 }
 
-static int release_retired(struct tlfs_op *op, struct super_block *sb, u64 ino)
+static int release_retired(struct tlfs_op *op, u64 ino)
 {
 	struct tlfs_inode_item it;
 	int err;
@@ -210,8 +210,9 @@ static int release_batch(struct tlfs_op *op, struct inode *dir, struct grave_wal
 		err = walk_graves(op, dir, w, &hash, buf, &size);
 		if (err <= 0)
 			return err;
-		if (size >= sizeof(struct tlfs_grave))
-			err = release_retired(op, dir->i_sb, le64_to_cpu(((struct tlfs_grave *)buf)->ino));
+		if (size < sizeof(struct tlfs_grave))
+			continue;
+		err = release_retired(op, le64_to_cpu(((struct tlfs_grave *)buf)->ino));
 		if (err)
 			return err;
 	}
@@ -255,7 +256,7 @@ int tlfs_op_bury(struct tlfs_op *op, struct inode *dir, const struct qstr *name,
 	err = test_and_clear_bit(TLFS_NO_GRAVES, &TLFS_I(dir)->state) ? 0 :
 									   read_grave(op, dir, name, &old, &on_tree);
 	if (!err && old && old != inode->i_ino)
-		err = release_retired(op, dir->i_sb, old);
+		err = release_retired(op, old);
 	if (err)
 		return err;
 	memset(g, 0, sizeof(*g));
@@ -331,7 +332,7 @@ static int drop_graves_of(struct tlfs_op *op, struct inode *dir, u64 ino)
 	return err;
 }
 
-int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *name, struct inode *inode)
+int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, struct inode *inode)
 {
 	u64 blocks = 0;
 	int err;
@@ -341,7 +342,8 @@ int tlfs_op_unretire(struct tlfs_op *op, struct inode *dir, const struct qstr *n
 	err = drop_graves_of(op, dir, inode->i_ino);
 	if (!err && !tlfs_orphaned(op->br, op, inode->i_ino)) {
 		err = extent_blocks(op, inode->i_ino, &blocks);
-		tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
+		if (!err)
+			tlfs_br_add(op->br, &op->br->history_blocks, -blocks);
 	}
 	if (!err)
 		TLFS_I(inode)->retired = false;
