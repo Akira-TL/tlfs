@@ -674,6 +674,7 @@ int tlfs_op_delete_object(struct tlfs_op *op, u64 oid, u64 *blocks);
 long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 struct tlfs_read_version_arg;
 long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg);
+bool tlfs_dir_change_ok(const struct tlfs_dir_change *c, u16 size);
 long tlfs_dir_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struct qstr *n1, struct inode *i1,
 		     const struct qstr *n2, struct inode *i2, struct inode *removed);
@@ -883,6 +884,8 @@ int tlfs_op_take_acl(struct tlfs_op *op, struct inode *inode, const u8 *raw, u16
 int tlfs_op_acl_chmod(struct tlfs_op *op, struct inode *inode);
 int tlfs_inherit_acl(struct inode *dir, struct inode *inode);
 bool tlfs_acl_system(struct inode *inode);
+int tlfs_may_rewrite(struct inode *inode);
+int tlfs_may_unlink(struct mnt_idmap *idmap, struct inode *dir, struct inode *inode);
 long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg);
 struct tlfs_policy_arg;
 long tlfs_policy_ioctl(struct file *file, unsigned int cmd, struct tlfs_policy_arg __user *uarg);

@@ -404,6 +404,18 @@ bool tlfs_acl_system(struct inode *inode)
 	return sys;
 }
 
+int tlfs_may_rewrite(struct inode *inode)
+{
+	return IS_APPEND(inode) || IS_IMMUTABLE(inode) || IS_VERITY(inode) || IS_SWAPFILE(inode) ||
+	       tlfs_acl_system(inode) ? -EPERM : 0;
+}
+
+int tlfs_may_unlink(struct mnt_idmap *idmap, struct inode *dir, struct inode *inode)
+{
+	return IS_APPEND(dir) || check_sticky(idmap, dir, inode) || IS_APPEND(inode) || IS_IMMUTABLE(inode) ||
+	       IS_SWAPFILE(inode) || tlfs_acl_system(inode) ? -EPERM : 0;
+}
+
 static bool may_admin(struct inode *inode)
 {
 	struct tlfs_acl_mem *acl;

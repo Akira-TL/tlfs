@@ -164,6 +164,8 @@ static int load_target(struct tlfs_fs *fs, struct inode *dir, u32 by, u64 target
 			err = 0;
 			break;
 		}
+		if (!err && !tlfs_dir_change_ok(c, size))
+			err = -EUCLEAN;
 		if (err)
 			break;
 		after = key;
@@ -226,8 +228,9 @@ static struct inode *get_inode(struct tlfs_branch *br, u64 ino)
 	return IS_ERR(inode) ? NULL : inode;
 }
 
-static int plan_names(struct tlfs_branch *br, struct plan_dir *p, struct tlfs_revert_arg *arg)
+static int plan_names(struct mnt_idmap *idmap, struct inode *dir, struct plan_dir *p, struct tlfs_revert_arg *arg)
 {
+	struct tlfs_branch *br = TLFS_BR(dir);
 	u32 i;
 	int err = 0;
 
@@ -246,7 +249,7 @@ static int plan_names(struct tlfs_branch *br, struct plan_dir *p, struct tlfs_re
 			iput(inode);
 			continue;
 		}
-		if (!inode || (S_ISDIR(inode->i_mode) && inode->i_size)) {
+		if (!inode || (S_ISDIR(inode->i_mode) && inode->i_size) || tlfs_may_unlink(idmap, dir, inode)) {
 			arg->skipped++;
 			if (w)
 				w->used = false;
@@ -266,7 +269,8 @@ static int plan_names(struct tlfs_branch *br, struct plan_dir *p, struct tlfs_re
 		if (c && c->ino == w->ino)
 			continue;
 		inode = get_inode(br, w->ino);
-		if (!inode || S_ISDIR(inode->i_mode) || (!inode->i_nlink && !TLFS_I(inode)->retired)) {
+		if (!inode || S_ISDIR(inode->i_mode) || (!inode->i_nlink && !TLFS_I(inode)->retired) ||
+		    IS_APPEND(inode) || IS_IMMUTABLE(inode)) {
 			arg->skipped++;
 			w->used = false;
 			if (inode)
@@ -311,7 +315,8 @@ int tlfs_version_before(struct tlfs_branch *br, u64 lineage, const struct tlfs_p
 	}
 }
 
-static int plan_contents(struct tlfs_branch *br, struct plan_dir *p)
+static int plan_contents(struct mnt_idmap *idmap, struct tlfs_branch *br, struct plan_dir *p,
+			 struct tlfs_revert_arg *arg)
 {
 	u32 i;
 	int err = 0;
@@ -331,6 +336,11 @@ static int plan_contents(struct tlfs_branch *br, struct plan_dir *p)
 		inode = get_inode(br, w->ino);
 		if (!inode)
 			continue;
+		if (tlfs_may_rewrite(inode) || inode_permission(idmap, inode, MAY_WRITE)) {
+			arg->skipped++;
+			iput(inode);
+			continue;
+		}
 		inode_lock(inode);
 		err = tlfs_version_seal(inode);
 		if (!err)
@@ -438,9 +448,9 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 	if (!err)
 		err = load_target(fs, dir, by, target, at, &p);
 	if (!err)
-		err = plan_names(TLFS_BR(dir), &p, arg);
+		err = plan_names(file_mnt_idmap(file), dir, &p, arg);
 	if (!err)
-		err = plan_contents(TLFS_BR(dir), &p);
+		err = plan_contents(file_mnt_idmap(file), TLFS_BR(dir), &p, arg);
 	if (!err) {
 		locked = kvcalloc(p.nacts + p.nfiles + 1, sizeof(*locked), GFP_KERNEL);
 		err = locked ? 0 : -ENOMEM;

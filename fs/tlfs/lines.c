@@ -1641,6 +1641,9 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	struct tlfs_order old = { 0 };
 	int err;
 
+	err = tlfs_may_rewrite(inode);
+	if (err)
+		return err;
 	if (tlfs_no_history(inode))
 		return -EOPNOTSUPP;
 	err = tlfs_version_seal(inode);
@@ -2053,8 +2056,9 @@ static int revert_file(struct inode *inode, u32 by, u64 target, const struct tlf
 
 	if (!S_ISREG(inode->i_mode))
 		return -EINVAL;
-	if (IS_VERITY(inode))
-		return -EPERM;
+	err = tlfs_may_rewrite(inode);
+	if (err)
+		return err;
 	if (tlfs_no_history(inode))
 		return -EOPNOTSUPP;
 	inode_lock(inode);

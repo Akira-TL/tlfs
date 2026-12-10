@@ -539,8 +539,6 @@ static int hold(struct plan *p, struct held *h, u64 ino, struct mnt_idmap *idmap
 	if (IS_ERR(inode))
 		return PTR_ERR(inode) == -ENOENT ? -EAGAIN : PTR_ERR(inode);
 	h->v[h->n++] = inode;
-	if (IS_VERITY(inode))
-		return -EPERM;
 	return inode_permission(idmap, inode, S_ISDIR(inode->i_mode) ? MAY_WRITE | MAY_EXEC : MAY_WRITE);
 }
 
@@ -677,6 +675,15 @@ static void merge_text(struct plan *p, const struct action *a, struct source *s,
 		kvfree(text);
 }
 
+static int may_act(const struct held *h, const struct action *a, struct mnt_idmap *idmap)
+{
+	if (a->kind == ACT_TAKE || a->kind == ACT_TEXT)
+		return tlfs_may_rewrite(held_find(h, a->ino));
+	if (a->kind == ACT_DROP)
+		return tlfs_may_unlink(idmap, held_find(h, a->dir), held_find(h, a->ino));
+	return 0;
+}
+
 static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 {
 	struct tlfs_branch *br = p->dst.live;
@@ -699,6 +706,8 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 			err = hold(p, &h, a->kind == ACT_TAKE ? 0 : a->dir, idmap) ?:
 			      hold(p, &h, a->kind == ACT_ADD && xa_load(&p->created, a->ino) ? 0 : a->ino, idmap);
 	}
+	for (i = 0; !err && i < p->nacts; i++)
+		err = may_act(&h, &p->acts[i], idmap);
 	if (err)
 		goto out;
 	sort(h.v, h.n, sizeof(*h.v), tlfs_lock_order, NULL);

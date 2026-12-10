@@ -68,5 +68,22 @@ sleep 2
 mv e/f e/f2 && echo y >e/f && mkdir e/s && settle && sleep 1 || fail "changing e failed"
 tlfs revert -t "$before" e >/tmp/out || fail "reverting a renamed file and a new directory in e failed"
 expect_eq "$(ls e | tr '\n' ' ')" "f " "names after reverting a renamed file and a new directory"
+mkdir g && echo a1 >g/ap && settle && sleep 1 || fail "setup of g failed"
+before=$(date +%s)
+sleep 2
+echo a2 >g/ap && settle && tlfs-test flags g/ap 0x20 || fail "changing g failed"
+tlfs revert -t "$before" g >/tmp/out || fail "reverting g failed"
+expect_eq "$(cat /tmp/out)" "restored 0 removed 0 reverted 0 skipped 1" "directory revert skips an append-only file"
+expect_eq "$(cat g/ap)" "a2" "append-only file after the directory revert"
+tlfs-test flags g/ap 0 || fail "clearing append-only failed"
+mkdir -m 1777 s && echo mine >s/other && chown 2000 s/other && settle && sleep 1 || fail "setup of s failed"
+before=$(date +%s)
+sleep 2
+echo changed >s/other && echo late >s/late && chown 2000 s/late && echo own >s/w && chown 1000 s/w && settle &&
+	sleep 1 || fail "changing s failed"
+tlfs-test as 1000 tlfs revert -t "$before" s >/tmp/out || fail "reverting s as an ordinary user failed"
+expect_eq "$(cat /tmp/out)" "restored 0 removed 1 reverted 0 skipped 2" "directory revert in a sticky directory"
+expect_eq "$(ls s | tr '\n' ' ')" "late other " "names after reverting a sticky directory as an ordinary user"
+expect_eq "$(cat s/other)" "changed" "a file the user cannot write is not reverted"
 cd / && umount "$MNT" || fail "umount after directory revert failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after directory reverts"; }
