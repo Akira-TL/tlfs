@@ -411,25 +411,19 @@ bool tlfs_set_feature(struct tlfs_fs *fs, __le64 *word, u64 bit)
 	return fresh;
 }
 
-static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
+static struct tlfs_fs *alloc_fs(struct super_block *sb, const struct tlfs_mount_opts *opts)
 {
-	struct tlfs_fs *fs;
-	struct inode *root;
+	struct tlfs_fs *fs = kzalloc(sizeof(*fs), GFP_KERNEL);
 	int err;
 
-	if (!sb_set_blocksize(sb, TLFS_BLOCK_SIZE)) {
-		tlfs_err(sb, "device does not support %u-byte blocks", TLFS_BLOCK_SIZE);
-		return -EINVAL;
-	}
-	fs = kzalloc(sizeof(*fs), GFP_KERNEL);
 	if (!fs)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 	fs->sb = sb;
-	fs->discard = ((struct tlfs_mount_opts *)fc->fs_private)->discard;
-	fs->allow_volatile = ((struct tlfs_mount_opts *)fc->fs_private)->allow_volatile;
-	fs->auto_policy = ((struct tlfs_mount_opts *)fc->fs_private)->auto_policy;
-	fs->allow_in_place = ((struct tlfs_mount_opts *)fc->fs_private)->allow_in_place;
-	fs->commit_secs = ((struct tlfs_mount_opts *)fc->fs_private)->commit_secs ?: TLFS_COMMIT_SECS;
+	fs->discard = opts->discard;
+	fs->allow_volatile = opts->allow_volatile;
+	fs->auto_policy = opts->auto_policy;
+	fs->allow_in_place = opts->allow_in_place;
+	fs->commit_secs = opts->commit_secs ?: TLFS_COMMIT_SECS;
 	fs->zeroout_blocks = TLFS_ZEROOUT_BLOCKS;
 	mutex_init(&fs->log_lock);
 	spin_lock_init(&fs->moved_lock);
@@ -471,8 +465,36 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = tlfs_endio_init(fs) ?: tlfs_pack_init(fs);
 	if (err) {
 		free_fs(fs);
-		return err;
+		return ERR_PTR(err);
 	}
+	return fs;
+}
+
+static void read_features(struct tlfs_fs *fs)
+{
+	u64 incompat = le64_to_cpu(fs->super.feature_incompat), ro = le64_to_cpu(fs->super.feature_ro_compat);
+
+	fs->data_csum = incompat & TLFS_FEATURE_INCOMPAT_DATA_CSUM;
+	fs->packed = incompat & TLFS_FEATURE_INCOMPAT_COMPRESSED;
+	fs->node_blocks = TLFS_NODE_BLOCKS(incompat);
+	fs->backrefs_on = ro & TLFS_FEATURE_RO_COMPAT_BACKREFS;
+	fs->acl_marked = ro & TLFS_FEATURE_RO_COMPAT_ACL_MARK;
+}
+
+static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	const struct tlfs_mount_opts *opts = fc->fs_private;
+	struct tlfs_fs *fs;
+	struct inode *root;
+	int err;
+
+	if (!sb_set_blocksize(sb, TLFS_BLOCK_SIZE)) {
+		tlfs_err(sb, "device does not support %u-byte blocks", TLFS_BLOCK_SIZE);
+		return -EINVAL;
+	}
+	fs = alloc_fs(sb, opts);
+	if (IS_ERR(fs))
+		return PTR_ERR(fs);
 	sb->s_fs_info = fs;
 	sb->s_magic = TLFS_SUPER_MAGIC;
 	sb->s_op = &tlfs_super_ops;
@@ -486,11 +508,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
 	err = tlfs_nodes_init(fs) ?: read_super(sb, fs);
-	fs->data_csum = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_DATA_CSUM;
-	fs->packed = le64_to_cpu(fs->super.feature_incompat) & TLFS_FEATURE_INCOMPAT_COMPRESSED;
-	fs->node_blocks = TLFS_NODE_BLOCKS(le64_to_cpu(fs->super.feature_incompat));
-	fs->backrefs_on = le64_to_cpu(fs->super.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_BACKREFS;
-	fs->acl_marked = le64_to_cpu(fs->super.feature_ro_compat) & TLFS_FEATURE_RO_COMPAT_ACL_MARK;
+	read_features(fs);
 	if (!err)
 		err = tlfs_tx_load(fs);
 	if (!err) {
@@ -498,7 +516,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		if (err)
 			tlfs_err(sb, "root tree at block %llu: cannot read the branches (%d)", fs->roots.root.bnr, err);
 	}
-	fs->norecovery = ((struct tlfs_mount_opts *)fc->fs_private)->norecovery;
+	fs->norecovery = opts->norecovery;
 	if (!err && fs->norecovery && !sb_rdonly(sb)) {
 		tlfs_err(sb, "norecovery needs a read-only mount");
 		err = -EINVAL;
@@ -525,7 +543,7 @@ static int tlfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		tlfs_set_feature(fs, &fs->super.feature_compat, TLFS_FEATURE_COMPAT_TRANSID);
 		xa_for_each(&fs->branches, id, br)
 			cleanup_orphans(br);
-		err = tlfs_quota_on_mount(fs, ((struct tlfs_mount_opts *)fc->fs_private)->quota);
+		err = tlfs_quota_on_mount(fs, opts->quota);
 		if (err) {
 			tlfs_err(sb, "cannot turn quotas on (%d)", err);
 			return err;
