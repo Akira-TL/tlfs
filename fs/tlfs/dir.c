@@ -466,7 +466,6 @@ static int tlfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	if (err)
 		return err;
 	inode = tlfs_new_inode(idmap, dir, mode, 0);
-
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 	err = tlfs_op_begin_shared(TLFS_BR(dir), &op, NULL, NULL);
@@ -826,46 +825,40 @@ static int tlfs_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 		return -ENOMEM;
 	n = (struct tlfs_fname *)(buf + TLFS_MAX_ITEM);
 	err = tlfs_fname_setup(old_dir, &old_dentry->d_name, 1, &n[0]);
-	if (err) {
-		kfree(buf);
-		return err;
-	}
+	if (err)
+		goto out;
 	err = tlfs_fname_setup(new_dir, &new_dentry->d_name, 1, &n[1]);
-	if (err) {
-		tlfs_fname_free(&n[0]);
-		kfree(buf);
-		return err;
-	}
+	if (err)
+		goto out_old;
 	err = new ? 0 : taken(new_dir, &n[1].q, buf);
-	if (err) {
-		tlfs_fname_free(&n[0]);
-		tlfs_fname_free(&n[1]);
-		kfree(buf);
-		return err;
-	}
+	if (err)
+		goto out_names;
 	if (plain && new && S_ISREG(new->i_mode) && new->i_nlink == 1)
 		tlfs_version_seal(new);
 	if (backup)
 		tlfs_version_seal(old);
 	err = tlfs_op_begin_shared(TLFS_BR(old_dir), &op, old, new);
-	if (!err) {
-		err = do_rename(&op, old_dir, &n[0].q, old, new_dir, &n[1].q, new, flags, buf);
-		if (!err && plain)
-			err = follow_save(&op, new_dir, &n[1].q, old, new, fresh);
-		err = tlfs_op_end(&op, err);
-	}
+	if (err)
+		goto out_names;
+	err = do_rename(&op, old_dir, &n[0].q, old, new_dir, &n[1].q, new, flags, buf);
+	if (!err && plain)
+		err = follow_save(&op, new_dir, &n[1].q, old, new, fresh);
+	err = tlfs_op_end(&op, err);
 	if (!err && backup && TLFS_I(old)->versions)
 		tlfs_moved_note(TLFS_FS(old_dir->i_sb), old_dir->i_ino, &n[0].q, old->i_ino);
-	tlfs_fname_free(&n[0]);
+out_names:
 	tlfs_fname_free(&n[1]);
+out_old:
+	tlfs_fname_free(&n[0]);
+out:
 	kfree(buf);
-	if (!err && fresh && TLFS_I(old)->versions)
+	if (err)
+		return err;
+	if (fresh && TLFS_I(old)->versions)
 		tlfs_version_seal(old);
-	if (!err) {
-		tlfs_gate_rename(old_dir, new_dir, old, new, flags & RENAME_EXCHANGE);
-		tlfs_behave_rename(old_dir, new_dir, old, new);
-	}
-	return err;
+	tlfs_gate_rename(old_dir, new_dir, old, new, flags & RENAME_EXCHANGE);
+	tlfs_behave_rename(old_dir, new_dir, old, new);
+	return 0;
 }
 
 const struct inode_operations tlfs_dir_inode_operations = {
