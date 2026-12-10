@@ -622,7 +622,8 @@ long tlfs_send_ioctl(struct file *file, struct tlfs_send_arg __user *uarg)
 		return -EBADF;
 	mutex_lock(&fs->branch_lock);
 	snap = pin(fs, arg.snap);
-	if (snap && arg.parent && !(parent = pin(fs, arg.parent))) {
+	parent = snap && arg.parent ? pin(fs, arg.parent) : NULL;
+	if (arg.parent && snap && !parent) {
 		atomic_dec(&snap->inodes);
 		snap = NULL;
 	}

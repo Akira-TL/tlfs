@@ -211,13 +211,18 @@ static bool involves(struct closure *c, const struct name_op *n)
 static int visit(struct tlfs_branch *br, struct closure *c, struct list_head *bucket)
 {
 	struct name_ref *r;
-	int err = 0;
+	int err;
 
-	if (bucket)
-		list_for_each_entry(r, bucket, link)
-			if (!xa_load(&c->ops, r->op->id) && involves(c, r->op) && (err = take(br, c, r->op)))
-				break;
-	return err;
+	if (!bucket)
+		return 0;
+	list_for_each_entry(r, bucket, link) {
+		if (xa_load(&c->ops, r->op->id) || !involves(c, r->op))
+			continue;
+		err = take(br, c, r->op);
+		if (err)
+			return err;
+	}
+	return 0;
 }
 
 static bool pending(struct xarray *set, unsigned long *key)

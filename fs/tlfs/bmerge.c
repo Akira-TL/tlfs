@@ -419,9 +419,9 @@ static int load_source(struct plan *p, struct source *src)
 			err = tlfs_view_inode(&p->base, a->base, &bi);
 			if (!err)
 				err = tlfs_view_runs(&p->base, a->base, le64_to_cpu(bi.size), &s->base);
-		}
-		else if (!err && S_ISLNK(mode) && a->kind == ACT_CREATE)
+		} else if (!err && S_ISLNK(mode) && a->kind == ACT_CREATE) {
 			err = tlfs_view_link(&raw, a->from, le64_to_cpu(s->item.size), &s->link);
+		}
 	}
 	up_read(&br->tree.lock);
 	return err == -ENOENT ? -EAGAIN : err;

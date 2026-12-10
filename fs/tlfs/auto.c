@@ -66,12 +66,15 @@ void tlfs_auto_suggest(struct dentry *dentry, struct inode *inode, u8 reason)
 	char *buf = kmalloc(TLFS_AUTO_PATH_MAX, GFP_NOFS), *path;
 	struct advice *a = NULL;
 	bool queued = false;
+	size_t len = 0;
 
 	path = buf ? dentry_path_raw(dentry, buf, TLFS_AUTO_PATH_MAX) : ERR_PTR(-ENOMEM);
-	if (!IS_ERR(path))
-		a = kmalloc(struct_size(a, path, strlen(path) + 1), GFP_NOFS);
+	if (!IS_ERR(path)) {
+		len = strlen(path) + 1;
+		a = kmalloc(struct_size(a, path, len), GFP_NOFS);
+	}
 	if (a) {
-		strcpy(a->path, path);
+		memcpy(a->path, path, len);
 		a->reason = reason;
 		a->inode = igrab(inode);
 		spin_lock(&fs->advice_lock);
