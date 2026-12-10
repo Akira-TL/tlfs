@@ -428,7 +428,6 @@ static int log_versions(struct tlfs_fs *fs, struct log_writer *w, struct inode *
 		err = tlfs_tree_lookup_at(&tlfs_node_ops, fs, &w->br->tree.root, &key, &rec->item,
 				       sizeof(rec->item), &size);
 		if (err == -ENOENT) {
-			w->err = 0;
 			drop_last_record(w, sizeof(*rec));
 			err = 0;
 			continue;
