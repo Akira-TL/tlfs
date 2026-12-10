@@ -56,7 +56,8 @@ int tlfs_op_snapshot_seqs(struct tlfs_op *op, u64 **seqs, u32 *n)
 	return err == -ENOENT ? 0 : err;
 }
 
-static int find_snap(struct tlfs_fs *fs, struct tlfs_op *op, const char *name, u32 len, struct tlfs_key *found)
+static int find_snap(struct tlfs_fs *fs, struct tlfs_op *op, const char *name, u32 len, struct tlfs_key *found,
+		     kuid_t *maker)
 {
 	struct tlfs_key after = { TLFS_SNAP_OBJECTID, TLFS_SNAP_KEY - 1, ~0ULL }, key;
 	u8 buf[SNAP_ROOM];
@@ -68,6 +69,7 @@ static int find_snap(struct tlfs_fs *fs, struct tlfs_op *op, const char *name, u
 
 		if (le16_to_cpu(s->name_len) == len && !memcmp(s + 1, name, len)) {
 			*found = key;
+			*maker = make_kuid(&init_user_ns, le32_to_cpu(s->uid));
 			return 0;
 		}
 	}
@@ -115,6 +117,7 @@ static int create(struct file *file, const char *name, u32 len, u64 *id)
 	struct timespec64 now;
 	struct tlfs_key key;
 	struct tlfs_op op;
+	kuid_t maker;
 	int err;
 
 	if (!S_ISDIR(dir->i_mode))
@@ -124,7 +127,7 @@ static int create(struct file *file, const char *name, u32 len, u64 *id)
 		err = tlfs_op_begin(&fs->main, &op);
 	if (err)
 		return err;
-	err = find_snap(fs, &op, name, len, &key);
+	err = find_snap(fs, &op, name, len, &key, &maker);
 	if (!err)
 		err = -EEXIST;
 	else if (err == -ENOENT)
@@ -157,13 +160,16 @@ static int delete(struct file *file, const char *name, u32 len)
 	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
 	struct tlfs_key key;
 	struct tlfs_op op;
+	kuid_t maker;
 	int err = inode_permission(file_mnt_idmap(file), dir, MAY_WRITE);
 
 	if (!err)
 		err = tlfs_op_begin(&fs->main, &op);
 	if (err)
 		return err;
-	err = find_snap(fs, &op, name, len, &key);
+	err = find_snap(fs, &op, name, len, &key, &maker);
+	if (!err && !uid_eq(current_fsuid(), maker) && !capable(CAP_SYS_ADMIN))
+		err = -EPERM;
 	if (!err)
 		err = tlfs_op_delete(&op, &key);
 	if (!err)
@@ -250,6 +256,8 @@ long tlfs_read_at_ioctl(struct file *file, struct tlfs_read_at_arg __user *uarg)
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 	ret = S_ISREG(inode->i_mode) ? inode_permission(file_mnt_idmap(file), inode, MAY_READ) : -EINVAL;
+	if (!ret && !tlfs_dir_had(file_inode(file), inode))
+		ret = -ENOENT;
 	if (!ret)
 		ret = tlfs_version_before(TLFS_BR(inode), READ_ONCE(TLFS_I(inode)->lineage), &at, &version, &item);
 	if (!ret && !version)

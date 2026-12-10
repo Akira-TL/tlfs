@@ -1066,6 +1066,22 @@ static int bad_edit(const char *path, const char *base)
 	return 0;
 }
 
+static int read_at(const char *dir, const char *snap, const char *ino)
+{
+	char buf[64];
+	struct tlfs_read_at_arg arg = { .snapshot = strtoull(snap, NULL, 0), .ino = strtoull(ino, NULL, 0),
+					.len = sizeof(buf), .buf = (uintptr_t)buf };
+	int fd = open(dir, O_RDONLY | O_DIRECTORY);
+
+	if (fd < 0)
+		return fail("open %s", dir);
+	if (ioctl(fd, TLFS_IOC_READ_AT, &arg) < 0)
+		printf("%s\n", strerror(errno));
+	else
+		printf("read\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && strstr(argv[1], "xattr"))
@@ -1124,11 +1140,14 @@ int main(int argc, char **argv)
 		return map_write(argc, argv);
 	if (argc == 4 && !strcmp(argv[1], "bad-edit"))
 		return bad_edit(argv[2], argv[3]);
+	if (argc == 5 && !strcmp(argv[1], "read-at"))
+		return read_at(argv[2], argv[3], argv[4]);
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"
 			"       tlfs-test many DIR N\n"
 			"       tlfs-test race DIR N SECONDS\n"
 			"       tlfs-test mapwrite FILE SECONDS\n"
 			"       tlfs-test bad-edit FILE BASE\n"
+			"       tlfs-test read-at DIR SNAPSHOT INO\n"
 			"       tlfs-test fsx FILE [OPS [SEED [MODEL]]]\n"
 			"       tlfs-test copy-direct SRC DST\n"
 			"       tlfs-test stress DIR PROCS SECONDS\n"

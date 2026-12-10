@@ -675,6 +675,7 @@ long tlfs_version_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 struct tlfs_read_version_arg;
 long tlfs_read_inode_version(struct inode *inode, const struct tlfs_read_version_arg *arg);
 bool tlfs_dir_change_ok(const struct tlfs_dir_change *c, u16 size);
+bool tlfs_dir_had(struct inode *dir, struct inode *inode);
 long tlfs_dir_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int tlfs_op_note_dir(struct tlfs_op *op, struct inode *dir, u8 kind, const struct qstr *n1, struct inode *i1,
 		     const struct qstr *n2, struct inode *i2, struct inode *removed);

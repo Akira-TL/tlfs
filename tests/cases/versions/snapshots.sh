@@ -19,6 +19,13 @@ expect_eq "$(tlfs cat -s s1 d/a)" "a1" "changed file read at the snapshot"
 expect_eq "$(tlfs cat -s s1 d/b)" "b1" "removed file read at the snapshot"
 expect_eq "$(tlfs cat -s s1 d/c)" "c1" "renamed file read at the snapshot"
 tlfs cat -s s1 d/new >/dev/null 2>&1 && fail "a file created after the snapshot was read at the snapshot"
+mkdir -m 700 priv && echo secret >priv/f && mkdir -m 777 pub && settle || fail "setup of priv failed"
+tlfs snapshot create s2 . >/dev/null || fail "creating s2 failed"
+id=$(tlfs snapshot list . | awk '$3 == "s2" { print $2 }')
+expect_eq "$(tlfs-test as 1000 tlfs-test read-at pub "$id" "$(stat -c %i priv/f)")" "No such file or directory" \
+	"a file outside the directory read at a snapshot"
+tlfs-test as 1000 tlfs snapshot delete s2 pub >/dev/null 2>&1 && fail "an ordinary user deleted another user's snapshot"
+tlfs snapshot delete s2 . || fail "deleting s2 failed"
 check "snapshot reads"
 
 tlfs revert -s s1 d >/tmp/out || fail "reverting d to the snapshot failed"

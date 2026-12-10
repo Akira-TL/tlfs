@@ -76,6 +76,25 @@ bool tlfs_dir_change_ok(const struct tlfs_dir_change *c, u16 size)
 	return size >= sizeof(*c) && len1 <= TLFS_NAME_LEN && len2 <= TLFS_NAME_LEN && size == sizeof(*c) + len1 + len2;
 }
 
+bool tlfs_dir_had(struct inode *dir, struct inode *inode)
+{
+	struct tlfs_key after = { dir->i_ino, TLFS_DIRLOG_KEY, 0 }, key;
+	bool had = TLFS_I(inode)->parent == dir->i_ino;
+	struct tlfs_dir_change *c = had ? NULL : kmalloc(CHANGE_ROOM, GFP_KERNEL);
+	u16 size;
+
+	while (c && !had) {
+		int err = tlfs_br_next(TLFS_BR(dir), &after, &key, c, CHANGE_ROOM, &size);
+
+		if (err || key.objectid != dir->i_ino || key.type != TLFS_DIRLOG_KEY)
+			break;
+		after = key;
+		had = le64_to_cpu(c->ino1) == inode->i_ino || le64_to_cpu(c->ino2) == inode->i_ino;
+	}
+	kfree(c);
+	return had;
+}
+
 static int read_change(struct tlfs_branch *br, u64 dir, u64 change, struct tlfs_dir_change *c)
 {
 	struct tlfs_key key = { dir, TLFS_DIRLOG_KEY, change };
