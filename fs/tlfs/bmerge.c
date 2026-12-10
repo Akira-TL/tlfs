@@ -215,7 +215,6 @@ static bool same_file(struct plan *p, u64 b, u64 s, struct tlfs_inode_item *bi)
 static int plan_name(struct plan *p, u64 dir, const char *name, u16 len, u64 b, u64 s, u64 t)
 {
 	struct tlfs_inode_item bi;
-
 	u32 start = p->nacts;
 	bool ok = true;
 	int err = 0;
@@ -440,14 +439,13 @@ static int keep_mtime(struct tlfs_op *op, struct inode *inode, const struct tlfs
 	return tlfs_op_write_inode(op, inode, false);
 }
 
-static int take_attrs(struct inode *inode, const struct tlfs_inode_item *it)
+static void take_attrs(struct inode *inode, const struct tlfs_inode_item *it)
 {
 	inode->i_mode = le32_to_cpu(it->mode);
 	inode->i_flags &= ~S_NOSEC;
 	i_uid_write(inode, le32_to_cpu(it->uid));
 	i_gid_write(inode, le32_to_cpu(it->gid));
 	TLFS_I(inode)->flags = (u32)le64_to_cpu(it->flags) & TLFS_FL_MASK;
-	return 0;
 }
 
 static int keep_lineage(struct tlfs_op *op, struct inode *inode, u64 lineage)
@@ -534,9 +532,8 @@ static struct inode *held_find(const struct held *h, u64 ino)
 static int hold(struct plan *p, struct held *h, u64 ino, struct mnt_idmap *idmap)
 {
 	struct inode *inode;
-	int err;
 
-	if (!ino || created(p, ino) || xa_load(&p->created, ino) || held_find(h, ino))
+	if (!ino || xa_load(&p->created, ino) || held_find(h, ino))
 		return 0;
 	inode = tlfs_iget_br(p->dst.live, ino);
 	if (IS_ERR(inode))
@@ -544,8 +541,7 @@ static int hold(struct plan *p, struct held *h, u64 ino, struct mnt_idmap *idmap
 	h->v[h->n++] = inode;
 	if (IS_VERITY(inode))
 		return -EPERM;
-	err = inode_permission(idmap, inode, S_ISDIR(inode->i_mode) ? MAY_WRITE | MAY_EXEC : MAY_WRITE);
-	return err;
+	return inode_permission(idmap, inode, S_ISDIR(inode->i_mode) ? MAY_WRITE | MAY_EXEC : MAY_WRITE);
 }
 
 static void forget_names(struct plan *p, const struct held *h)
