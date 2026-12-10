@@ -275,6 +275,8 @@ void tlfs_seal_work(struct work_struct *work)
 	struct blk_plug plug;
 	unsigned int n, i;
 
+	if (!sb_start_write_trylock(fs->sb))
+		return;
 	while ((n = take_sealing(fs, batch))) {
 		blk_start_plug(&plug);
 		for (i = 0; i < n; i++)
@@ -285,6 +287,7 @@ void tlfs_seal_work(struct work_struct *work)
 			iput(&batch[i]->vfs);
 		}
 	}
+	sb_end_write(fs->sb);
 }
 
 void tlfs_seal_flush(struct tlfs_fs *fs)

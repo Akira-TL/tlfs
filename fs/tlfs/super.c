@@ -322,6 +322,7 @@ static int tlfs_unfreeze_fs(struct super_block *sb)
 	struct tlfs_fs *fs = TLFS_FS(sb);
 
 	WRITE_ONCE(fs->frozen, false);
+	queue_work(system_unbound_wq, &fs->seal_work);
 	if (!sb_rdonly(sb) && !READ_ONCE(fs->shutdown) && !fs->error)
 		schedule_delayed_work(&fs->commit_work, fs->commit_secs * HZ);
 	return 0;

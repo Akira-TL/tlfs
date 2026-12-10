@@ -1097,8 +1097,8 @@ static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 
 	if (broken(inode))
 		return VM_FAULT_SIGBUS;
-	tlfs_seal_settle(inode);
 	sb_start_pagefault(inode->i_sb);
+	tlfs_seal_settle(inode);
 	tlfs_mark_unsealed(inode);
 	file_update_time(vmf->vma->vm_file);
 	filemap_invalidate_lock_shared(inode->i_mapping);
