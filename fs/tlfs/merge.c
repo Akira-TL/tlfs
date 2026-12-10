@@ -111,11 +111,28 @@ static const char *line_at(const char *text, u32 len, u32 k, u32 *n)
 	return s;
 }
 
+static int add_theirs(struct tlfs_conflict_rec *c, u32 *cap, const char *line, u32 len)
+{
+	if (c->theirs_len + len + 1 > *cap) {
+		u32 want = max(2 * *cap, c->theirs_len + len + 1);
+		char *more = kvrealloc(c->theirs, want, GFP_KERNEL);
+
+		if (!more)
+			return -ENOMEM;
+		c->theirs = more;
+		*cap = want;
+	}
+	memcpy(c->theirs + c->theirs_len, line, len);
+	c->theirs_len += len;
+	c->theirs[c->theirs_len++] = '\n';
+	return 0;
+}
+
 static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, struct tlfs_edit_job *f,
 			const struct tlfs_edit_range *r, u8 kind)
 {
 	struct tlfs_conflict_rec *c, *more;
-	u32 lo = m->c->n, hi = 0, i, len, id;
+	u32 lo = m->c->n, hi = 0, i, len, id, cap = 0;
 	char *line;
 	int err = 0;
 
@@ -152,15 +169,13 @@ static int add_conflict(struct tlfs_branch *br, u64 lineage, struct merge *m, st
 	if (lo <= hi && lo < m->c->n) {
 		c->nrecs = hi - lo + 1;
 		c->recs = kvmalloc_array(c->nrecs, sizeof(u64), GFP_KERNEL);
-		c->theirs = kvmalloc((u64)c->nrecs * (LINE_ROOM + 1), GFP_KERNEL);
-		if (!c->recs || !c->theirs)
+		if (!c->recs)
 			err = -ENOMEM;
 		for (i = 0; !err && i < c->nrecs; i++) {
 			c->recs[i] = m->c->rec[lo + i];
-			err = tlfs_read_line(br, NULL, lineage, c->recs[i], c->theirs + c->theirs_len, &len, &id);
-			c->theirs_len += len;
+			err = tlfs_read_line(br, NULL, lineage, c->recs[i], line, &len, &id);
 			if (!err)
-				c->theirs[c->theirs_len++] = '\n';
+				err = add_theirs(c, &cap, line, len);
 		}
 	}
 	kvfree(line);
