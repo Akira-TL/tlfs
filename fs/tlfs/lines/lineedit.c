@@ -777,6 +777,8 @@ static int inverse_job(struct tlfs_fs *fs, struct tlfs_edit_job *f, u64 version)
 	t.len = le64_to_cpu(prev.size);
 	if (!err)
 		err = job_from_text(f, version, &t);
+	if (!err)
+		err = tlfs_prefer_removed(TLFS_BR(f->inode), lineage, version, &f->p);
 	tlfs_free_text(&t);
 	return err;
 }
