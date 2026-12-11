@@ -5,6 +5,10 @@
 
 #include "tlfs.h"
 
+#define QUOTA_V2_BLOCK 1024
+#define QUOTA_TREE_OFF 1
+#define QUOTA_GRACE (7 * 24 * 60 * 60)
+
 struct dquot __rcu **tlfs_get_dquots(struct inode *inode)
 {
 	return TLFS_I(inode)->i_dquot;
@@ -114,11 +118,29 @@ static int write_block(struct tlfs_op *op, struct inode *inode, u64 block, const
 	return tlfs_set_range(op, inode, block, block + 1, start, tlfs_stamp(inode, 0));
 }
 
+static int write_range(struct tlfs_op *op, struct inode *inode, const char *data, size_t len, loff_t off)
+{
+	size_t done = 0;
+	int err = 0;
+
+	while (!err && done < len) {
+		u64 block = (off + done) >> TLFS_BLOCK_SHIFT;
+		u32 at = (off + done) & (TLFS_BLOCK_SIZE - 1), n = min_t(size_t, len - done, TLFS_BLOCK_SIZE - at);
+
+		err = write_block(op, inode, block, data + done, at, n);
+		done += n;
+	}
+	if (!err && off + len > i_size_read(inode)) {
+		i_size_write(inode, off + len);
+		TLFS_I(inode)->disk_size = off + len;
+	}
+	return err;
+}
+
 ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, size_t len, loff_t off)
 {
 	struct inode *inode = quota_inode(sb, type);
 	struct tlfs_op op;
-	size_t done = 0;
 	int err;
 
 	if (!inode)
@@ -126,23 +148,40 @@ ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, siz
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
-	while (!err && done < len) {
-		u64 block = (off + done) >> TLFS_BLOCK_SHIFT;
-		u32 at = (off + done) & (TLFS_BLOCK_SIZE - 1), n = min_t(size_t, len - done, TLFS_BLOCK_SIZE - at);
-
-		err = write_block(&op, inode, block, data + done, at, n);
-		done += n;
-	}
-	if (!err && off + len > i_size_read(inode)) {
-		i_size_write(inode, off + len);
-		TLFS_I(inode)->disk_size = off + len;
-	}
+	err = write_range(&op, inode, data, len, off);
 	if (!err) {
 		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 		err = tlfs_op_write_inode(&op, inode, false);
 	}
 	err = tlfs_op_end(&op, err);
 	return err ? err : len;
+}
+
+struct quota_head {
+	__le32 magic;
+	__le32 version;
+	__le32 bgrace;
+	__le32 igrace;
+	__le32 flags;
+	__le32 blocks;
+	__le32 free_blk;
+	__le32 free_entry;
+};
+
+static int write_empty_quota_file(struct tlfs_op *op, struct inode *inode, int type)
+{
+	static const u32 magic[MAXQUOTAS] = { 0xd9c01f11, 0xd9c01927, 0xd9c03f14 };
+	char *buf = kzalloc((QUOTA_TREE_OFF + 1) * QUOTA_V2_BLOCK, GFP_KERNEL);
+	struct quota_head *h = (struct quota_head *)buf;
+	int err;
+
+	if (!buf)
+		return -ENOMEM;
+	*h = (struct quota_head){ cpu_to_le32(magic[type]), cpu_to_le32(1), cpu_to_le32(QUOTA_GRACE),
+				  cpu_to_le32(QUOTA_GRACE), 0, cpu_to_le32(QUOTA_TREE_OFF + 1), 0, 0 };
+	err = write_range(op, inode, buf, (QUOTA_TREE_OFF + 1) * QUOTA_V2_BLOCK, 0);
+	kfree(buf);
+	return err;
 }
 
 static int make_quota_inode(struct tlfs_fs *fs, int type)
@@ -169,6 +208,10 @@ static int make_quota_inode(struct tlfs_fs *fs, int type)
 	if (!err) {
 		op.changed = true;
 		err = tlfs_op_write_inode(&op, inode, true);
+		if (!err)
+			err = write_empty_quota_file(&op, inode, type);
+		if (!err)
+			err = tlfs_op_write_inode(&op, inode, false);
 		if (!err)
 			tlfs_br_add(&fs->main, &fs->main.inode_count, 1);
 		err = tlfs_op_end(&op, err);
