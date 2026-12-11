@@ -55,7 +55,7 @@ run() {
   cp "$root/fs/tlfs/tlfs.ko" "$run/payload/opt/tlfs/"
   make -s -C "$kbuild" modules_install INSTALL_MOD_PATH="$run/payload/usr" INSTALL_MOD_STRIP=1 >"$run/modules.log" 2>&1
   cp "$root/logs/build/tools/mkfs.tlfs" "$root/logs/build/tools/fsck.tlfs" "$root/logs/build/tools/tlfs-debug" \
-    "$root/logs/build/tools/tlfs" "$root/logs/build/tools/tlfs-fuzz" \
+    "$root/logs/build/tools/tlfs" "$root/logs/build/tools/tlfs-fuzz" "$root/logs/build/tools/tlfs-edit-bench" \
     "$run/payload/sbin/"
   cp "$root/tests/xfstests/init.sh" "$run/payload/opt/tlfs/init.sh"
   [ -z "${TLFS_JOB:-}" ] || cp "$TLFS_JOB" "$run/payload/opt/tlfs/job"

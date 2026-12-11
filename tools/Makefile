@@ -11,13 +11,15 @@ HEADERS := $(wildcard ../include/tlfs/*.h ../fs/tlfs/core/*.h */*.h $(UNIT)/*.h)
 UNITS := $(OUT)/test-core $(OUT)/test-tree $(OUT)/test-fsck $(OUT)/test-behave $(OUT)/test-gate
 
 all: $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(UNITS) \
-	$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan $(OUT)/tlfs-replay
+	$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan $(OUT)/tlfs-replay \
+	$(OUT)/tlfs-edit-bench
 
 $(OUT):
 	mkdir -p $@
 
 $(OUT)/mkfs.tlfs $(OUT)/fsck.tlfs $(UNITS): $(HEADERS)
-$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan $(OUT)/tlfs-replay: $(HEADERS)
+$(OUT)/tlfs-test $(OUT)/tlfs-debug $(OUT)/tlfs $(OUT)/tlfs-fuzz $(OUT)/fsck-asan $(OUT)/tlfs-replay \
+	$(OUT)/tlfs-edit-bench: $(HEADERS)
 
 $(OUT)/mkfs.tlfs: mkfs.c $(COMMON) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
@@ -42,6 +44,9 @@ $(OUT)/test-fsck: $(UNIT)/test-fsck.c common/image.c $(COMMON) | $(OUT)
 
 $(OUT)/tlfs-test: ../tests/vm/tlfs-test.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
+
+$(OUT)/tlfs-edit-bench: ../tests/bench/edit-bench.c | $(OUT)
+	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 $(OUT)/tlfs-replay: tlfs-replay.c ../fs/tlfs/core/behave.c ../fs/tlfs/core/gate.c | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)

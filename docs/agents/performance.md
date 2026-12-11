@@ -20,6 +20,8 @@
 
 多写者套件（`tests/bench/parallel.sh`）：8 个进程同时把同一个源码包（`/usr/include` 与 `/usr/share/perl`）解到各自的目录，`sync` 后清页缓存，再 8 个进程同时 `rm -rf` 各自的目录；tlfs 另打开 `tlfs_tree_wait` 跟踪点，报每个阶段等分支树锁的次数与总时长。对比 ext4 与 btrfs，3 轮取中位数，约 10 分钟。剖析套件（`tests/bench/profile.sh`）：只测 tlfs，解包后在删除阶段打开 `tlfs_tree_wait` 与内核的 `lock:contention_begin` 两个事件并带调用栈，在测试机里按调用栈前 6 层（去掉锁实现本身的函数）汇总次数与等树锁的时长，输出前 40 条（`PROF 次数 毫秒 事件 | 调用栈`）；性能内核没有直方图触发器，所以用调用栈选项加 `awk` 汇总。
 
+并发按行编辑套件（`tests/bench/edit-concurrency.sh`，`scripts/bench.sh edit-concurrency`，tlfs#136）：只测 tlfs。驱动程序 `tlfs-edit-bench`（`tests/bench/edit-bench.c`）按线程模拟 1、4、16、64 个 Agent，各自循环调用 `TLFS_IOC_EDIT` 改一行，每种组合 10 秒（`TLFS_EDIT_SECONDS` 可改），每次新格式化。四种负载：`files` 各改自己的 256 行文件（基版本总是最新）；`groups` 每次原子改自己独占的 4 个文件；`overlap` 第 w 个线程改第 w 到 w+3 个文件、相邻线程共享 3 个，用上次自己编辑得到的版本作基版本、各改自己那一行，所以多数编辑要先三方合并；`same` 全部线程改同一个 4000 行文件、各占一段行，同样用滑动的基版本。每个线程先做一次不计时的编辑（把文件转成按行记录），全部就绪后清空跟踪缓冲、记下块设备已写扇区数再开始计时。报每秒编辑数、p50 与 p99 延迟（微秒）、计时窗口内写盘量，以及 `tlfs_commit`、`tlfs_tree_wait`、`tlfs_tx_wait` 三个跟踪点的次数与总耗时（毫秒）。测扩展性时给测试机足够的核：`TLFS_SMP=16`。
+
 构建套件测量项（`tests/bench/build.sh`）：把 ripgrep 源码复制到被测卷后，全新调试构建（`cargo build -j4`，离线）、改 `crates/core/main.rs` 一行后的增量构建、无改动时再构建、`cargo clean`，以及新建、改名、删除 2 万个空文件（各自连 `sync` 一起计时）。被测对象是 tlfs 的“完整”“不记历史”“易失”三档（格式化后挂载时带 `volatile`，在卷根上设档位）、tmpfs（3G）、ext4、XFS 与 btrfs。
 
 ## 当前结果
