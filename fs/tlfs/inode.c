@@ -522,6 +522,7 @@ struct inode *tlfs_new_inode(struct mnt_idmap *idmap, struct inode *dir, umode_t
 	if (!err)
 		err = dquot_alloc_inode(inode);
 	if (err) {
+		dquot_drop(inode);
 		inode->i_flags |= S_NOQUOTA;
 		tlfs_discard_inode(inode);
 		return ERR_PTR(err);
