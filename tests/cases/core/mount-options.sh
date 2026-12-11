@@ -2,6 +2,8 @@
 fresh
 mount -t tlfs -o bogus "$DISK" "$MNT" 2>/dev/null && { umount "$MNT"; fail "accepted an unknown option"; }
 mount -t tlfs -o discard "$DISK" "$MNT" || fail "mount with discard failed"
+opts() { awk -v m="$MNT" '$2 == m { print $4 }' /proc/mounts; }
+expect_eq "$(opts)" "rw,relatime,discard" "options shown in /proc/mounts"
 dd if=/dev/urandom of="$MNT/f" bs=1M count=4 2>/dev/null && sync || fail "write with discard failed"
 rm "$MNT/f" && sync || fail "remove with discard failed"
 echo -n one >"$MNT/one" || fail "write one failed"

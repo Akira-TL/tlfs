@@ -3,6 +3,7 @@
 #include <linux/fs_context.h>
 #include <linux/fs_parser.h>
 #include <linux/module.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/uaccess.h>
@@ -335,6 +336,32 @@ static int tlfs_drop_inode(struct inode *inode)
 	return inode_generic_drop(inode) || fscrypt_drop_inode(inode);
 }
 
+static int tlfs_show_options(struct seq_file *m, struct dentry *root)
+{
+	struct super_block *sb = root->d_sb;
+	struct tlfs_fs *fs = TLFS_FS(sb);
+
+	if (fs->discard)
+		seq_puts(m, ",discard");
+	if (fs->commit_secs != TLFS_COMMIT_SECS)
+		seq_printf(m, ",commit=%u", fs->commit_secs);
+	if (sb_has_quota_loaded(sb, USRQUOTA))
+		seq_puts(m, ",usrquota");
+	if (sb_has_quota_loaded(sb, GRPQUOTA))
+		seq_puts(m, ",grpquota");
+	if (sb_has_quota_loaded(sb, PRJQUOTA))
+		seq_puts(m, ",prjquota");
+	if (READ_ONCE(fs->allow_volatile))
+		seq_puts(m, ",volatile");
+	if (!READ_ONCE(fs->auto_policy))
+		seq_puts(m, ",noautopolicy");
+	if (fs->norecovery)
+		seq_puts(m, ",norecovery");
+	if (READ_ONCE(fs->allow_in_place))
+		seq_puts(m, ",inplace");
+	return 0;
+}
+
 static const struct super_operations tlfs_super_ops = {
 	.alloc_inode = tlfs_alloc_inode,
 	.drop_inode = tlfs_drop_inode,
@@ -346,6 +373,7 @@ static const struct super_operations tlfs_super_ops = {
 	.evict_inode = tlfs_evict_inode,
 	.write_inode = tlfs_write_inode,
 	.statfs = tlfs_statfs,
+	.show_options = tlfs_show_options,
 	.sync_fs = tlfs_sync_fs,
 	.put_super = tlfs_put_super,
 	.freeze_fs = tlfs_freeze_fs,
