@@ -1,0 +1,21 @@
+diff --git a/quotasys.c b/quotasys.c
+index 6ee920a..02a664d 100644
+--- a/quotasys.c
++++ b/quotasys.c
+@@ -616,12 +616,11 @@ static int hasquota(const char *dev, struct mntent *mnt, int type, int flags)
+ 	    !strcmp(mnt->mnt_type, MNTTYPE_ZFS))
+ 		return hasvfsmetaquota(NULL, mnt, type, flags);
+ 	/*
+-	 * For ext4 we check whether it has quota in system files and if not,
+-	 * we fall back on checking standard quotas. Furthermore we cannot use
+-	 * standard GETFMT quotactl because that does not distinguish between
+-	 * quota in system file and quota in ordinary file.
++	 * Any other filesystem may keep quota in system files (ext4, f2fs, tlfs):
++	 * ask the kernel, and fall back on checking standard quotas. GETFMT
++	 * cannot tell quota in system files from quota in ordinary files.
+ 	 */
+-	if (!strcmp(mnt->mnt_type, MNTTYPE_EXT4) || !strcmp(mnt->mnt_type, MNTTYPE_F2FS)) {
++	if (!nfs_fstype(mnt->mnt_type)) {
+ 		struct if_dqinfo kinfo;
+ 
+ 		if (do_quotactl(QCMD(Q_GETINFO, type), dev, mnt->mnt_dir, 0, (void *)&kinfo) == 0) {

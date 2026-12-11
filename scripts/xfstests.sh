@@ -13,6 +13,18 @@ make_image() {
   echo "root image ready: $image"
 }
 
+quota_tools() {
+  local src="$work/quota-tools" rev=59061fd243335db0be6e1d47beb94eee32307dcb
+  [ -d "$src" ] || git clone https://git.code.sf.net/p/linuxquota/code "$src"
+  git -C "$src" checkout -q -f "$rev"
+  git -C "$src" apply "$root/tests/xfstests/quota-tools.patch"
+  sudo rm -rf "$work/root/opt/quota-tools"
+  sudo cp -a "$src" "$work/root/opt/quota-tools"
+  sudo chroot "$work/root" env LANG=C sh -c 'cd /opt/quota-tools && ./autogen.sh &&
+    ./configure --prefix=/usr --disable-rpc --disable-ldapmail --disable-netlink --disable-nls &&
+    make -j8 && make install' >"$work/quota-tools.log" 2>&1 || { tail -30 "$work/quota-tools.log"; exit 1; }
+}
+
 setup() {
   if [ ! -d "$work/root/usr" ]; then
     echo "missing $work/root; create it with debootstrap first (docs/agents/xfstests.md)"
@@ -25,6 +37,7 @@ setup() {
   sudo cp -a "$work/src" "$work/root/opt/xfstests"
   sudo chroot "$work/root" sh -c 'cd /opt/xfstests && make -j8' >"$work/build.log" 2>&1 || {
     tail -30 "$work/build.log"; exit 1; }
+  quota_tools
   for user in fsgqa fsgqa2 123456-fsgqa; do
     sudo chroot "$work/root" sh -c "id $user >/dev/null 2>&1 || useradd -m $user"
   done

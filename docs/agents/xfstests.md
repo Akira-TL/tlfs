@@ -8,7 +8,7 @@ xfstests 需要完整的用户态工具（bash、xfs_io、attr、acl 等），bu
 
 ```bash
 cd ../logs/xfstests
-pkgs=bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-dev,uuid-runtime,libaio-dev,liburing-dev,libgdbm-dev,libtool-bin,automake,autoconf,make,gcc,libc6-dev,pkg-config,e2fsprogs,util-linux,kmod,procps,psmisc,file,python3,perl,sqlite3,libcap2-bin,libcap-dev,quota,fio,dmsetup,btrfs-progs,xz-utils,hostname,iproute2,udev,libssl-dev,libinih-dev,liburcu-dev
+pkgs=gettext,autopoint,bash,gawk,bc,xfsprogs,xfslibs-dev,attr,acl,libacl1-dev,libattr1-dev,uuid-dev,uuid-runtime,libaio-dev,liburing-dev,libgdbm-dev,libtool-bin,automake,autoconf,make,gcc,libc6-dev,pkg-config,e2fsprogs,util-linux,kmod,procps,psmisc,file,python3,perl,sqlite3,libcap2-bin,libcap-dev,quota,fio,dmsetup,btrfs-progs,xz-utils,hostname,iproute2,udev,libssl-dev,libinih-dev,liburcu-dev
 sudo debootstrap --variant=minbase --components=main,universe --include=$pkgs noble root https://mirrors.tuna.tsinghua.edu.cn/ubuntu
 ```
 
@@ -71,11 +71,15 @@ TLFS_SHARDS=6 TLFS_PARALLEL=6 TLFS_SMP=2 scripts/xfstests.sh <这一份的用例
 
 ## 补丁
 
-`tests/xfstests/tlfs.patch` 给 xfstests 里按文件系统分支的地方加上 tlfs：`common/rc` 的 `_try_scratch_mkfs_sized`（用 `mkfs.tlfs -s 字节数` 按指定大小格式化）、`common/defrag`（整理用 `tlfs defrag`）、`common/encrypt` 与 `common/verity` 的格式化与改坏校验树、generic/009（同 ext4 关掉顺带清零：sysfs 的 `extent_max_zeroout_kb` 写 0）、generic/050（同 btrfs，日志不是传统日志）、generic/500（排除 tlfs）。其余调用走 xfstests 对未知文件系统的通用路径：格式化 `mkfs -t tlfs -- 选项 设备`，检查 `fsck -t tlfs 选项 设备`，所以 `mkfs.tlfs` 与 `fsck.tlfs` 接受并忽略常见选项。
+`tests/xfstests/tlfs.patch` 给 xfstests 里按文件系统分支的地方加上 tlfs：`common/rc` 的 `_try_scratch_mkfs_sized`（用 `mkfs.tlfs -s 字节数` 按指定大小格式化）、`common/defrag`（整理用 `tlfs defrag`）、`common/encrypt` 与 `common/verity` 的格式化与改坏校验树、generic/009（同 ext4 关掉顺带清零：sysfs 的 `extent_max_zeroout_kb` 写 0）、generic/050（同 btrfs，日志不是传统日志）、generic/500（排除 tlfs）、`common/quota`（tlfs 与 gfs2、bcachefs 同列：配额文件由文件系统管理，用量核对走 VFS 配额的路径）、generic/681 与 generic/682（排除 tlfs：目录项是树里的条目，目录不按数据块增长，往目录里加名字不计块配额）。其余调用走 xfstests 对未知文件系统的通用路径：格式化 `mkfs -t tlfs -- 选项 设备`，检查 `fsck -t tlfs 选项 设备`，所以 `mkfs.tlfs` 与 `fsck.tlfs` 接受并忽略常见选项。
 
 排查卡死时设置 `TLFS_WATCH=秒数`：测试机按这个间隔把阻塞任务、各处理器调用栈和进程列表打到控制台（`tlfsxfs-watch:` 开头）。默认关闭，因为它会往内核日志写调用栈。
 
 测试机环境的两点约定：启动脚本补上 `/dev/fd` 等链接（xfstests 用 bash 的进程替换）；运行 udevd 供 `udevadm wait` 判断设备就绪，同时在 `PATH` 最前放一个给 `dmsetup` 加 `--noudevsync` 的包装，因为这个环境里 udev 规则调用 `dmsetup udevcomplete` 会失败，不加的话 `dmsetup create` 会一直等。
+
+## 配额工具
+
+上游 quota-tools 只对名单里的文件系统（ext4、f2fs、ocfs2、tmpfs、bcachefs、zfs）认“配额文件是文件系统隐藏管理的系统文件”，其他类型一律去卷上找 `aquota.user` 等文件；tlfs 的配额文件是隐藏的系统 inode，于是 `repquota`、`setquota`、`quotaon` 都报“没有开启配额”。`tests/xfstests/quota-tools.patch` 把 `quotasys.c` 的 `hasquota` 里原来只给 ext4、f2fs 做的 `Q_GETINFO` 检查放开到所有非 NFS 的文件系统：内核报出 `DQF_SYS_FILE` 就按系统文件处理。`scripts/xfstests.sh setup` 把 quota-tools 固定在提交 `59061fd`，打上补丁，在根文件系统里编译安装到 `/usr`，盖过 Ubuntu 自带的 4.06（需要 `gettext`、`autopoint`）。这个补丁只在本地测试环境里用，不提交上游（tlfs 还没有正式发布）。
 
 ## 测试内核配置
 

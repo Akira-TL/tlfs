@@ -36,6 +36,28 @@ index c9e0853..fc83bd9 100644
  	*)
  		_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_sized_encrypted"
  		;;
+diff --git a/common/quota b/common/quota
+index 5d351fd..29c1217 100644
+--- a/common/quota
++++ b/common/quota
+@@ -18,7 +18,7 @@ _require_quota()
+ 	fi
+ 	_require_kernel_config CONFIG_QFMT_V2
+ 	;;
+-    gfs2|ocfs2|bcachefs)
++    gfs2|ocfs2|bcachefs|tlfs)
+ 	;;
+     xfs)
+ 	if [ ! -f /proc/fs/xfs/xqmstat ]; then
+@@ -335,7 +335,7 @@ _check_quota_usage()
+ 
+ 	VFS_QUOTA=0
+ 	case $FSTYP in
+-	ext2|ext3|ext4|gfs2|bcachefs)
++	ext2|ext3|ext4|gfs2|bcachefs|tlfs)
+ 		VFS_QUOTA=1
+ 		quotaon -f -u -g $SCRATCH_MNT 2>/dev/null
+ 		;;
 diff --git a/common/rc b/common/rc
 index 1eccd60..3238bc9 100644
 --- a/common/rc
@@ -84,9 +106,10 @@ index 11e839d..b0e5e96 100644
  		_fail "_fsv_scratch_corrupt_merkle_tree() unimplemented on $FSTYP"
  		;;
 diff --git a/tests/generic/009 b/tests/generic/009
+index 05c5e40..7c1f6b5 100755
 --- a/tests/generic/009
 +++ b/tests/generic/009
-@@ -27,6 +27,9 @@
+@@ -27,6 +27,9 @@ fi
  if [ "$FSTYP" = "overlay" -a "$OVL_BASE_FSTYP" = "ext4" ]; then
  	_ext4_disable_extent_zeroout "$OVL_BASE_TEST_DEV"
  fi
@@ -97,9 +120,10 @@ diff --git a/tests/generic/009 b/tests/generic/009
  # Standard zero range tests
  _test_generic_punch falloc fzero fzero fiemap _filter_fiemap $testfile
 diff --git a/tests/generic/050 b/tests/generic/050
+index 3a641a6..5c77e40 100755
 --- a/tests/generic/050
 +++ b/tests/generic/050
-@@ -34,7 +34,7 @@
+@@ -34,7 +34,7 @@ elif [ "$FSTYP" = "xfs" ] && echo "$MOUNT_OPTIONS" | grep -q quota ; then
  	# Mounting with quota on XFS requires a writable fs, which means
  	# we expect to fail the ro blockdev test with with EPERM.
  	features="xfsquota"
@@ -120,3 +144,31 @@ index c5492a0..61b678a 100755
  
  # Require underlying device support discard
  _scratch_mkfs >>$seqres.full 2>&1
+diff --git a/tests/generic/681 b/tests/generic/681
+index 14bc78b..2340c1e 100755
+--- a/tests/generic/681
++++ b/tests/generic/681
+@@ -25,6 +25,9 @@ _require_user
+ _require_scratch
+ _require_chown
+ _require_hardlinks
++# tlfs keeps directory entries as tree items, so a directory never grows by
++# data blocks and adding a name is not charged to block quota
++_exclude_fs tlfs
+ 
+ _scratch_mkfs > "$seqres.full" 2>&1
+ _qmount_option usrquota
+diff --git a/tests/generic/682 b/tests/generic/682
+index 964200c..122b4d9 100755
+--- a/tests/generic/682
++++ b/tests/generic/682
+@@ -26,6 +26,9 @@ _require_scratch
+ _require_chmod
+ _require_chown
+ _require_hardlinks
++# tlfs keeps directory entries as tree items, so a directory never grows by
++# data blocks and adding a name is not charged to block quota
++_exclude_fs tlfs
+ 
+ _scratch_mkfs > "$seqres.full" 2>&1
+ _qmount_option usrquota
