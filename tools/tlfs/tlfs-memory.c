@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "size.h"
 #include "tlfs-memory.h"
@@ -27,7 +28,7 @@ static int fail(const char *path, const char *what)
 	return 1;
 }
 
-static void escape(const char *in, char *out, size_t room)
+static int escape(const char *in, char *out, size_t room)
 {
 	size_t o = 0;
 
@@ -38,6 +39,10 @@ static void escape(const char *in, char *out, size_t room)
 			out[o++] = *in;
 	}
 	out[o] = 0;
+	if (!*in)
+		return 0;
+	errno = ENAMETOOLONG;
+	return -1;
 }
 
 static int empty_dir(const char *path)
@@ -62,28 +67,60 @@ static int mount_point(const char *line, char *point, size_t room)
 	return sscanf(line, fmt, point) == 1;
 }
 
-static int rewrite(const char *escaped, const char *add)
+static int replace(FILE *out, const char *tmp, mode_t mode)
 {
-	char **lines = NULL, *line = NULL, tmp[PATH_MAX], point[LINE_ROOM];
-	FILE *in = fopen(fstab(), "r"), *out;
-	struct stat st = { .st_mode = 0644 };
-	size_t n = 0, cap = 0, i;
+	int bad = fflush(out) || ferror(out) || fchmod(fileno(out), mode) || fsync(fileno(out));
+
+	bad = fclose(out) || bad;
+	if (!bad && !rename(tmp, fstab()))
+		return 0;
+	unlink(tmp);
+	return -1;
+}
+
+static int read_lines(char ***lines, size_t *n, mode_t *mode)
+{
+	FILE *in = fopen(fstab(), "r");
+	char *line = NULL;
+	size_t cap = 0;
+	struct stat st;
 	int rc = 0;
 
-	if (!in && errno != ENOENT)
-		return fail(fstab(), "cannot read");
-	while (in && getline(&line, &cap, in) > 0) {
-		char **more = realloc(lines, (n + 1) * sizeof(*lines));
+	*lines = NULL;
+	*n = 0;
+	*mode = 0644;
+	if (!in)
+		return errno == ENOENT ? 0 : -1;
+	while (!rc && getline(&line, &cap, in) > 0) {
+		char **more = realloc(*lines, (*n + 1) * sizeof(**lines));
 
-		if (!more)
-			break;
-		lines = more;
-		lines[n++] = strdup(line);
+		if (more)
+			*lines = more;
+		if (!more || !((*lines)[*n] = strdup(line)))
+			rc = -1;
+		else
+			(*n)++;
 	}
 	free(line);
-	if (in) {
-		fstat(fileno(in), &st);
-		fclose(in);
+	if (!rc && !ferror(in) && !fstat(fileno(in), &st))
+		*mode = st.st_mode & 07777;
+	else
+		rc = -1;
+	fclose(in);
+	return rc;
+}
+
+static int rewrite(const char *escaped, const char *add)
+{
+	char **lines, tmp[PATH_MAX], point[LINE_ROOM];
+	size_t n, i;
+	mode_t mode;
+	FILE *out;
+	int rc;
+
+	if (read_lines(&lines, &n, &mode)) {
+		rc = fail(fstab(), "cannot read");
+		goto out;
 	}
 	snprintf(tmp, sizeof(tmp), "%s.tlfs", fstab());
 	out = fopen(tmp, "w");
@@ -96,8 +133,8 @@ static int rewrite(const char *escaped, const char *add)
 	}
 	if (out && add)
 		fprintf(out, "%s%s\n", MARK, add);
-	if (!out || fchmod(fileno(out), st.st_mode & 07777) || fclose(out) || rename(tmp, fstab()))
-		rc = fail(fstab(), "cannot rewrite");
+	rc = !out || replace(out, tmp, mode) ? fail(fstab(), "cannot rewrite") : 0;
+out:
 	for (i = 0; i < n; i++)
 		free(lines[i]);
 	free(lines);
@@ -124,7 +161,10 @@ static int memory_on(const char *dir, const char *limit)
 		 st.st_gid);
 	if (mount("tmpfs", path, "tmpfs", MS_NOSUID | MS_NODEV, opts))
 		return fail(path, "cannot mount tmpfs");
-	escape(path, escaped, sizeof(escaped));
+	if (escape(path, escaped, sizeof(escaped))) {
+		umount(path);
+		return fail(path, "cannot record");
+	}
 	snprintf(line, sizeof(line), "tmpfs %s tmpfs %s,nosuid,nodev 0 0", escaped, opts);
 	if (rewrite(escaped, line)) {
 		umount(path);
@@ -141,8 +181,7 @@ static int memory_off(const char *dir)
 		return fail(dir, "cannot resolve");
 	if (umount(path) && errno != EINVAL)
 		return fail(path, "cannot unmount");
-	escape(path, escaped, sizeof(escaped));
-	return rewrite(escaped, NULL);
+	return escape(path, escaped, sizeof(escaped)) ? fail(path, "cannot record") : rewrite(escaped, NULL);
 }
 
 static int memory_list(void)
