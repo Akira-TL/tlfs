@@ -2,13 +2,14 @@
 fresh
 mount -t tlfs -o commit=600,noatime "$DISK" "$MNT" && mkdir "$MNT/d" || fail "mount failed"
 tlfs policy no-history "$MNT/d" || fail "setting no-history failed"
+before=$(($(tlfs changes 0 "$MNT" | grep -vc generation) - $(find "$MNT" | wc -l)))
 i=0
 while [ $i -lt 400 ]; do
 	echo "file $i" >"$MNT/d/f$i" || fail "writing f$i failed"
 	i=$((i + 1))
 done
 tlfs changes 0 "$MNT" >/tmp/all || fail "listing every file failed"
-expect_eq "$(grep -vc generation /tmp/all)" "$(find "$MNT" | wc -l)" "files listed"
+expect_eq "$(grep -vc generation /tmp/all)" "$(($(find "$MNT" | wc -l) + before))" "files listed"
 since=$(awk '/^generation/ { print $2 }' /tmp/all)
 round=1
 while [ $round -le 5 ]; do
