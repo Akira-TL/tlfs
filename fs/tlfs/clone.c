@@ -32,11 +32,11 @@ static int collect(struct inode *src, u64 *b, u64 end, struct tlfs_ext *p, unsig
 	return 0;
 }
 
-static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u64 shift)
+static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u64 shift, u64 size)
 {
 	struct tlfs_op op;
 	unsigned int i;
-	int err = tlfs_op_begin(TLFS_BR(dst), &op);
+	int err = tlfs_meta_space(TLFS_FS(dst->i_sb)) ?: tlfs_op_begin(TLFS_BR(dst), &op);
 
 	if (err)
 		return err;
@@ -53,10 +53,15 @@ static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u6
 			err = tlfs_ext_hold(op.fs, &p[i], p[i].first, end, 1) ?:
 			      tlfs_set_ext(&op, dst, x.first, x.first + x.count, &x);
 	}
+	if (!err) {
+		if (size > i_size_read(dst))
+			i_size_write(dst, size);
+		TLFS_I(dst)->disk_size = max_t(u64, TLFS_I(dst)->disk_size, min_t(u64, size, i_size_read(dst)));
+	}
 	return tlfs_op_end(&op, err ?: tlfs_op_write_inode(&op, dst, false));
 }
 
-static int finish(struct inode *dst, u64 end, bool dedup)
+static int finish(struct inode *dst)
 {
 	struct tlfs_op op;
 	int err = tlfs_op_begin(TLFS_BR(dst), &op);
@@ -64,14 +69,8 @@ static int finish(struct inode *dst, u64 end, bool dedup)
 	if (err)
 		return err;
 	op.changed = true;
-	if (end > i_size_read(dst)) {
-		i_size_write(dst, end);
-		TLFS_I(dst)->disk_size = end;
-	}
-	if (!dedup) {
-		inode_set_mtime_to_ts(dst, inode_set_ctime_current(dst));
-		tlfs_mark_unsealed(dst);
-	}
+	inode_set_mtime_to_ts(dst, inode_set_ctime_current(dst));
+	tlfs_mark_unsealed(dst);
 	return tlfs_op_end(&op, tlfs_op_write_inode(&op, dst, false));
 }
 
@@ -89,14 +88,15 @@ static int remap(struct inode *src, loff_t pos_in, struct inode *dst, loff_t pos
 		truncate_inode_pages_range(dst->i_mapping, round_down(pos_out, PAGE_SIZE),
 					   (pos_out + len - 1) | (PAGE_SIZE - 1));
 	while (!err && b < end) {
-		err = collect(src, &b, end, p, &n) ?: place(dst, p, n, shift);
+		err = collect(src, &b, end, p, &n) ?:
+		      place(dst, p, n, shift, min_t(u64, pos_out + len, (b + shift) << TLFS_BLOCK_SHIFT));
 		if (!err && fatal_signal_pending(current))
 			err = -EINTR;
 		cond_resched();
 	}
 	kfree(p);
-	if (!err || err == -EINTR) {
-		int done = finish(dst, min_t(u64, pos_out + len, (b + shift) << TLFS_BLOCK_SHIFT), dedup);
+	if (!dedup && (!err || err == -EINTR)) {
+		int done = finish(dst);
 
 		err = err ?: done;
 	}
