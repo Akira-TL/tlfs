@@ -1143,7 +1143,7 @@ static int cmd_auto_list(const char *path)
 	return 1;
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
 	if (argc == 3 && !strcmp(argv[1], "log"))
 		return cmd_log(argv[2]);
@@ -1257,4 +1257,15 @@ int main(int argc, char **argv)
 	if (argc >= 3 && !strcmp(argv[1], "policy"))
 		return policy_args(argc - 2, argv + 2);
 	return usage();
+}
+
+int main(int argc, char **argv)
+{
+	int rc = run(argc, argv);
+
+	if (fflush(stdout) || ferror(stdout)) {
+		fprintf(stderr, "tlfs: standard output: %s\n", strerror(errno ?: EIO));
+		return rc ?: 1;
+	}
+	return rc;
 }

@@ -67,5 +67,6 @@ while [ $i -lt 1030 ]; do
 	i=$((i + 1))
 done
 expect_eq "$(tlfs blame many | awk 'NR == 1 { print $1 }')" "v$v" "blame of a file with more than 1024 versions"
+tlfs cat many >/dev/full 2>/dev/null && fail "writing to a full device reported success"
 cd / && umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }
