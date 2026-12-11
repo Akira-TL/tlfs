@@ -37,6 +37,8 @@ n=$(tlfs log a | wc -l)
 tlfs edit a 3 x1 1 /tmp/x 2>/dev/null && fail "a line number that is not a number was accepted"
 tlfs edit a 3 0 1 /tmp/x 2>/dev/null && fail "line 0 was accepted"
 expect_eq "$(tlfs log a | wc -l)" "$n" "no version after rejected line numbers"
+timeout 10 tlfs edit a 3 1 1 / 2>/dev/null
+expect_eq "$?" "1" "new lines read from a directory"
 expect_eq "$(tlfs-test bad-edit a 1)" "Invalid argument" "line count that does not match the text, on a stale base"
 
 seq 1 100 | sed 's/^/l/' >big && settle || fail "setup of big failed"

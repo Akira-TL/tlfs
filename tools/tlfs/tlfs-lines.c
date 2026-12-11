@@ -297,13 +297,16 @@ static char *read_all(const char *path, uint32_t *len, uint32_t *lines)
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 		exit(1);
 	}
-	while (f && !feof(f)) {
+	for (size_t got = 1; f && got;) {
 		if (n == cap)
 			buf = must(realloc(buf, cap *= 2));
-		n += fread(buf + n, 1, cap - n, f);
+		got = fread(buf + n, 1, cap - n, f);
+		n += got;
 	}
-	if (f)
-		fclose(f);
+	if (f && (ferror(f) | fclose(f))) {
+		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+		exit(1);
+	}
 	if (n && buf[n - 1] != '\n') {
 		if (n == cap)
 			buf = must(realloc(buf, cap + 1));
