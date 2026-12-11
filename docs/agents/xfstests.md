@@ -79,7 +79,7 @@ TLFS_SHARDS=6 TLFS_PARALLEL=6 TLFS_SMP=2 scripts/xfstests.sh <这一份的用例
 
 ## 配额工具
 
-上游 quota-tools 只对名单里的文件系统（ext4、f2fs、ocfs2、tmpfs、bcachefs、zfs）认“配额文件是文件系统隐藏管理的系统文件”，其他类型一律去卷上找 `aquota.user` 等文件；tlfs 的配额文件是隐藏的系统 inode，于是 `repquota`、`setquota`、`quotaon` 都报“没有开启配额”。`tests/xfstests/quota-tools.patch` 把 `quotasys.c` 的 `hasquota` 里原来只给 ext4、f2fs 做的 `Q_GETINFO` 检查放开到所有非 NFS 的文件系统：内核报出 `DQF_SYS_FILE` 就按系统文件处理。`scripts/xfstests.sh setup` 把 quota-tools 固定在提交 `59061fd`，打上补丁，在根文件系统里编译安装到 `/usr`，盖过 Ubuntu 自带的 4.06（需要 `gettext`、`autopoint`）。这个补丁只在本地测试环境里用，不提交上游（tlfs 还没有正式发布）。
+上游 quota-tools 只对名单里的文件系统（ext4、f2fs、ocfs2、tmpfs、bcachefs、zfs）认“配额文件是文件系统隐藏管理的系统文件”，其他类型一律去卷上找 `aquota.user` 等文件；tlfs 的配额文件是隐藏的系统 inode，于是 `repquota`、`setquota`、`quotaon` 都报“没有开启配额”。`tests/xfstests/quota-tools.patch` 把 `quotasys.c` 的 `hasquota` 里原来只给 ext4、f2fs 做的 `Q_GETINFO` 检查放开到所有非 NFS 的文件系统：内核报出 `DQF_SYS_FILE` 就按系统文件处理。`scripts/xfstests.sh setup` 把 quota-tools 固定在提交 `59061fd`，打上补丁，在根文件系统里编译安装到 `/usr`，盖过 Ubuntu 自带的 4.06（需要 `gettext`、`autopoint`）。这个补丁只为让调用 `repquota`、`setquota` 的用例能跑，属于测试环境；tlfs 本身走内核标准配额接口，系统上不需要它（`xfs_quota -f` 原样可用，generic/379 至 386、566 在未打补丁时就已通过）。正式发布前不提交上游。
 
 ## 测试内核配置
 

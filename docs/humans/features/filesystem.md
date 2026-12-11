@@ -57,7 +57,7 @@ tlfs 的权限设计服务于 tlkernel（Dopame 的实验性内核）的 Agent �
 
 ## 配额
 
-- 挂载时用 `usrquota`、`grpquota`、`prjquota` 开启，配额文件是隐藏的系统文件，标准的配额工具照常使用。
+- 挂载时用 `usrquota`、`grpquota`、`prjquota` 开启，配额文件是隐藏的系统文件，走 Linux 标准的配额接口：用 `xfs_quota -f`（xfsprogs）设限额、看用量。quota-tools 的 `repquota`、`setquota` 只认识它名单里的文件系统，暂时用不了（btrfs 也是如此）。
 - **只计各文件的当前内容，历史不计**；每个分支各算一份。超额时写入返回 `EDQUOT`、新建失败。
 - 项目号可经 `FS_IOC_FSSETXATTR` 设置；带 `FS_PROJINHERIT_FL` 的目录里新建的对象继承项目号。
 
