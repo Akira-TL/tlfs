@@ -3,6 +3,7 @@
 #define TLFS_TOOLS_SPACE_H
 
 #include "disk.h"
+#include "status.h"
 
 struct space_ref {
 	u64 start;

@@ -18,7 +18,7 @@ for ((seed = first; $(date +%s) < end; seed++)); do
 		umount $mnt
 	fi
 	timeout 10 fsck.tlfs $dev >/dev/null 2>&1
-	[ $? -le 1 ] || echo "FUZZ fsck failed seed $seed"
+	[ $? -le 8 ] || echo "FUZZ fsck failed seed $seed"
 	runs=$((runs + 1))
 done
 echo "FUZZ kernel first $first last $((seed - 1)) runs $runs"

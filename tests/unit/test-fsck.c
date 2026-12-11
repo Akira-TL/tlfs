@@ -164,7 +164,7 @@ static void test_refcount(bool leak)
 	image_close(&img);
 	snprintf(want, sizeof(want), "block %llu: refcount %u but %u reference(s)%s", (unsigned long long)bnr,
 		 leak ? 1 : 2, leak ? 0 : 1, leak ? " (leaked)" : "");
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+	CHECK(run_fsck(path, out, sizeof(out)) == 4 && strstr(out, want), "%s not found:\n%s", want, out);
 }
 
 static void test_key_order(void)
@@ -177,7 +177,7 @@ static void test_key_order(void)
 	main_root(path, &root, &leaf);
 	rewrite_block(path, leaf, swap_first_keys);
 	snprintf(want, sizeof(want), "block %llu: ", (unsigned long long)leaf);
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "swapped keys in %s not found:\n%s", want,
+	CHECK(run_fsck(path, out, sizeof(out)) == 4 && strstr(out, want), "swapped keys in %s not found:\n%s", want,
 	      out);
 }
 
@@ -190,7 +190,7 @@ static void test_dangling(void)
 	copy_base(path);
 	main_root(path, &root, &leaf);
 	rewrite_block(path, root, dangle_second_pointer);
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, "pointer outside the data area"),
+	CHECK(run_fsck(path, out, sizeof(out)) == 4 && strstr(out, "pointer outside the data area"),
 	      "dangling pointer not found:\n%s", out);
 }
 
@@ -328,7 +328,7 @@ static void test_repaired(const char *name, int (*change)(struct image *img), co
 	snprintf(path, sizeof(path), "%s/%s.img", dir, name);
 	copy_base(path);
 	edit_main(path, change);
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+	CHECK(run_fsck(path, out, sizeof(out)) == 4 && strstr(out, want), "%s not found:\n%s", want, out);
 	snprintf(args, sizeof(args), "-y %s", path);
 	CHECK(run_fsck(args, out, sizeof(out)) == 1, "repairing %s:\n%s", name, out);
 	CHECK(run_fsck(path, out, sizeof(out)) == 0, "%s not clean after repair:\n%s", name, out);
@@ -360,7 +360,7 @@ static void test_namespace(const char *name, int (*change)(struct image *img), c
 	snprintf(path, sizeof(path), "%s/%s.img", dir, name);
 	copy_base(path);
 	edit_main(path, change);
-	CHECK(run_fsck(path, out, sizeof(out)) == 1 && strstr(out, want), "%s not found:\n%s", want, out);
+	CHECK(run_fsck(path, out, sizeof(out)) == 4 && strstr(out, want), "%s not found:\n%s", want, out);
 }
 
 int main(int argc, char **argv)

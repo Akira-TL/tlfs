@@ -7,15 +7,6 @@
 
 #define CHUNK_PAGES 256
 
-static void *must_alloc(void *p)
-{
-	if (!p) {
-		fprintf(stderr, "fsck.tlfs: out of memory\n");
-		exit(2);
-	}
-	return p;
-}
-
 static int by_first(const void *a, const void *b)
 {
 	u64 x = le64_to_cpu(((const struct tlfs_intent_range *)a)->first);
@@ -38,7 +29,7 @@ static void load_intent(struct space *s)
 		if (le32_to_cpu(in->flags) & TLFS_INTENT_ALL)
 			s->all_suspect = true;
 		n = le32_to_cpu(in->nranges);
-		s->suspect = must_alloc(realloc(s->suspect, (s->nsuspect + n) * sizeof(*s->suspect)));
+		s->suspect = fsck_must(realloc(s->suspect, (s->nsuspect + n) * sizeof(*s->suspect)));
 		memcpy(s->suspect + s->nsuspect, in->range, n * sizeof(*s->suspect));
 		s->nsuspect += n;
 	}
@@ -73,7 +64,7 @@ void space_add(struct space *s, u64 start, u64 count)
 {
 	if (s->nrefs == s->cap) {
 		s->cap = s->cap ? s->cap * 2 : 1024;
-		s->refs = must_alloc(realloc(s->refs, s->cap * sizeof(*s->refs)));
+		s->refs = fsck_must(realloc(s->refs, s->cap * sizeof(*s->refs)));
 	}
 	s->refs[s->nrefs++] = (struct space_ref){ start, count };
 	s->sorted = false;
@@ -93,7 +84,7 @@ bool space_first_visit(struct space *s, u64 bnr)
 		u64 *was = s->seen;
 
 		s->seen_cap = old ? old * 2 : 1024;
-		s->seen = must_alloc(calloc(s->seen_cap, sizeof(u64)));
+		s->seen = fsck_must(calloc(s->seen_cap, sizeof(u64)));
 		for (size_t k = 0; k < old; k++)
 			for (i = slot_of(was[k], s->seen_cap); was[k]; i = (i + 1) & (s->seen_cap - 1))
 				if (!s->seen[i]) {
@@ -179,7 +170,7 @@ static void expected(struct space *s, struct sweep *w, u64 first, u64 n, u32 *wa
 	while (w->next < s->nrefs && s->refs[w->next].start < first + n) {
 		if (w->nactive == w->cap) {
 			w->cap = w->cap ? w->cap * 2 : 64;
-			w->active = must_alloc(realloc(w->active, w->cap * sizeof(*w->active)));
+			w->active = fsck_must(realloc(w->active, w->cap * sizeof(*w->active)));
 		}
 		w->active[w->nactive++] = w->next++;
 	}
@@ -198,7 +189,7 @@ static void expected(struct space *s, struct sweep *w, u64 first, u64 n, u32 *wa
 
 u64 space_compare(struct space *s, space_report report, void *ctx)
 {
-	u8 *buf = must_alloc(malloc((size_t)CHUNK_PAGES * 2 * TLFS_BLOCK_SIZE));
+	u8 *buf = fsck_must(malloc((size_t)CHUNK_PAGES * 2 * TLFS_BLOCK_SIZE));
 	struct sweep w = { 0 };
 	u32 want[TLFS_RC_PER_PAGE];
 	char what[96];

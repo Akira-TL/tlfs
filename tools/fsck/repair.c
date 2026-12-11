@@ -10,11 +10,7 @@ void fixes_add(struct fixes *x, const struct fix *f)
 {
 	if (x->n == x->cap) {
 		x->cap = x->cap ? 2 * x->cap : 64;
-		x->f = realloc(x->f, x->cap * sizeof(*x->f));
-		if (!x->f) {
-			printf("out of memory\n");
-			exit(2);
-		}
+		x->f = fsck_must(realloc(x->f, x->cap * sizeof(*x->f)));
 	}
 	x->f[x->n++] = *f;
 }

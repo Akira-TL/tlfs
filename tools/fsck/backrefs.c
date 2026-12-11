@@ -10,11 +10,7 @@ static void add(struct backrefs *b, const struct backref_rec *r)
 {
 	if (b->n == b->cap) {
 		b->cap = b->cap ? 2 * b->cap : 1024;
-		b->recs = realloc(b->recs, b->cap * sizeof(*b->recs));
-		if (!b->recs) {
-			printf("out of memory\n");
-			exit(2);
-		}
+		b->recs = fsck_must(realloc(b->recs, b->cap * sizeof(*b->recs)));
 	}
 	b->recs[b->n++] = *r;
 }

@@ -11,6 +11,8 @@ fsck.tlfs "$DISK" || fail "fsck not clean while mounted read-only"
 mount -o remount,rw,nodiscard "$MNT" || fail "remount rw failed"
 echo -n two >"$MNT/two" || fail "write after remount rw failed"
 mkfs.tlfs -f "$DISK" >/dev/null 2>&1 && fail "formatted a mounted device"
+fsck.tlfs -y "$DISK" >/dev/null 2>&1
+expect_eq "$?" "8" "repairing a mounted device"
 expect_eq "$(cat "$MNT/one")" "one" "content after refusing to format a mounted device"
 umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" || fail "fsck not clean"

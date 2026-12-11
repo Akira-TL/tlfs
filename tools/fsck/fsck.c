@@ -174,8 +174,8 @@ static void remember(struct checker *c, u64 bnr, const u8 *chosen, const u8 *oth
 	if (!c->repair)
 		return;
 	if (!c->amb)
-		c->amb = calloc(AMBIGUOUS_MAX, sizeof(*c->amb));
-	if (!c->amb || c->namb == AMBIGUOUS_MAX) {
+		c->amb = fsck_must(calloc(AMBIGUOUS_MAX, sizeof(*c->amb)));
+	if (c->namb == AMBIGUOUS_MAX) {
 		c->amb_overflow = true;
 		return;
 	}
@@ -240,11 +240,7 @@ static bool walk(struct checker *c, u64 bnr, int level, const struct tlfs_key *l
 	space_add(&c->sp, bnr, c->node_blocks);
 	if (!space_first_visit(&c->sp, bnr))
 		return true;
-	block = malloc(TLFS_NODE_SIZE);
-	if (!block) {
-		report(c, bnr, "out of memory");
-		return false;
-	}
+	block = fsck_must(malloc(TLFS_NODE_SIZE));
 	problem = read_tree_node(c, bnr, level, block);
 	if (problem) {
 		report(c, bnr, problem);
@@ -410,12 +406,7 @@ static void *grow(void *array, size_t *cap, size_t n, size_t each)
 	if (n < *cap)
 		return array;
 	*cap = *cap ? *cap * 2 : 64;
-	array = realloc(array, *cap * each);
-	if (!array) {
-		printf("out of memory\n");
-		exit(2);
-	}
-	return array;
+	return fsck_must(realloc(array, *cap * each));
 }
 
 static struct ns_inode *find_inode(struct ns *ns, u64 ino)
@@ -1546,17 +1537,17 @@ static int check(struct checker *c, const char *path)
 	c->fd = open_device(path, c->repair ? O_RDWR : O_RDONLY);
 	if (c->fd < 0) {
 		perror(path);
-		return 2;
+		return FSCK_ERROR;
 	}
 	if (pick_super(c)) {
 		printf("no valid superblock\n");
-		return 1;
+		return FSCK_ERROR;
 	}
 	if (tlfs_unknown_incompat(&c->sb) || tlfs_unknown_ro_compat(&c->sb)) {
 		printf("unknown features: incompatible 0x%llx, read-only compatible 0x%llx; cannot check this volume\n",
 		       (unsigned long long)tlfs_unknown_incompat(&c->sb),
 		       (unsigned long long)tlfs_unknown_ro_compat(&c->sb));
-		return 1;
+		return FSCK_ERROR;
 	}
 	if (tlfs_unknown_compat(&c->sb))
 		printf("unknown compatible features 0x%llx, checked as far as known\n",
@@ -1678,7 +1669,7 @@ int main(int argc, char **argv)
 	}
 	if (devices != 1) {
 		fprintf(stderr, "usage: fsck.tlfs [-n] [-f] [-c] [-y] <device>\n");
-		return 2;
+		return FSCK_USAGE;
 	}
 	unsigned int done = 0;
 
@@ -1708,8 +1699,8 @@ int main(int argc, char **argv)
 		printf("checking again after the repair\n");
 		rc = check(&again, path);
 		finish(&again);
-		return rc ?: again.problems ? 4 : 1;
+		return rc ?: again.problems ? FSCK_UNCORRECTED : FSCK_CORRECTED;
 	}
 	finish(&c);
-	return rc ?: !c.problems ? 0 : c.repair && c.fixed < c.problems ? 4 : 1;
+	return rc ?: !c.problems ? FSCK_CLEAN : c.fixed < c.problems ? FSCK_UNCORRECTED : FSCK_CORRECTED;
 }
