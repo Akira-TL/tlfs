@@ -665,7 +665,7 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 
 static bool over_budget(struct tlfs_fs *fs, s64 deferred)
 {
-	s64 floor = fs->reserve_blocks / 32;
+	s64 floor = fs->reserve_blocks / 4;
 
 	if (deferred <= floor * TLFS_BLOCK_SIZE)
 		return false;
@@ -676,6 +676,11 @@ void tlfs_defer(struct tlfs_fs *fs, long bytes)
 {
 	if (over_budget(fs, atomic_long_add_return(bytes, &fs->deferred)))
 		mod_delayed_work(system_wq, &fs->commit_work, 0);
+}
+
+void tlfs_defer_leaf(struct tlfs_fs *fs)
+{
+	tlfs_defer(fs, 2 * fs->node_blocks * TLFS_BLOCK_SIZE);
 }
 
 bool tlfs_defer_full(struct tlfs_fs *fs)

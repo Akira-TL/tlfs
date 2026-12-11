@@ -55,6 +55,7 @@ static struct pending_dir *pending_of(struct tlfs_branch *br, u64 dir)
 		kfree(pd);
 		return NULL;
 	}
+	tlfs_defer_leaf(br->fs);
 	return pd;
 }
 

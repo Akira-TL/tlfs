@@ -4,6 +4,8 @@
 
 #include "tlfs.h"
 
+#define BACKREF_LEAF_GROUPS 8
+
 struct pending {
 	struct tlfs_holders adds;
 	struct tlfs_holders drops;
@@ -14,6 +16,13 @@ static u64 range_mask(unsigned int start, unsigned int n)
 	return (n == TLFS_BACKREF_BLOCKS ? ~0ULL : (1ULL << n) - 1) << start;
 }
 
+static bool leaf_pending(struct xarray *table, u64 group)
+{
+	unsigned long first = round_down(group, BACKREF_LEAF_GROUPS);
+
+	return xa_find(table, &first, first + BACKREF_LEAF_GROUPS - 1, XA_PRESENT);
+}
+
 static struct pending *pending_of(struct tlfs_fs *fs, u64 group, int *err)
 {
 	struct xarray *table = &fs->backrefs[fs->backref_cur];
@@ -21,6 +30,8 @@ static struct pending *pending_of(struct tlfs_fs *fs, u64 group, int *err)
 
 	if (p)
 		return p;
+	if (!leaf_pending(table, group))
+		tlfs_defer_leaf(fs);
 	p = kzalloc(sizeof(*p), GFP_NOFS);
 	*err = p ? xa_err(xa_store(table, group, p, GFP_NOFS)) : -ENOMEM;
 	if (*err) {

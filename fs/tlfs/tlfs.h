@@ -517,6 +517,7 @@ s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_meta_space(struct tlfs_fs *fs);
 bool tlfs_space_tight(struct tlfs_fs *fs);
 void tlfs_defer(struct tlfs_fs *fs, long bytes);
+void tlfs_defer_leaf(struct tlfs_fs *fs);
 bool tlfs_defer_full(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
