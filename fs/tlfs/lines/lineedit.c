@@ -290,6 +290,8 @@ static int put_group(struct tlfs_op *op, u64 group, struct tlfs_edit_job *files,
 	u32 i;
 	int err;
 
+	BUILD_BUG_ON(sizeof(struct tlfs_group) + TLFS_GROUP_FILES * sizeof(struct tlfs_group_file) + TLFS_GROUP_AGENT >
+		     TLFS_MAX_ITEM);
 	if (!g)
 		return -ENOMEM;
 	ktime_get_real_ts64(&now);

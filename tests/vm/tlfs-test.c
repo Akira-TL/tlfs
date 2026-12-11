@@ -1066,6 +1066,27 @@ static int bad_edit(const char *path, const char *base)
 	return 0;
 }
 
+static int wide_edit(const char *dir, const char *count)
+{
+	static const char text[] = "X\n";
+	struct tlfs_edit_range r = { .start = 1, .count = 1, .lines = 1, .len = sizeof(text) - 1,
+				     .text = (uintptr_t)text };
+	unsigned int n = strtoul(count, NULL, 0), i;
+	struct tlfs_edit_file *files = calloc(n, sizeof(*files));
+	struct tlfs_edit_arg arg = { .files = (uintptr_t)files, .nfiles = n };
+	char path[PATH_MAX];
+
+	for (i = 0; files && i < n; i++) {
+		snprintf(path, sizeof(path), "%s/f%u", dir, i);
+		files[i] = (struct tlfs_edit_file){ .fd = open(path, O_RDWR), .base = 1, .nranges = 1,
+						    .ranges = (uintptr_t)&r };
+		if (files[i].fd < 0)
+			return 1;
+	}
+	printf("%s\n", !files ? "no memory" : ioctl(files[0].fd, TLFS_IOC_EDIT, &arg) ? strerror(errno) : "ok");
+	return 0;
+}
+
 static int read_at(const char *dir, const char *snap, const char *ino)
 {
 	char buf[64];
@@ -1140,6 +1161,8 @@ int main(int argc, char **argv)
 		return map_write(argc, argv);
 	if (argc == 4 && !strcmp(argv[1], "bad-edit"))
 		return bad_edit(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "wide-edit"))
+		return wide_edit(argv[2], argv[3]);
 	if (argc == 5 && !strcmp(argv[1], "read-at"))
 		return read_at(argv[2], argv[3], argv[4]);
 	fprintf(stderr, "usage: tlfs-test rename2 noreplace|exchange OLD NEW\n"

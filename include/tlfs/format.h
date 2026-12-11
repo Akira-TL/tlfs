@@ -444,7 +444,7 @@ struct tlfs_line_state {
 	__le64 since_checkpoint;
 };
 
-#define TLFS_GROUP_FILES	64
+#define TLFS_GROUP_FILES	32
 #define TLFS_GROUP_AGENT	64
 #define TLFS_GROUPS_KEPT	100000
 

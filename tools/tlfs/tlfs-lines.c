@@ -358,10 +358,10 @@ static char *read_all(const char *path, uint32_t *len, uint32_t *lines)
 
 int cmd_edit(int argc, char **argv)
 {
-	struct tlfs_edit_file files[64];
-	struct tlfs_edit_range *ranges[64];
-	static uint64_t conflicts[64][64];
-	const char *paths[64], *agent = "";
+	struct tlfs_edit_file files[TLFS_GROUP_FILES];
+	struct tlfs_edit_range *ranges[TLFS_GROUP_FILES];
+	static uint64_t conflicts[TLFS_GROUP_FILES][64];
+	const char *paths[TLFS_GROUP_FILES], *agent = "";
 	struct tlfs_edit_arg arg = { 0 };
 	int i = 0, nfiles = 0;
 
@@ -378,7 +378,7 @@ int cmd_edit(int argc, char **argv)
 		for (k = 0; k < nfiles && strcmp(paths[k], argv[i]); k++)
 			;
 		if (k == nfiles) {
-			if (nfiles == 64)
+			if (nfiles == TLFS_GROUP_FILES)
 				return 2;
 			paths[k] = argv[i];
 			files[k] = (struct tlfs_edit_file){ .fd = open(argv[i], O_RDWR), .base = number_arg(argv[i + 1]) };

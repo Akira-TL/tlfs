@@ -52,6 +52,14 @@ seq 1 60 | sed 's/^/s/; s/^s5$/s5y/' >s && settle || fail "s back to short lines
 tlfs edit s 2 10 1 - s 2 51 0 /tmp/q >/dev/null || fail "editing s on a base before the long line failed"
 expect_eq "$(grep -c -x s10 s)$(grep -x -A1 s50 s | tail -1)" "0q" "edit across a version without line records"
 
+mkdir g && i=0 || fail "mkdir g failed"
+while [ $i -lt 33 ]; do seq 1 5 >g/f$i && i=$((i + 1)) || fail "writing g/f$i failed"; done
+settle && expect_eq "$(tlfs-test wide-edit g 33)" "Invalid argument" "a group of 33 files"
+echo ok >g/probe && rm g/probe || fail "the volume is not writable after a group of 33 files"
+expect_eq "$(tlfs-test wide-edit g 32)$(cat g/f* | grep -c -x X)" "ok32" "a group of 32 files"
+dmesg | grep -q "possible recursive\|possible circular\|BUG:\|WARNING:" &&
+	fail "lockdep warning for a group of 32 files"
+
 tlfs edit a 3 1 1 /tmp/y b 2 1 1 /tmp/x >/dev/null || fail "edit before crash failed"
 tlfs-test copy-direct "$DISK" /dev/vda || fail "copying the crash image failed"
 cd / && umount "$MNT" || fail "umount failed"
