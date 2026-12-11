@@ -244,32 +244,50 @@ int cmd_diff(const char *path, const char *va, const char *vb)
 	return 0;
 }
 
+static int by_version(const void *key, const void *elem)
+{
+	uint64_t v = *(const uint64_t *)key, w = ((const struct tlfs_version_info *)elem)->version;
+
+	return v < w ? -1 : v > w;
+}
+
+static struct tlfs_version_info *load_versions(int fd, uint32_t *n)
+{
+	struct tlfs_versions_arg arg = { .start = 1, .count = 1024 };
+	struct tlfs_version_info *vi = NULL;
+
+	for (*n = 0;;) {
+		vi = must(realloc(vi, (*n + arg.count) * sizeof(*vi)));
+		arg.buf = (uintptr_t)(vi + *n);
+		if (ioctl(fd, TLFS_IOC_VERSIONS, &arg)) {
+			free(vi);
+			return NULL;
+		}
+		*n += arg.filled;
+		if (arg.filled < arg.count)
+			return vi;
+		arg.start = vi[*n - 1].version + 1;
+	}
+}
+
 int cmd_blame(const char *path, const char *version)
 {
-	struct tlfs_version_info *vi;
-	struct tlfs_versions_arg arg = { .start = 1, .count = 1024 };
+	struct tlfs_version_info *vi = NULL;
 	struct version_lines v;
 	uint64_t newest;
+	uint32_t nv;
 	int fd = open(path, O_RDONLY);
 
-	if (fd < 0 || latest(fd, &newest)) {
+	if (fd < 0 || latest(fd, &newest) || !(vi = load_versions(fd, &nv))) {
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 		return 1;
 	}
-	vi = must(calloc(arg.count, sizeof(*vi)));
-	arg.buf = (uintptr_t)vi;
-	if (ioctl(fd, TLFS_IOC_VERSIONS, &arg) || load(fd, path, version ? number_arg(version) : newest, &v)) {
-		if (errno)
-			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
+	if (load(fd, path, version ? number_arg(version) : newest, &v))
 		return 1;
-	}
 	for (uint32_t i = 0; i < v.n; i++) {
-		const struct tlfs_version_info *who = NULL;
+		const struct tlfs_version_info *who = bsearch(&v.l[i].version, vi, nv, sizeof(*vi), by_version);
 		char when[32] = "-";
 
-		for (uint32_t k = 0; k < arg.filled; k++)
-			if (vi[k].version == v.l[i].version)
-				who = &vi[k];
 		if (who) {
 			time_t sec = (time_t)who->time_sec;
 			struct tm tm;

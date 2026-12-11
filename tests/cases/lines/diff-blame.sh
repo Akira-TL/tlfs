@@ -61,5 +61,11 @@ awk 'NR % 5 == 0 { print "x" $0; next } { print }' big >/tmp/big3 && cat /tmp/bi
 	fail "rewriting every fifth line"
 from_v1=$(tlfs blame big | awk '{ split($0, p, "|"); split(p[1], w, " ") } w[1] == "v1" { c++ } END { print c }')
 expect_eq "$from_v1" "2400" "untouched lines keep their origin after 600 scattered changes"
+printf 'a\nb\n' >many && settle && v=1 && i=0 || fail "setup of many"
+while [ $i -lt 1030 ]; do
+	echo "a$i" >/tmp/x && v=$(tlfs edit many "$v" 1 1 /tmp/x | awk '$2 == "version" { print $3 }') || fail "edit $i"
+	i=$((i + 1))
+done
+expect_eq "$(tlfs blame many | awk 'NR == 1 { print $1 }')" "v$v" "blame of a file with more than 1024 versions"
 cd / && umount "$MNT" || fail "umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck at the end"; }
