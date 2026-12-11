@@ -267,6 +267,11 @@ static bool bad_lines_max(const char *s, u64 *out)
 	return false;
 }
 
+static bool takes_value(const char *a)
+{
+	return !strcmp(a, "-L") || !strcmp(a, "-s") || !strcmp(a, "-l") || !strcmp(a, "-b");
+}
+
 static int parse_args(int argc, char **argv, struct options *o)
 {
 	for (int i = 1; i < argc; i++) {
@@ -277,7 +282,7 @@ static int parse_args(int argc, char **argv, struct options *o)
 			o->force = true;
 		else if (!strcmp(a, "-K"))
 			o->keep = true;
-		else if (!strcmp(a, "-q"))
+		else if (a[0] == '-' && !takes_value(a))
 			continue;
 		else if (a[0] != '-' && !o->path)
 			o->path = a;
