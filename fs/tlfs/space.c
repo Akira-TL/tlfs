@@ -881,24 +881,52 @@ int tlfs_space_write(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	return err;
 }
 
-static void discard_retiring(struct tlfs_fs *fs, unsigned long p, const struct rc_page *rp)
-{
-	unsigned long start = 0, end;
-
-	while ((start = find_next_bit(rp->retiring, PER, start)) < PER) {
-		end = find_next_zero_bit(rp->retiring, PER, start);
-		blkdev_issue_discard(fs->sb->s_bdev, (sector_t)(p * PER + start) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
-				     (sector_t)(end - start) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS);
-		start = end;
-	}
-}
-
 #define TRIM_RUNS 64
 
 struct trim_run {
 	u64 first;
 	u64 count;
 };
+
+static void discard_runs(struct tlfs_fs *fs, const struct trim_run *runs, unsigned int n)
+{
+	struct bio *bio = NULL;
+	struct blk_plug plug;
+	unsigned int k;
+
+	blk_start_plug(&plug);
+	for (k = 0; k < n; k++)
+		__blkdev_issue_discard(fs->sb->s_bdev, runs[k].first << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
+				       runs[k].count << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT), GFP_NOFS, &bio);
+	if (bio) {
+		submit_bio_wait(bio);
+		bio_put(bio);
+	}
+	blk_finish_plug(&plug);
+}
+
+static unsigned int retiring_runs(struct tlfs_fs *fs, struct trim_run **out)
+{
+	unsigned int n = 0, cap = 0;
+	unsigned long p, start, end;
+	struct rc_page *rp;
+
+	*out = NULL;
+	xa_for_each_marked(&fs->rc_cache, p, rp, RETIRING)
+		for (start = 0; (start = find_next_bit(rp->retiring, PER, start)) < PER; start = end) {
+			end = find_next_zero_bit(rp->retiring, PER, start);
+			if (n == cap) {
+				struct trim_run *more = krealloc_array(*out, cap ? 2 * cap : 64, sizeof(**out), GFP_NOFS);
+
+				if (!more)
+					return n;
+				*out = more;
+				cap = cap ? 2 * cap : 64;
+			}
+			(*out)[n++] = (struct trim_run){ (u64)p * PER + start, end - start };
+		}
+	return n;
+}
 
 static bool trimmable(const struct rc_page *rp, u32 i)
 {
@@ -1009,10 +1037,18 @@ void tlfs_space_retire(struct tlfs_fs *fs)
 	struct rc_page *rp;
 	unsigned long p;
 
+	if (fs->discard) {
+		struct trim_run *runs;
+		unsigned int n;
+
+		mutex_lock(&fs->alloc_lock);
+		n = retiring_runs(fs, &runs);
+		mutex_unlock(&fs->alloc_lock);
+		discard_runs(fs, runs, n);
+		kfree(runs);
+	}
 	mutex_lock(&fs->alloc_lock);
 	xa_for_each_marked(&fs->rc_cache, p, rp, RETIRING) {
-		if (fs->discard)
-			discard_retiring(fs, p, rp);
 		bitmap_zero(rp->retiring, PER);
 		xa_clear_mark(&fs->rc_cache, p, RETIRING);
 		opened(fs, p);
