@@ -456,7 +456,7 @@ int cmd_conflicts(const char *path)
 		}
 		if (arg.filled)
 			arg.start = info[arg.filled - 1].id + 1;
-	} while (arg.filled == arg.count);
+	} while (arg.filled);
 	free(info);
 	free(text);
 	close(fd);

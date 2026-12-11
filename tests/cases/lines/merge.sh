@@ -80,6 +80,12 @@ expect_eq "$(now r5)$(state r5)" "x1 T2 x3 x4 y5 L open" "later saves keep it op
 put L && tlfs edit c3 "$(last c3)" 4 1 /tmp/t >/dev/null && tlfs revert -v 3 c3 >/dev/null
 expect_eq "$(state c3)" "resolved" "a conflict resolved by choosing theirs stays resolved after a revert"
 
+mk big && theirs big 2 1 T2 || fail "setup of big"
+awk 'BEGIN { for (i = 0; i < 50; i++) { for (j = 0; j < 4000; j++) printf "o"; print "" } }' >/tmp/big
+i=0
+while [ $i -lt 24 ]; do tlfs edit big 1 2 1 /tmp/big >/dev/null || fail "big conflict $i"; i=$((i + 1)); done
+expect_eq "$(tlfs conflicts big | grep -c '^conflict')" "24" "conflicts whose text fills more than one page"
+
 seq 1 8 | sed 's/^/s/' >s && sleep 1
 for p in 1 2 3 4; do
 	(i=1; while [ $i -le 20 ]; do
