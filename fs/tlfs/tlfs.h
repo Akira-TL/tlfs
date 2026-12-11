@@ -45,6 +45,7 @@ enum {
 	TLFS_ACT_TRUNCATE,
 };
 #define TLFS_WRITE_CHUNK 256
+#define TLFS_META_SHARE 64
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
 #define TLFS_NO_INLINE 2
@@ -232,6 +233,8 @@ struct tlfs_fs {
 	u64 pinned_count;
 	u64 retiring_count;
 	u64 reserved_count;
+	atomic64_t meta_owed;
+	u64 meta_frozen;
 	u64 rc_cached;
 	unsigned long evict_cursor;
 
@@ -513,6 +516,7 @@ void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
+void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_meta_space(struct tlfs_fs *fs);
 bool tlfs_space_tight(struct tlfs_fs *fs);

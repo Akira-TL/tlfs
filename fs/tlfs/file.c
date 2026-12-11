@@ -474,8 +474,10 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 		tlfs_unreserve(op->fs, bytenr + count - cut, cut);
 		count -= cut;
 	}
-	if (count)
+	if (count) {
 		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_op_in_place(op, inode));
+		tlfs_meta_owe(op->fs, count);
+	}
 	written = count;
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
