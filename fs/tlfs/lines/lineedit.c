@@ -84,12 +84,13 @@ static bool needs_restore(const struct tlfs_order *o, const u32 *alive, const st
 	return false;
 }
 
-static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct tlfs_edit_job *f)
+static int edit_build(struct tlfs_branch *br, u64 base_size, struct tlfs_edit_job *f)
 {
+	const struct tlfs_text *cur = &f->snap->t;
 	struct tlfs_order *o = &f->p.o;
 	bool crlf = o->flags & TLFS_LINES_CRLF;
-	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0, old = 0;
-	u32 i, oi = 0, len, id, cap_hunks = 0, lines = 0, *alive = NULL;
+	u64 cap = base_size + 2 * (u64)o->n + 2, pos = 0;
+	u32 i, oi = 0, cap_hunks = 0, lines = 0, *alive = NULL;
 	const u32 *ids = f->ids;
 	s64 shift = 0;
 	int err = 0;
@@ -98,6 +99,8 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 		cap += f->ranges[i].len + 2 * (u64)f->ranges[i].lines;
 		lines += f->ranges[i].lines;
 	}
+	if (cur->len > base_size)
+		return -EUCLEAN;
 	if (cap > TLFS_LINES_FILE_MAX + EDIT_TEXT * 2)
 		return -EFBIG;
 	f->p.t.buf = kvmalloc(cap + LINE_ROOM, GFP_KERNEL);
@@ -118,17 +121,12 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 			err = r->start < oi ? -EINVAL : -ERANGE;
 			break;
 		}
-		for (; !err && oi < until; oi++) {
-			err = tlfs_read_line(br, NULL, lineage, o->rec[oi], f->p.t.buf + pos, &len, &id);
-			old += len;
-			if (!err && old > base_size)
-				err = -EUCLEAN;
-			if (err)
-				break;
-			pos += len;
+		for (; oi < until; oi++) {
+			memcpy(f->p.t.buf + pos, cur->buf + cur->start[oi], cur->size[oi]);
+			pos += cur->size[oi];
 			put_eol(f->p.t.buf, &pos, crlf);
 		}
-		if (!r || err)
+		if (!r)
 			break;
 		s = f->text + r->text;
 		end = s + r->len;
@@ -368,7 +366,9 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	struct inode *inode = f->inode;
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_version_item item, base;
-	struct tlfs_order old = { 0 };
+	struct tlfs_line_snap *old = NULL;
+	struct tlfs_order prior = { 0 };
+	bool behind;
 	int err;
 
 	err = tlfs_may_rewrite(inode);
@@ -385,25 +385,34 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 		return -ESTALE;
 	f->base = f->req.base;
 	err = tlfs_lines_convert(inode);
+	behind = f->req.base != ti->versions;
 	if (!err)
-		err = line_version(TLFS_BR(f->inode), ti->lineage, ti->versions, &item);
-	if (!err && f->req.base != ti->versions)
-		err = line_version(TLFS_BR(f->inode), ti->lineage, f->req.base, &base);
-	if (!err && f->req.base != ti->versions)
-		err = tlfs_load_order(TLFS_BR(f->inode), NULL, ti->lineage, f->req.base, &old);
-	if (!err && f->req.base != ti->versions)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), NULL, ti->lineage, &old);
+		err = line_version(TLFS_BR(inode), ti->lineage, ti->versions, &item);
+	if (!err && behind)
+		err = line_version(TLFS_BR(inode), ti->lineage, f->req.base, &base) ?:
+		      tlfs_snap_get(inode, ti->lineage, f->req.base, le64_to_cpu(base.size), &old) ?:
+		      tlfs_snap_order(old, &prior);
 	if (!err)
-		err = tlfs_load_order(TLFS_BR(f->inode), NULL, ti->lineage, ti->versions, &f->p.o);
-	if (!err)
-		err = tlfs_fill_lines(TLFS_BR(f->inode), NULL, ti->lineage, &f->p.o);
+		err = tlfs_snap_get(inode, ti->lineage, ti->versions, le64_to_cpu(item.size), &f->snap) ?:
+		      tlfs_snap_order(f->snap, &f->p.o);
 	if (!err && !f->loaded)
 		err = edit_fetch(f);
-	if (!err && f->req.base != ti->versions)
-		err = tlfs_merge(TLFS_BR(f->inode), ti->lineage, f, &old, &f->p.o);
-	tlfs_free_order(&old);
+	if (!err && behind)
+		err = tlfs_merge(TLFS_BR(inode), ti->lineage, f, &prior, &f->p.o);
+	tlfs_free_order(&prior);
+	tlfs_snap_put(old);
 	f->req.base = ti->versions;
-	return err ? err : edit_build(TLFS_BR(f->inode), ti->lineage, le64_to_cpu(item.size), f);
+	return err ? err : edit_build(TLFS_BR(inode), le64_to_cpu(item.size), f);
+}
+
+static void edit_release(struct tlfs_edit_job *f)
+{
+	kvfree(f->ranges);
+	kvfree(f->text);
+	kvfree(f->ids);
+	tlfs_free_plan(&f->p);
+	tlfs_free_conflicts(f);
+	tlfs_snap_put(f->snap);
 }
 
 static int by_ino(const void *a, const void *b)
@@ -456,6 +465,8 @@ static int edit_run(struct tlfs_fs *fs, struct tlfs_edit_job *files, u32 n, cons
 			err = put_group(&op, *group, files, n, agent, alen);
 		err = tlfs_op_end(&op, err);
 	}
+	for (i = 0; !err && i < n; i++)
+		tlfs_snap_plan(files[i].inode, TLFS_I(files[i].inode)->lineage, files[i].version, &files[i].p);
 	for (i = 0; i < set.mapped; i++)
 		truncate_inode_pages(v[i]->i_mapping, 0);
 	for (i = 0; i < n; i++)
@@ -543,11 +554,7 @@ long tlfs_edit_ioctl(struct file *file, struct tlfs_edit_arg __user *uarg)
 	for (i = 0; i < arg.nfiles; i++) {
 		if (files[i].file)
 			fput(files[i].file);
-		kvfree(files[i].ranges);
-		kvfree(files[i].text);
-		kvfree(files[i].ids);
-		tlfs_free_plan(&files[i].p);
-		tlfs_free_conflicts(&files[i]);
+		edit_release(&files[i]);
 	}
 	kvfree(files);
 	return err;
@@ -632,11 +639,7 @@ static int resolve_ours(struct file *file, const struct tlfs_conflict *h)
 	if (job) {
 		if (job->file)
 			fput(job->file);
-		kvfree(job->ranges);
-		kvfree(job->text);
-		kvfree(job->ids);
-		tlfs_free_plan(&job->p);
-		tlfs_free_conflicts(job);
+		edit_release(job);
 		kvfree(job);
 	}
 	return err;
@@ -1016,11 +1019,7 @@ static int revert_group(struct file *file, u64 group, struct tlfs_revert_arg *ar
 	for (i = 0; jobs && i < n; i++) {
 		if (jobs[i].inode)
 			iput(jobs[i].inode);
-		kvfree(jobs[i].ranges);
-		kvfree(jobs[i].text);
-		kvfree(jobs[i].ids);
-		tlfs_free_plan(&jobs[i].p);
-		tlfs_free_conflicts(&jobs[i]);
+		edit_release(&jobs[i]);
 	}
 	kvfree(jobs);
 	kfree(g);
@@ -1110,13 +1109,11 @@ int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *co
 			err = put_group(&op, group, &job, 1, "", 0);
 		err = tlfs_op_end(&op, err);
 	}
+	if (!err)
+		tlfs_snap_plan(target, TLFS_I(target)->lineage, job.version, &job.p);
 	truncate_inode_pages(target->i_mapping, 0);
 	edit_unreserve(fs, &job);
 	*conflicts = job.nconflicts;
-	kvfree(job.ranges);
-	kvfree(job.text);
-	kvfree(job.ids);
-	tlfs_free_plan(&job.p);
-	tlfs_free_conflicts(&job);
+	edit_release(&job);
 	return err;
 }

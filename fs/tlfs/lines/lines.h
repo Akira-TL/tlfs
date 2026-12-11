@@ -8,6 +8,7 @@
 
 #define LINE_ROOM (TLFS_LINE_MAX * TLFS_LINE_PARTS)
 #define EDIT_RUNS (TLFS_LINES_FILE_MAX / TLFS_BLOCK_SIZE + 1)
+#define TLFS_LINE_CACHE (64ULL << 20)
 
 struct tlfs_text {
 	char *buf;
@@ -43,9 +44,21 @@ struct tlfs_plan {
 	u64 trims;
 	u64 from;
 	u32 *given;
+	u64 *out_rec;
+	u32 *out_id;
 	bool text;
 	bool prev;
 	bool gap;
+};
+
+struct tlfs_line_snap {
+	refcount_t ref;
+	struct tlfs_fs *fs;
+	u64 lineage;
+	u64 version;
+	u64 bytes;
+	struct tlfs_order o;
+	struct tlfs_text t;
 };
 
 struct tlfs_conflict_rec {
@@ -72,6 +85,7 @@ struct tlfs_edit_job {
 	char *text;
 	u32 *ids;
 	struct tlfs_plan p;
+	struct tlfs_line_snap *snap;
 	u64 run_start[EDIT_RUNS];
 	u64 run_count[EDIT_RUNS];
 	u32 nruns;
@@ -106,6 +120,11 @@ int tlfs_load_order(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64
 int tlfs_read_line(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, u64 rec, char *out, u32 *len,
 		   u32 *line_id);
 int tlfs_fill_lines(struct tlfs_branch *br, struct tlfs_op *op, u64 lineage, struct tlfs_order *o);
+int tlfs_fill_text(struct tlfs_branch *br, u64 lineage, struct tlfs_order *o, struct tlfs_text *t, u64 room);
+int tlfs_snap_get(struct inode *inode, u64 lineage, u64 version, u64 size, struct tlfs_line_snap **out);
+void tlfs_snap_put(struct tlfs_line_snap *s);
+int tlfs_snap_order(const struct tlfs_line_snap *s, struct tlfs_order *o);
+void tlfs_snap_plan(struct inode *inode, u64 lineage, u64 version, struct tlfs_plan *p);
 int tlfs_content_prepare(struct inode *inode, char *content, u64 size, u64 target, struct tlfs_edit_job **out);
 int tlfs_op_apply_content(struct tlfs_op *op, struct tlfs_edit_job *job);
 void tlfs_content_done(struct tlfs_edit_job *job);

@@ -162,6 +162,7 @@ static void tlfs_put_super(struct super_block *sb)
 	cancel_delayed_work_sync(&fs->commit_work);
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
+	WARN_ON(atomic64_read(&fs->line_cache));
 	free_fs(fs);
 	sb->s_fs_info = NULL;
 }

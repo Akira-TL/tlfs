@@ -55,11 +55,14 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	mt_init(&ti->map.tree);
 	INIT_LIST_HEAD(&ti->map.op_link);
 	ti->map.loaded = false;
+	spin_lock_init(&ti->snap_lock);
+	ti->snap[0] = ti->snap[1] = NULL;
 	return &ti->vfs;
 }
 
 void tlfs_destroy_inode(struct inode *inode)
 {
+	tlfs_snap_drop(inode);
 	if (TLFS_BR(inode))
 		atomic_dec(&TLFS_BR(inode)->inodes);
 }

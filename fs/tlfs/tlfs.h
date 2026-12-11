@@ -76,6 +76,7 @@ struct tlfs_tree {
 };
 
 struct tlfs_fs;
+struct tlfs_line_snap;
 
 enum { TLFS_TALLY_INODES, TLFS_TALLY_HISTORY, TLFS_TALLY_LINES, TLFS_TALLIES };
 
@@ -219,6 +220,7 @@ struct tlfs_fs {
 	u64 quota_ino[MAXQUOTAS];
 	struct work_struct history_work;
 	atomic64_t history_events;
+	atomic64_t line_cache;
 	u64 trim_resume[2];
 	u64 reserve_blocks;
 	u64 alloc_hint;
@@ -339,6 +341,8 @@ struct tlfs_inode {
 	struct tlfs_author closer;
 	atomic64_t map_seq;
 	struct tlfs_extmap map;
+	spinlock_t snap_lock;
+	struct tlfs_line_snap *snap[2];
 };
 
 struct tlfs_fname {
@@ -745,6 +749,7 @@ int tlfs_read_version_kernel(struct inode *inode, u64 version, void *buf, u64 si
 long tlfs_read_lines(struct tlfs_branch *br, u64 lineage, u64 version, u64 size,
 		     const struct tlfs_read_version_arg *arg);
 void tlfs_lines_queue(struct inode *inode);
+void tlfs_snap_drop(struct inode *inode);
 int tlfs_lines_convert(struct inode *inode);
 int tlfs_lines_convert_as(struct inode *inode, u64 from);
 struct tlfs_lines_arg;
