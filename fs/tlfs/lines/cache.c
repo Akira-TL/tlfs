@@ -101,14 +101,23 @@ int tlfs_snap_get(struct inode *inode, u64 lineage, u64 version, u64 size, struc
 	return 0;
 }
 
+static void *copy_array(const void *src, u32 n, size_t size)
+{
+	void *dst = kvmalloc_array(n + 1, size, GFP_KERNEL);
+
+	if (dst && n)
+		memcpy(dst, src, n * size);
+	return dst;
+}
+
 int tlfs_snap_order(const struct tlfs_line_snap *s, struct tlfs_order *o)
 {
 	u32 n = s->o.n;
 
-	*o = (struct tlfs_order){ .n = n, .cap = n, .flags = s->o.flags };
-	o->rec = kvmemdup(s->o.rec, (n + 1) * sizeof(u64), GFP_KERNEL);
-	o->line_id = kvmemdup(s->o.line_id, (n + 1) * sizeof(u32), GFP_KERNEL);
-	o->hash = kvmemdup(s->o.hash, (n + 1) * sizeof(u64), GFP_KERNEL);
+	*o = (struct tlfs_order){ .n = n, .cap = n + 1, .flags = s->o.flags };
+	o->rec = copy_array(s->o.rec, n, sizeof(u64));
+	o->line_id = copy_array(s->o.line_id, n, sizeof(u32));
+	o->hash = copy_array(s->o.hash, n, sizeof(u64));
 	if (o->rec && o->line_id && o->hash)
 		return 0;
 	tlfs_free_order(o);

@@ -31,6 +31,13 @@ echo 2 >/proc/sys/vm/drop_caches
 edit "$(last c)" 70 e7
 check "after the inode was evicted"
 
+: >e && seq 1 64 >s && settle || fail "setup of the empty and 64-line files failed"
+echo first >/tmp/t && tlfs edit e "$(last e)" 1 0 /tmp/t >/dev/null || fail "edit of an empty file failed"
+expect_eq "$(cat e)" "first" "content after inserting into an empty file"
+echo mid >/tmp/t && tlfs edit s "$(last s)" 32 1 /tmp/t >/dev/null || fail "edit of the 64-line file failed"
+echo end >/tmp/t && tlfs edit s "$(last s)" 64 1 /tmp/t >/dev/null || fail "second edit of the 64-line file failed"
+expect_eq "$(sed -n '32p;64p' s | tr '\n' ' ')$(wc -l <s)" "mid end 64" "64-line file after two edits"
+
 echo x >/tmp/t && tlfs edit r "$(last r)" 2 1 /tmp/t >/dev/null || fail "edit of the CRLF file failed"
 echo y >/tmp/t && tlfs edit r "$(last r)" 3 1 /tmp/t >/dev/null || fail "second edit of the CRLF file failed"
 expect_eq "$(od -An -c r | tr -s ' ')" " r 1 \\r \\n x \\r \\n y \\r \\n" "CRLF content from the cached text"
