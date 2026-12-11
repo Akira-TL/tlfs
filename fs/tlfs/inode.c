@@ -769,7 +769,6 @@ void tlfs_evict_inode(struct inode *inode)
 		dquot_initialize(inode);
 		dquot_free_inode(inode);
 		dquot_free_space_nodirty(inode, bytes);
-		inode_add_bytes(inode, bytes);
 
 		if (err && err != -EROFS)
 			tlfs_err(inode->i_sb, "inode %llu: cannot delete (%d)", (u64)inode->i_ino, err);
