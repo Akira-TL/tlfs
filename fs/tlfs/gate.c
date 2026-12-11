@@ -160,7 +160,8 @@ static struct tlfs_behave *decide_dir(struct tlfs_behave *b, struct inode *inode
 	struct inode *up;
 	bool ready;
 
-	if (b->decided || inode->i_ino == TLFS_ROOT_INO || !tlfs_auto_wants(inode, false))
+	if (b->decided || inode->i_ino == TLFS_ROOT_INO || inode->i_ino == READ_ONCE(TLFS_BR(inode)->view) ||
+	    !tlfs_auto_wants(inode, false))
 		return NULL;
 	spin_lock(&b->lock);
 	ready = tlfs_gate_ready(&b->gate, ktime_get_real_ns());

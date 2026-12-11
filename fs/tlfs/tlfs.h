@@ -84,6 +84,7 @@ struct tlfs_branch {
 	struct tlfs_fs *fs;
 	u64 id;
 	u64 parent;
+	u64 view;
 	struct tlfs_tree tree;
 	struct tlfs_root base;
 	struct timespec64 ctime;

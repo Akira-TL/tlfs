@@ -45,6 +45,8 @@ struct inode *tlfs_worktree_enter(struct inode *link)
 	mutex_lock(&fs->branch_lock);
 	br = xa_load(&fs->branches, le64_to_cpu(wt.branch));
 	inode = br ? tlfs_iget_br(br, le64_to_cpu(wt.root)) : ERR_PTR(-ENOENT);
+	if (!IS_ERR(inode))
+		WRITE_ONCE(br->view, inode->i_ino);
 	mutex_unlock(&fs->branch_lock);
 	if (!IS_ERR(inode) && !S_ISDIR(inode->i_mode)) {
 		iput(inode);
