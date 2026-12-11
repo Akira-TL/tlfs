@@ -31,6 +31,11 @@ expect_eq "$(who 9)" "v1 sed" "origin of line 9 after a deletion"
 expect_eq "$(who 10)" "v5 sed" "origin of the last line"
 expect_eq "$(sed 's/^[^|]*| //' /tmp/blame | tr '\n' ' ')" "$(tr '\n' ' ' </tmp/v5)" "content in blame"
 tlfs blame -v 3 f | sed 's/^[^|]*| //' | cmp - /tmp/v3 || fail "blame of version 3"
+grep -q " agent " /tmp/blame && fail "an agent column without change groups"
+echo agent-line >/tmp/x && tlfs edit -a bot-7 f "$(tlfs log f | tail -1 | awk '{ print $2 }')" 1 1 /tmp/x >/dev/null ||
+	fail "agent edit of f failed"
+expect_eq "$(tlfs blame f | sed -n 1p | awk '{ print $9, $10 }')" "agent bot-7" "agent tag in blame"
+expect_eq "$(tlfs blame f | sed -n 2p | grep -c ' agent ')" "0" "no agent tag on an ordinary save"
 
 chmod 600 f && chmod 755 . || fail "chmod failed"
 tlfs-test as 1000 tlfs diff f >/tmp/denied 2>&1 && fail "an unprivileged user read the diff"

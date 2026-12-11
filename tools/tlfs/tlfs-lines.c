@@ -270,9 +270,25 @@ static struct tlfs_version_info *load_versions(int fd, uint32_t *n)
 	}
 }
 
+struct agent_tag {
+	bool looked;
+	char name[sizeof(((struct tlfs_group_info *)0)->agent) + 1];
+};
+
+static const char *agent_of(int fd, const struct tlfs_version_info *who, struct agent_tag *tag)
+{
+	struct tlfs_group_info info = { .group = who->group };
+
+	if (!tag->looked && who->group && !ioctl(fd, TLFS_IOC_GROUP, &info))
+		memcpy(tag->name, info.agent, sizeof(info.agent));
+	tag->looked = true;
+	return tag->name;
+}
+
 int cmd_blame(const char *path, const char *version)
 {
 	struct tlfs_version_info *vi = NULL;
+	struct agent_tag *tags;
 	struct version_lines v;
 	uint64_t newest;
 	uint32_t nv;
@@ -284,21 +300,25 @@ int cmd_blame(const char *path, const char *version)
 	}
 	if (load(fd, path, version ? number_arg(version) : newest, &v))
 		return 1;
+	tags = must(calloc(nv + 1, sizeof(*tags)));
 	for (uint32_t i = 0; i < v.n; i++) {
 		const struct tlfs_version_info *who = bsearch(&v.l[i].version, vi, nv, sizeof(*vi), by_version);
 		char when[32] = "-";
 
 		if (who) {
+			const char *agent = agent_of(fd, who, &tags[who - vi]);
 			time_t sec = (time_t)who->time_sec;
 			struct tm tm;
 
 			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime_r(&sec, &tm));
-			printf("v%-4llu %s uid %-5u pid %-6u %-15.*s %4u| %.*s\n", (unsigned long long)who->version, when,
-			       who->uid, who->pid, TLFS_COMM_LEN, who->comm, i + 1, (int)v.l[i].len, v.l[i].text);
+			printf("v%-4llu %s uid %-5u pid %-6u %-15.*s%s%s %4u| %.*s\n", (unsigned long long)who->version,
+			       when, who->uid, who->pid, TLFS_COMM_LEN, who->comm, *agent ? " agent " : "", agent, i + 1,
+			       (int)v.l[i].len, v.l[i].text);
 		} else {
 			printf("%-5s %-19s %-36s %4u| %.*s\n", "older", when, "", i + 1, (int)v.l[i].len, v.l[i].text);
 		}
 	}
+	free(tags);
 	free(vi);
 	close(fd);
 	return 0;
