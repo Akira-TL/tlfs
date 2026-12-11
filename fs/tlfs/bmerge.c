@@ -705,6 +705,7 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 	struct held h = { kvcalloc(2 * p->nacts + 1, sizeof(struct inode *), GFP_KERNEL), 0 };
 	struct source *src = kvcalloc(p->nacts + 1, sizeof(*src), GFP_KERNEL);
 	u8 *buf = kmalloc(TLFS_MAX_ITEM, GFP_KERNEL);
+	struct tlfs_lock_set set;
 	unsigned long ino;
 	struct tlfs_op op;
 	void *entry;
@@ -724,16 +725,11 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 		err = may_act(&h, &p->acts[i], idmap);
 	if (err)
 		goto out;
-	sort(h.v, h.n, sizeof(*h.v), tlfs_lock_order, NULL);
-	mutex_lock(&fs->edit_lock);
-	for (i = 0; i < h.n; i++)
-		down_write_nest_lock(&h.v[i]->i_rwsem, &fs->edit_lock);
+	tlfs_lock_set_begin(&set, h.v, h.n);
 	for (i = 0; !err && i < p->nacts; i++)
 		if (p->acts[i].kind == ACT_TAKE || p->acts[i].kind == ACT_TEXT)
 			err = filemap_write_and_wait(held_find(&h, p->acts[i].ino)->i_mapping);
-	for (i = 0; i < h.n; i++)
-		if (S_ISREG(h.v[i]->i_mode))
-			down_write_nest_lock(&h.v[i]->i_mapping->invalidate_lock, &fs->edit_lock);
+	tlfs_lock_set_mappings(&set);
 	WRITE_ONCE(fs->merging, current);
 	if (!err)
 		err = tlfs_tx_begin(fs);
@@ -760,13 +756,9 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 		if (p->acts[i].kind == ACT_TEXT)
 			merge_text(p, &p->acts[i], &src[i], held_find(&h, p->acts[i].ino));
 	for (i = 0; i < h.n; i++)
-		if (S_ISREG(h.v[i]->i_mode)) {
+		if (S_ISREG(h.v[i]->i_mode))
 			truncate_inode_pages(h.v[i]->i_mapping, 0);
-			up_write(&h.v[i]->i_mapping->invalidate_lock);
-		}
-	for (i = 0; i < h.n; i++)
-		up_write(&h.v[i]->i_rwsem);
-	mutex_unlock(&fs->edit_lock);
+	tlfs_lock_set_end(&set);
 	WRITE_ONCE(fs->merging, NULL);
 	wake_up_all(&fs->merge_wait);
 	forget_names(p, &h);

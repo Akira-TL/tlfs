@@ -178,6 +178,7 @@ static void enter(struct tlfs_branch *br, struct tlfs_op *op, bool shared)
 	op->before = READ_ONCE(br->tree.root.bnr);
 	op->changed = false;
 	op->shared = shared;
+	op->held = op->pair;
 	op->nheld = 0;
 	INIT_LIST_HEAD(&op->maps);
 }
@@ -255,6 +256,19 @@ int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inod
 		tlfs_op_hold(op, a, b);
 	}
 	return err;
+}
+
+int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, struct tlfs_lock_set *s)
+{
+	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
+
+	if (err)
+		return err;
+	enter(br, op, true);
+	op->held = s->v;
+	for (; op->nheld < s->n; op->nheld++)
+		mutex_lock_nest_lock(&TLFS_I(s->v[op->nheld])->obj_lock, s);
+	return 0;
 }
 
 int tlfs_op_end(struct tlfs_op *op, int err)

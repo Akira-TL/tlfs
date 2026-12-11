@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/random.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 
 #include <linux/quotaops.h>
 
@@ -383,7 +384,47 @@ int tlfs_lock_order(const void *a, const void *b)
 
 	if (pd != qd)
 		return pd ? -1 : 1;
-	return p->i_ino < q->i_ino ? -1 : p->i_ino > q->i_ino;
+	if (pd)
+		return p->i_ino < q->i_ino ? -1 : p->i_ino > q->i_ino;
+	return p < q ? -1 : p > q;
+}
+
+static struct lock_class_key lock_set_key;
+
+void tlfs_lock_set_begin(struct tlfs_lock_set *s, struct inode **v, u32 n)
+{
+	u32 i, k = 0;
+
+	sort(v, n, sizeof(*v), tlfs_lock_order, NULL);
+	for (i = 0; i < n; i++)
+		if (!k || v[i] != v[k - 1])
+			v[k++] = v[i];
+	s->v = v;
+	s->n = k;
+	s->mapped = 0;
+	lockdep_init_map(&s->dep_map, "tlfs_lock_set", &lock_set_key, 0);
+	lock_map_acquire(&s->dep_map);
+	for (i = 0; i < k; i++)
+		down_write_nest_lock(&v[i]->i_rwsem, s);
+}
+
+void tlfs_lock_set_mappings(struct tlfs_lock_set *s)
+{
+	for (; s->mapped < s->n; s->mapped++)
+		if (S_ISREG(s->v[s->mapped]->i_mode))
+			down_write_nest_lock(&s->v[s->mapped]->i_mapping->invalidate_lock, s);
+}
+
+void tlfs_lock_set_end(struct tlfs_lock_set *s)
+{
+	u32 i;
+
+	for (i = s->mapped; i--;)
+		if (S_ISREG(s->v[i]->i_mode))
+			up_write(&s->v[i]->i_mapping->invalidate_lock);
+	for (i = s->n; i--;)
+		up_write(&s->v[i]->i_rwsem);
+	lock_map_release(&s->dep_map);
 }
 
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino)

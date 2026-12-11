@@ -208,7 +208,6 @@ struct tlfs_fs {
 	u64 next_snapshot;
 	u32 snapshots;
 	struct list_head watchers;
-	struct mutex edit_lock;
 	struct delayed_work lines_work;
 	struct work_struct seal_work;
 	spinlock_t seal_lock;
@@ -379,8 +378,16 @@ struct tlfs_op {
 	bool changed;
 	bool shared;
 	unsigned int nheld;
-	struct inode *held[2];
+	struct inode **held;
+	struct inode *pair[2];
 	struct list_head maps;
+};
+
+struct tlfs_lock_set {
+	struct lockdep_map dep_map;
+	struct inode **v;
+	u32 n;
+	u32 mapped;
 };
 
 static inline struct tlfs_fs *TLFS_FS(struct super_block *sb)
@@ -508,6 +515,7 @@ bool tlfs_defer_full(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b);
+int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, struct tlfs_lock_set *s);
 void tlfs_op_hold(struct tlfs_op *op, struct inode *a, struct inode *b);
 void tlfs_op_unhold(struct tlfs_op *op);
 void tlfs_file_lock(struct inode *inode);
@@ -539,6 +547,9 @@ int tlfs_br_scan(struct tlfs_branch *br, const struct tlfs_key *after, tlfs_visi
 struct inode *tlfs_iget(struct super_block *sb, u64 ino);
 struct inode *tlfs_iget_br(struct tlfs_branch *br, u64 ino);
 int tlfs_lock_order(const void *a, const void *b);
+void tlfs_lock_set_begin(struct tlfs_lock_set *s, struct inode **v, u32 n);
+void tlfs_lock_set_mappings(struct tlfs_lock_set *s);
+void tlfs_lock_set_end(struct tlfs_lock_set *s);
 struct inode *tlfs_ilookup(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup_rcu(struct tlfs_branch *br, u64 ino);
 struct inode *tlfs_ilookup_nowait(struct tlfs_branch *br, u64 ino);

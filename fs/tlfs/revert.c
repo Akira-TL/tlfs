@@ -438,6 +438,7 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 	struct tlfs_fs *fs = TLFS_FS(dir->i_sb);
 	struct plan_dir p = { 0 };
 	struct inode **locked = NULL;
+	struct tlfs_lock_set set;
 	u32 i, n = 0;
 	int err;
 
@@ -465,23 +466,12 @@ int tlfs_revert_dir(struct file *file, u32 by, u64 target, const struct tlfs_poi
 			locked[n++] = p.acts[i].inode;
 		for (i = 0; i < p.nfiles; i++)
 			locked[n++] = p.files[i].inode;
-		sort(locked, n, sizeof(*locked), tlfs_lock_order, NULL);
-		for (i = 1, n = n ? 1 : 0; i < p.nacts + p.nfiles; i++)
-			if (locked[i] != locked[n - 1])
-				locked[n++] = locked[i];
-		mutex_lock(&fs->edit_lock);
-		for (i = 0; i < n; i++)
-			down_write_nest_lock(&locked[i]->i_rwsem, &fs->edit_lock);
-		for (i = 0; i < p.nfiles; i++)
-			down_write_nest_lock(&p.files[i].inode->i_mapping->invalidate_lock, &fs->edit_lock);
+		tlfs_lock_set_begin(&set, locked, n);
+		tlfs_lock_set_mappings(&set);
 		err = apply(fs, dir, &p, arg);
-		for (i = 0; i < p.nfiles; i++) {
+		for (i = 0; i < p.nfiles; i++)
 			truncate_inode_pages(p.files[i].inode->i_mapping, 0);
-			up_write(&p.files[i].inode->i_mapping->invalidate_lock);
-		}
-		while (n)
-			up_write(&locked[--n]->i_rwsem);
-		mutex_unlock(&fs->edit_lock);
+		tlfs_lock_set_end(&set);
 	}
 	if (!err)
 		forget_dentries(file->f_path.dentry, &p);

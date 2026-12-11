@@ -470,7 +470,6 @@ static struct tlfs_fs *alloc_fs(struct super_block *sb, const struct tlfs_mount_
 	mutex_init(&fs->merge_lock);
 	init_waitqueue_head(&fs->merge_wait);
 	mutex_init(&fs->alloc_lock);
-	mutex_init(&fs->edit_lock);
 	xa_init(&fs->dirty);
 	tlfs_node_locks_init(fs);
 	xa_init(&fs->rc_cache);

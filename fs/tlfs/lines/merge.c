@@ -457,7 +457,7 @@ int tlfs_op_put_conflicts(struct tlfs_op *op, u64 lineage, struct tlfs_edit_job 
 			put_unaligned_le64(c->hashes[k], p);
 		memcpy(p, c->ours, c->ours_len);
 		memcpy(p + c->ours_len, c->theirs, c->theirs_len);
-		c->id = op->fs->next_conflict++;
+		c->id = tlfs_take_id(op->fs, &op->fs->next_conflict);
 		err = put_blob(op, lineage, c->id, (const u8 *)h, size);
 		if (!err)
 			tlfs_conflict_event(op, f->inode, TLFS_EVENT_NEW, c->id, (const u8 *)h);

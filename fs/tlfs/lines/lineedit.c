@@ -390,45 +390,46 @@ static void swap_files(void *a, void *b, int size)
 
 static int edit_run(struct tlfs_fs *fs, struct tlfs_edit_job *files, u32 n, const char *agent, u32 alen, u64 *group)
 {
+	struct inode **v = kvmalloc_array(n, sizeof(*v), GFP_KERNEL);
+	struct tlfs_lock_set set;
 	struct tlfs_op op;
-	u32 i, locked = 0, mapped = 0;
-	int err = 0;
+	u32 i;
+	int err = v ? 0 : -ENOMEM;
 
-	for (i = 1; i < n; i++)
-		if (TLFS_BR(files[i].inode) != TLFS_BR(files[0].inode))
-			return -EXDEV;
-	mutex_lock(&fs->edit_lock);
-	for (; locked < n; locked++)
-		down_write_nest_lock(&files[locked].inode->i_rwsem, &fs->edit_lock);
+	for (i = 0; !err && i < n; i++) {
+		v[i] = files[i].inode;
+		if (TLFS_BR(v[i]) != TLFS_BR(v[0]))
+			err = -EXDEV;
+	}
+	if (err) {
+		kvfree(v);
+		return err;
+	}
+	tlfs_lock_set_begin(&set, v, n);
 	for (i = 0; !err && i < n; i++)
 		err = edit_prepare(fs, &files[i]);
 	for (i = 0; !err && i < n; i++)
 		err = edit_write(fs, &files[i]);
-	for (; !err && mapped < n; mapped++)
-		down_write_nest_lock(&files[mapped].inode->i_mapping->invalidate_lock, &fs->edit_lock);
-	if (!err)
-		err = tlfs_op_begin(TLFS_BR(files[0].inode), &op);
 	if (!err) {
-		*group = fs->next_group;
+		tlfs_lock_set_mappings(&set);
+		err = tlfs_op_begin_set(TLFS_BR(v[0]), &op, &set);
+	}
+	if (!err) {
+		*group = tlfs_take_id(fs, &fs->next_group);
 		for (i = 0; !err && i < n; i++)
 			err = edit_apply(&op, &files[i], *group);
 		if (!err)
 			err = put_group(&op, *group, files, n, agent, alen);
-		if (!err)
-			fs->next_group++;
 		err = tlfs_op_end(&op, err);
 	}
-	for (i = 0; i < mapped; i++) {
-		truncate_inode_pages(files[i].inode->i_mapping, 0);
-		up_write(&files[i].inode->i_mapping->invalidate_lock);
-	}
+	for (i = 0; i < set.mapped; i++)
+		truncate_inode_pages(v[i]->i_mapping, 0);
 	for (i = 0; i < n; i++)
 		edit_unreserve(fs, &files[i]);
 	if (!err)
 		err = tlfs_commit(fs);
-	while (locked)
-		up_write(&files[--locked].inode->i_rwsem);
-	mutex_unlock(&fs->edit_lock);
+	tlfs_lock_set_end(&set);
+	kvfree(v);
 	return err;
 }
 
@@ -1081,12 +1082,10 @@ int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *co
 	if (!err)
 		err = tlfs_op_begin(TLFS_BR(target), &op);
 	if (!err) {
-		group = fs->next_group;
+		group = tlfs_take_id(fs, &fs->next_group);
 		err = edit_apply(&op, &job, group);
 		if (!err)
 			err = put_group(&op, group, &job, 1, "", 0);
-		if (!err)
-			fs->next_group++;
 		err = tlfs_op_end(&op, err);
 	}
 	truncate_inode_pages(target->i_mapping, 0);
