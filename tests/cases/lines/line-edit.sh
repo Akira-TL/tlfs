@@ -33,6 +33,10 @@ expect_eq "$(err a 3 5 2 /tmp/x a 3 6 1 /tmp/x)" "Invalid argument" "overlapping
 expect_eq "$(err b 2 1 1 /tmp/x a 9 1 1 /tmp/x)" "Stale file handle" "one bad base in a group"
 expect_eq "$(tlfs log b | wc -l)" "2" "no new version after a failed group"
 expect_eq "$(head -1 b)" "b1" "content after a failed group"
+n=$(tlfs log a | wc -l)
+tlfs edit a 3 x1 1 /tmp/x 2>/dev/null && fail "a line number that is not a number was accepted"
+tlfs edit a 3 0 1 /tmp/x 2>/dev/null && fail "line 0 was accepted"
+expect_eq "$(tlfs log a | wc -l)" "$n" "no version after rejected line numbers"
 expect_eq "$(tlfs-test bad-edit a 1)" "Invalid argument" "line count that does not match the text, on a stale base"
 
 seq 1 100 | sed 's/^/l/' >big && settle || fail "setup of big failed"

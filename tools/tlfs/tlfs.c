@@ -441,7 +441,7 @@ out:
 
 static int cmd_cat_removed(const char *path, const char *change)
 {
-	struct tlfs_read_removed_arg arg = { .change = strtoull(change, NULL, 0), .len = CHUNK };
+	struct tlfs_read_removed_arg arg = { .change = number_arg(change), .len = CHUNK };
 	char *buf = malloc(CHUNK);
 	int fd = open_file(path), rc = 0;
 
@@ -522,7 +522,7 @@ static int cmd_cat(const char *path, const char *want)
 	arg.buf = (uintptr_t)buf;
 	arg.len = CHUNK;
 	if (want) {
-		arg.version = strtoull(want, NULL, 0);
+		arg.version = number_arg(want);
 	} else if (latest_version(fd, &arg.version)) {
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 		rc = 1;
@@ -612,9 +612,9 @@ static int cmd_gc(int argc, char **argv)
 			return 1;
 		h.op = TLFS_HISTORY_SET;
 		if (percent)
-			h.percent = strtoull(percent, NULL, 0);
+			h.percent = number_arg(percent);
 		if (keep)
-			h.keep_versions = strtoull(keep, NULL, 0);
+			h.keep_versions = number_arg(keep);
 		if (lines)
 			h.lines_max = lines;
 		if (history_call(path, &h))
@@ -689,7 +689,7 @@ static int cmd_branch(int argc, char **argv)
 		if (!strcmp(argv[i], "-r"))
 			frozen = true;
 		else if (!strcmp(argv[i], "-p") && i + 1 < argc - 2)
-			arg.parent = strtoull(argv[++i], NULL, 0);
+			arg.parent = number_arg(argv[++i]);
 		else
 			return usage();
 	}
@@ -725,8 +725,18 @@ static int parse_ace(const char *spec, struct tlfs_ace_info *e)
 		return -1;
 	memcpy(kind, spec, p - spec);
 	kind[p - spec] = 0;
-	if (q > p + 1)
-		id = (unsigned int)strtoul(p + 1, NULL, 0);
+	if (q > p + 1) {
+		char digits[24];
+		unsigned long long n;
+
+		if ((size_t)(q - p - 1) >= sizeof(digits))
+			return -1;
+		memcpy(digits, p + 1, q - p - 1);
+		digits[q - p - 1] = 0;
+		if (parse_number(digits, &n) || n > UINT32_MAX)
+			return -1;
+		id = (unsigned int)n;
+	}
 	strcpy(rights, q + 1);
 	memset(e, 0, sizeof(*e));
 	for (k = 1; k <= TLFS_ACE_EVERYONE && strcmp(kind, ace_kinds[k]); k++)
@@ -804,7 +814,7 @@ static int cmd_acl(int argc, char **argv)
 	if (strcmp(argv[0], "set") || argc < 3)
 		return usage();
 	if (argc >= 5 && !strcmp(argv[1], "-l")) {
-		arg.level = (uint32_t)strtoul(argv[2], NULL, 0);
+		arg.level = (uint32_t)number_arg(argv[2]);
 		i = 3;
 	}
 	if (argc - i - 1 > TLFS_ACL_MAX)
@@ -951,7 +961,7 @@ static int worktree_add_args(int argc, char **argv)
 		if (!strcmp(argv[i], "-b"))
 			name = argv[i + 1];
 		else if (!strcmp(argv[i], "-f"))
-			from = strtoull(argv[i + 1], NULL, 0);
+			from = number_arg(argv[i + 1]);
 		else
 			return usage();
 	}
@@ -1076,13 +1086,13 @@ static int cmd_defrag(const char *path, bool verbose)
 static int cmd_resize(const char *path, const char *size)
 {
 	struct tlfs_resize_arg arg = { 0 };
-	char *end = NULL;
+	unsigned long long blocks;
 	int fd, rc;
 
 	if (size && strcmp(size, "max")) {
-		arg.blocks = strtoull(size, &end, 0);
-		if (!*size || *end || !arg.blocks)
+		if (parse_number(size, &blocks) || !blocks)
 			return usage();
+		arg.blocks = blocks;
 	}
 	fd = open_file(path);
 	if (fd < 0)
@@ -1160,11 +1170,11 @@ int main(int argc, char **argv)
 
 		for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
 			if (!strcmp(argv[i], "-n"))
-				count = strtol(argv[i + 1], NULL, 0);
+				count = (long)number_arg(argv[i + 1]);
 			else if (!strcmp(argv[i], "-t"))
-				seconds = strtol(argv[i + 1], NULL, 0);
+				seconds = (long)number_arg(argv[i + 1]);
 			else if (!strcmp(argv[i], "-d"))
-				delay = strtol(argv[i + 1], NULL, 0);
+				delay = (long)number_arg(argv[i + 1]);
 		}
 		if (i == argc - 1)
 			return cmd_watch(argv[i], count, seconds, delay);
@@ -1197,7 +1207,7 @@ int main(int argc, char **argv)
 	if (argc == 3 && !strcmp(argv[1], "ls"))
 		return cmd_ls(argv[2], 'c', ~0ULL);
 	if (argc == 5 && !strcmp(argv[1], "ls") && (!strcmp(argv[2], "-c") || !strcmp(argv[2], "-t")))
-		return cmd_ls(argv[4], argv[2][1], strtoull(argv[3], NULL, 0));
+		return cmd_ls(argv[4], argv[2][1], number_arg(argv[3]));
 	if (argc == 5 && !strcmp(argv[1], "ls") && !strcmp(argv[2], "-s"))
 		return cmd_ls_snapshot(argv[3], argv[4]);
 	if (argc == 5 && !strcmp(argv[1], "cat") && !strcmp(argv[2], "-s"))

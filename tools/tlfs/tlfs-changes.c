@@ -10,6 +10,7 @@
 
 #include <tlfs/ioctl.h>
 
+#include "size.h"
 #include "tlfs-changes.h"
 
 #define PAGE_ENTRIES 4096
@@ -24,7 +25,7 @@ static void show(const struct tlfs_change *c, unsigned int n)
 int cmd_changes(const char *since, const char *path)
 {
 	struct tlfs_change *buf = calloc(PAGE_ENTRIES, sizeof(*buf));
-	struct tlfs_changes_arg arg = { .since = strtoull(since, NULL, 0) };
+	struct tlfs_changes_arg arg = { .since = number_arg(since) };
 	int fd = open(path, O_RDONLY);
 	int rc = 0;
 

@@ -12,6 +12,7 @@ tlfs acl set owner::rw everyone:: user:1001:r f || fail "setting an access contr
 as 1001 cat f || fail "a listed user cannot read"
 as 1002 cat f && fail "an unlisted user can read"
 as 1001 sh -c 'echo x >>f' && fail "a read-only user can write"
+tlfs acl set owner::rw user:bob:r f 2>/dev/null && fail "a user name instead of a number was accepted"
 expect_eq "$(tlfs acl get f | tr '\n' ' ')" "level 0 owner::rw everyone:: user:1001:r " "listing"
 expect_eq "$(mode f)" "600" "mode shown from the list"
 as 1001 tlfs acl set everyone::rw f && fail "a user without the admin right changed the list"

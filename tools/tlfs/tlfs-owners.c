@@ -10,6 +10,7 @@
 
 #include <tlfs/ioctl.h>
 
+#include "size.h"
 #include "tlfs-owners.h"
 
 #define OWNERS_MAX 1024
@@ -17,7 +18,7 @@
 int cmd_owners(const char *block, const char *path)
 {
 	static struct tlfs_owner out[OWNERS_MAX];
-	struct tlfs_owners_arg arg = { strtoull(block, NULL, 0), (uintptr_t)out, OWNERS_MAX, 0 };
+	struct tlfs_owners_arg arg = { number_arg(block), (uintptr_t)out, OWNERS_MAX, 0 };
 	int fd = open(path, O_RDONLY);
 
 	if (fd < 0 || ioctl(fd, TLFS_IOC_OWNERS, &arg)) {

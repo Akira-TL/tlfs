@@ -15,6 +15,7 @@
 #include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
+#include "size.h"
 #include "tlfs-lines.h"
 
 #define CONTEXT 3
@@ -197,8 +198,7 @@ int cmd_diff(const char *path, const char *va, const char *vb)
 		fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 		return 1;
 	}
-	if (load(fd, path, va ? strtoull(va, NULL, 0) : newest - 1, &a) ||
-	    load(fd, path, vb ? strtoull(vb, NULL, 0) : newest, &b))
+	if (load(fd, path, va ? number_arg(va) : newest - 1, &a) || load(fd, path, vb ? number_arg(vb) : newest, &b))
 		return 1;
 	ida = sorted_ids(&a);
 	idb = sorted_ids(&b);
@@ -258,7 +258,7 @@ int cmd_blame(const char *path, const char *version)
 	}
 	vi = must(calloc(arg.count, sizeof(*vi)));
 	arg.buf = (uintptr_t)vi;
-	if (ioctl(fd, TLFS_IOC_VERSIONS, &arg) || load(fd, path, version ? strtoull(version, NULL, 0) : newest, &v)) {
+	if (ioctl(fd, TLFS_IOC_VERSIONS, &arg) || load(fd, path, version ? number_arg(version) : newest, &v)) {
 		if (errno)
 			fprintf(stderr, "tlfs: %s: %s\n", path, strerror(errno));
 		return 1;
@@ -340,19 +340,26 @@ int cmd_edit(int argc, char **argv)
 			if (nfiles == 64)
 				return 2;
 			paths[k] = argv[i];
-			files[k] = (struct tlfs_edit_file){ .fd = open(argv[i], O_RDWR), .base = strtoull(argv[i + 1], NULL, 0) };
+			files[k] = (struct tlfs_edit_file){ .fd = open(argv[i], O_RDWR), .base = number_arg(argv[i + 1]) };
 			ranges[k] = NULL;
 			if (files[k].fd < 0) {
 				fprintf(stderr, "tlfs: %s: %s\n", argv[i], strerror(errno));
 				return 1;
 			}
 			nfiles++;
+		} else if (files[k].base != number_arg(argv[i + 1])) {
+			fprintf(stderr, "tlfs: edit: %s: all ranges of a file share one base version\n", argv[i]);
+			return 1;
 		}
 		ranges[k] = must(realloc(ranges[k], (files[k].nranges + 1) * sizeof(**ranges)));
 		struct tlfs_edit_range *r = &ranges[k][files[k].nranges++];
-		uint32_t start = (uint32_t)strtoul(argv[i + 2], NULL, 0);
+		unsigned long long start = number_arg(argv[i + 2]), count = number_arg(argv[i + 3]);
 
-		*r = (struct tlfs_edit_range){ .start = start ? start - 1 : 0, .count = (uint32_t)strtoul(argv[i + 3], NULL, 0) };
+		if (!start || start > UINT32_MAX || count > UINT32_MAX) {
+			fprintf(stderr, "tlfs: edit: line numbers start at 1 and fit in 32 bits\n");
+			return 1;
+		}
+		*r = (struct tlfs_edit_range){ .start = (uint32_t)start - 1, .count = (uint32_t)count };
 		r->text = (uintptr_t)read_all(argv[i + 4], &r->len, &r->lines);
 	}
 	for (int k = 0; k < nfiles; k++) {
@@ -379,7 +386,7 @@ int cmd_edit(int argc, char **argv)
 
 int cmd_group(const char *id, const char *path)
 {
-	struct tlfs_group_info info = { .group = strtoull(id, NULL, 0) };
+	struct tlfs_group_info info = { .group = number_arg(id) };
 	int fd = open(path, O_RDONLY);
 	char when[32];
 	time_t sec;
@@ -455,7 +462,7 @@ int cmd_conflicts(const char *path)
 
 int cmd_resolve(const char *id, const char *choice, const char *path)
 {
-	struct tlfs_resolve_arg arg = { .id = strtoull(id, NULL, 0),
+	struct tlfs_resolve_arg arg = { .id = number_arg(id),
 					.choice = !strcmp(choice, "ours") ? TLFS_RESOLVE_OURS : TLFS_RESOLVE_THEIRS };
 	int fd = open(path, O_RDWR);
 
@@ -523,7 +530,7 @@ int cmd_watch(const char *path, long count, long seconds, long delay)
 int cmd_revert(const char *flag, const char *target, const char *path)
 {
 	static uint64_t conflicts[256];
-	struct tlfs_revert_arg arg = { .target = strtoull(target, NULL, 0), .conflicts = (uintptr_t)conflicts,
+	struct tlfs_revert_arg arg = { .target = number_arg(target), .conflicts = (uintptr_t)conflicts,
 				       .max_conflicts = 256 };
 	int fd;
 

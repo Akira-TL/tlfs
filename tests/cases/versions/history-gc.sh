@@ -19,6 +19,7 @@ expect_eq "$(tlfs df . | awk '/limit/ { print $NF }')" "(10%)" "default history 
 tlfs-test as 1000 tlfs gc -p 20 . >/dev/null 2>&1 && fail "an ordinary user changed the history share"
 tlfs gc -p 95 . >/dev/null 2>&1 && fail "a history share above 90% was accepted"
 tlfs gc -p 20 -k 3 . >/dev/null || fail "changing the history rules failed"
+tlfs gc -k three . >/dev/null 2>&1 && fail "a keep count that is not a number was accepted"
 cd / && umount "$MNT" && mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" || fail "remount failed"
 expect_eq "$(tlfs df . | awk '/limit/ { print $NF }')$(field keep-versions)" "(20%)3" "history rules after remount"
 tlfs gc -p 10 . >/dev/null || fail "restoring the history share failed"
