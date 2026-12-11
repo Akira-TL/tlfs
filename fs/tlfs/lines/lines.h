@@ -82,6 +82,7 @@ struct tlfs_edit_job {
 	struct tlfs_conflict_rec *conflicts;
 	u32 nconflicts;
 	bool loaded;
+	bool inl;
 };
 
 void tlfs_free_order(struct tlfs_order *o);

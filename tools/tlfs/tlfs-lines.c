@@ -364,11 +364,19 @@ int cmd_edit(int argc, char **argv)
 	const char *paths[TLFS_GROUP_FILES], *agent = "";
 	struct tlfs_edit_arg arg = { 0 };
 	int i = 0, nfiles = 0;
+	bool durable = false;
 
-	if (argc >= 2 && !strcmp(argv[0], "-a")) {
-		agent = argv[1];
-		argv += 2;
-		argc -= 2;
+	while (argc && argv[0][0] == '-') {
+		int used = !strcmp(argv[0], "-s") ? 1 : !strcmp(argv[0], "-a") && argc >= 2 ? 2 : 0;
+
+		if (!used)
+			return 2;
+		if (used == 1)
+			durable = true;
+		else
+			agent = argv[1];
+		argv += used;
+		argc -= used;
 	}
 	if (!argc || argc % 5)
 		return 2;
@@ -412,7 +420,7 @@ int cmd_edit(int argc, char **argv)
 	arg.nfiles = nfiles;
 	arg.agent = (uintptr_t)agent;
 	arg.agent_len = strlen(agent);
-	if (ioctl(files[0].fd, TLFS_IOC_EDIT, &arg)) {
+	if (ioctl(files[0].fd, TLFS_IOC_EDIT, &arg) || (durable && fsync(files[0].fd))) {
 		fprintf(stderr, "tlfs: edit: %s\n", strerror(errno));
 		return 1;
 	}

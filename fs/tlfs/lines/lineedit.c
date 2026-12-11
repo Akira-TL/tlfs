@@ -176,27 +176,46 @@ static int edit_build(struct tlfs_branch *br, u64 lineage, u64 base_size, struct
 	return f->p.given ? 0 : refine(&f->p);
 }
 
-static int write_blocks(struct block_device *bdev, u64 bnr, const char *data, u64 len)
+static int write_runs(struct tlfs_edit_job *f)
 {
-	struct page *page = alloc_page(GFP_KERNEL);
-	u64 off;
-	int err = page ? 0 : -ENOMEM;
+	struct block_device *bdev = f->inode->i_sb->s_bdev;
+	u64 blocks = DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), at = 0, i;
+	struct page **pages = kvcalloc(blocks, sizeof(*pages), GFP_KERNEL);
+	struct bio *bio = NULL;
+	struct blk_plug plug;
+	int err = pages ? 0 : -ENOMEM;
+	u32 r;
 
-	for (off = 0; !err && off < len; off += TLFS_BLOCK_SIZE, bnr++) {
-		struct bio_vec bv;
-		struct bio bio;
-		u64 n = min_t(u64, TLFS_BLOCK_SIZE, len - off);
+	for (i = 0; !err && i < blocks; i++) {
+		u64 n = min_t(u64, TLFS_BLOCK_SIZE, f->p.t.len - i * TLFS_BLOCK_SIZE);
 
-		memcpy(page_address(page), data + off, n);
-		memset(page_address(page) + n, 0, TLFS_BLOCK_SIZE - n);
-		bio_init(&bio, bdev, &bv, 1, REQ_OP_WRITE | REQ_META);
-		bio.bi_iter.bi_sector = bnr << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
-		__bio_add_page(&bio, page, TLFS_BLOCK_SIZE, 0);
-		err = submit_bio_wait(&bio);
-		bio_uninit(&bio);
+		pages[i] = alloc_page(GFP_KERNEL);
+		if (!pages[i]) {
+			err = -ENOMEM;
+			break;
+		}
+		memcpy_to_page(pages[i], 0, f->p.t.buf + i * TLFS_BLOCK_SIZE, n);
+		memzero_page(pages[i], n, TLFS_BLOCK_SIZE - n);
 	}
-	if (page)
-		__free_page(page);
+	blk_start_plug(&plug);
+	for (r = 0; !err && r < f->nruns; r++)
+		for (i = 0; i < f->run_count[r]; i++, at++) {
+			if (!i || !bio_add_page(bio, pages[at], TLFS_BLOCK_SIZE, 0)) {
+				bio = blk_next_bio(bio, bdev, min_t(u64, f->run_count[r] - i, BIO_MAX_VECS), REQ_OP_WRITE,
+						   GFP_KERNEL);
+				bio->bi_iter.bi_sector = (f->run_start[r] + i) << (TLFS_BLOCK_SHIFT - SECTOR_SHIFT);
+				__bio_add_page(bio, pages[at], TLFS_BLOCK_SIZE, 0);
+			}
+		}
+	if (bio) {
+		err = submit_bio_wait(bio) ?: err;
+		bio_put(bio);
+	}
+	blk_finish_plug(&plug);
+	for (i = 0; pages && i < blocks; i++)
+		if (pages[i])
+			__free_page(pages[i]);
+	kvfree(pages);
 	return err;
 }
 
@@ -213,6 +232,9 @@ static int edit_write(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	u64 need = DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), done = 0;
 	int err = 0;
 
+	f->inl = f->p.t.len && tlfs_may_inline(f->inode, 0, f->p.t.len);
+	if (f->inl)
+		return 0;
 	if (tlfs_avail_after_commit(fs, need) < (s64)need)
 		return -ENOSPC;
 	while (!err && done < need) {
@@ -223,15 +245,40 @@ static int edit_write(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 			break;
 		f->run_start[f->nruns] = start;
 		f->run_count[f->nruns++] = got;
-		err = write_blocks(f->inode->i_sb->s_bdev, start, f->p.t.buf + done * TLFS_BLOCK_SIZE,
-				   min_t(u64, got * TLFS_BLOCK_SIZE, f->p.t.len - done * TLFS_BLOCK_SIZE));
 		done += got;
 	}
 	if (!err)
-		err = blkdev_issue_flush(f->inode->i_sb->s_bdev);
+		err = write_runs(f);
 	if (err)
 		edit_unreserve(fs, f);
 	return err;
+}
+
+static int place(struct tlfs_op *op, struct tlfs_edit_job *f)
+{
+	struct inode *inode = f->inode;
+	u64 first = 0;
+	u32 i;
+	int err;
+
+	if (f->inl) {
+		err = tlfs_set_range(op, inode, 1, U64_MAX, 0, 0) ?: tlfs_op_set_inline(op, inode, f->p.t.buf, f->p.t.len);
+	} else {
+		err = tlfs_set_range(op, inode, DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), U64_MAX, 0, 0);
+		for (i = 0; !err && i < f->nruns; i++) {
+			tlfs_claim(op->fs, f->run_start[i], f->run_count[i]);
+			err = tlfs_set_range(op, inode, first, first + f->run_count[i], f->run_start[i],
+					     tlfs_stamp(inode, 0));
+			first += f->run_count[i];
+		}
+		f->nruns = 0;
+	}
+	if (err)
+		return err;
+	i_size_write(inode, f->p.t.len);
+	TLFS_I(inode)->disk_size = f->p.t.len;
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+	return 0;
 }
 
 static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
@@ -239,22 +286,9 @@ static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 	struct inode *inode = f->inode;
 	struct tlfs_inode *ti = TLFS_I(inode);
 	struct tlfs_line_state st;
-	u64 first = 0, lineage = ti->lineage, first_rec;
-	u32 i;
-	int err = tlfs_set_range(op, inode, DIV_ROUND_UP(f->p.t.len, TLFS_BLOCK_SIZE), U64_MAX, 0, 0);
+	u64 lineage = ti->lineage, first_rec;
+	int err = place(op, f) ?: tlfs_op_seal(op, inode, group);
 
-	for (i = 0; !err && i < f->nruns; i++) {
-		tlfs_claim(op->fs, f->run_start[i], f->run_count[i]);
-		err = tlfs_set_range(op, inode, first, first + f->run_count[i], f->run_start[i], tlfs_stamp(inode, 0));
-		first += f->run_count[i];
-	}
-	f->nruns = 0;
-	if (err)
-		return err;
-	i_size_write(inode, f->p.t.len);
-	ti->disk_size = f->p.t.len;
-	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
-	err = tlfs_op_seal(op, inode, group);
 	if (!err)
 		err = tlfs_line_state_read(op->br, op, lineage, &st);
 	if (err)
@@ -426,8 +460,6 @@ static int edit_run(struct tlfs_fs *fs, struct tlfs_edit_job *files, u32 n, cons
 		truncate_inode_pages(v[i]->i_mapping, 0);
 	for (i = 0; i < n; i++)
 		edit_unreserve(fs, &files[i]);
-	if (!err)
-		err = tlfs_commit(fs);
 	tlfs_lock_set_end(&set);
 	kvfree(v);
 	return err;
@@ -667,6 +699,11 @@ int tlfs_content_prepare(struct inode *inode, char *content, u64 size, u64 targe
 	job->p.t.len = size;
 	err = edit_write(TLFS_FS(inode->i_sb), job);
 	job->p.t.buf = NULL;
+	if (!err && job->inl) {
+		job->p.t.buf = kvmemdup(content, size, GFP_KERNEL);
+		if (!job->p.t.buf)
+			err = -ENOMEM;
+	}
 	if (err) {
 		kvfree(job);
 		return err;
@@ -678,27 +715,11 @@ int tlfs_content_prepare(struct inode *inode, char *content, u64 size, u64 targe
 int tlfs_op_apply_content(struct tlfs_op *op, struct tlfs_edit_job *job)
 {
 	struct inode *inode = job->inode;
-	struct tlfs_inode *ti = TLFS_I(inode);
-	u64 size = job->p.t.len, first = 0;
-	u32 i;
 	int err;
 
 	op->changed = true;
-	err = tlfs_set_range(op, inode, DIV_ROUND_UP(size, TLFS_BLOCK_SIZE), U64_MAX, 0, 0);
-	for (i = 0; !err && i < job->nruns; i++) {
-		tlfs_claim(op->fs, job->run_start[i], job->run_count[i]);
-		err = tlfs_set_range(op, inode, first, first + job->run_count[i], job->run_start[i],
-				     tlfs_stamp(inode, 0));
-		first += job->run_count[i];
-	}
-	job->nruns = 0;
-	if (err)
-		return err;
-	i_size_write(inode, size);
-	ti->disk_size = size;
-	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
-	err = tlfs_op_seal(op, inode, 0);
-	return err ?: tlfs_op_reopen_conflicts(op, inode, ti->lineage, job->undo_lo, job->undo_hi);
+	err = place(op, job) ?: tlfs_op_seal(op, inode, 0);
+	return err ?: tlfs_op_reopen_conflicts(op, inode, TLFS_I(inode)->lineage, job->undo_lo, job->undo_hi);
 }
 
 void tlfs_content_done(struct tlfs_edit_job *job)
@@ -706,6 +727,7 @@ void tlfs_content_done(struct tlfs_edit_job *job)
 	if (!job)
 		return;
 	edit_unreserve(TLFS_FS(job->inode->i_sb), job);
+	kvfree(job->p.t.buf);
 	kvfree(job);
 }
 

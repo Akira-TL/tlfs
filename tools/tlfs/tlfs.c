@@ -61,7 +61,7 @@ static int usage(void)
 			"       tlfs cat -r change <directory>\n"
 			"       tlfs diff [-v from [-v to]] <file>\n"
 			"       tlfs blame [-v version] <file>\n"
-			"       tlfs edit [-a agent] <file> <base> <start> <count> <new lines|-> ...\n"
+			"       tlfs edit [-s] [-a agent] <file> <base> <start> <count> <new lines|-> ...\n"
 			"       tlfs group <id> <any path on the volume>\n"
 			"       tlfs conflicts <file>\n"
 			"       tlfs resolve <id> ours|theirs <file>\n"
