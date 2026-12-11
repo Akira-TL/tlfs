@@ -632,28 +632,38 @@ void tlfs_history_check(struct tlfs_fs *fs)
 		queue_work(system_unbound_wq, &fs->history_work);
 }
 
-static bool protected(struct tlfs_op *op, u64 lineage, u64 version, u64 seq, const u64 *snaps, u32 n)
-{
-	struct tlfs_key k = { lineage, TLFS_VERSION_KEY, version + 1 };
-	struct tlfs_version_item next;
-	u64 next_seq = U64_MAX;
-	u32 i;
-
-	if (!tlfs_op_lookup_item(op, &k, &next, sizeof(next)))
-		next_seq = le64_to_cpu(next.seq);
-	for (i = 0; i < n; i++)
-		if (seq < snaps[i] && next_seq >= snaps[i])
-			return true;
-	return false;
-}
-
 struct trim_rules {
 	u64 *snaps;
 	u32 nsnaps;
 	u64 keep;
+	u64 group_floor;
 	bool urgent;
 	u8 *buf;
 };
+
+static bool recent_group(const struct tlfs_version_item *item, const struct trim_rules *r)
+{
+	return item->group && le64_to_cpu(item->group) >= r->group_floor;
+}
+
+static bool protected(struct tlfs_op *op, u64 lineage, u64 version, const struct tlfs_version_item *item,
+		      const struct trim_rules *r)
+{
+	struct tlfs_key k = { lineage, TLFS_VERSION_KEY, version + 1 };
+	u64 seq = le64_to_cpu(item->seq), next_seq = U64_MAX;
+	struct tlfs_version_item next;
+	bool has_next = !tlfs_op_lookup_item(op, &k, &next, sizeof(next));
+	u32 i;
+
+	if (recent_group(item, r) || (has_next && recent_group(&next, r)))
+		return true;
+	if (has_next)
+		next_seq = le64_to_cpu(next.seq);
+	for (i = 0; i < r->nsnaps; i++)
+		if (seq < r->snaps[i] && next_seq >= r->snaps[i])
+			return true;
+	return false;
+}
 
 static bool held_by_conflict(struct tlfs_op *op, u64 lineage, u64 version, u8 *buf)
 {
@@ -713,7 +723,7 @@ static int trim_one(struct tlfs_op *op, const struct tlfs_history_item *hi, bool
 	err = tlfs_op_lookup_item(op, &k, &item, sizeof(item));
 	if (err)
 		return err == -ENOENT ? 0 : err;
-	if (protected(op, lineage, version, le64_to_cpu(item.seq), r->snaps, r->nsnaps) ||
+	if (protected(op, lineage, version, &item, r) ||
 	    held_by_conflict(op, lineage, version, r->buf))
 		return 0;
 	if (!(retired && version >= le64_to_cpu(it.versions)))
@@ -749,10 +759,20 @@ static bool need_more(struct tlfs_fs *fs, const struct trim_pass *p)
 	return tlfs_history_used(fs) > limit - limit / 10 || p->freed < p->want || want_trim(fs);
 }
 
+static u64 group_floor(struct tlfs_fs *fs, const struct trim_pass *p)
+{
+	u64 next = READ_ONCE(fs->next_group);
+
+	if (p->urgent || p->want == U64_MAX || tlfs_avail_blocks(fs) < (s64)(fs->total_blocks / 20))
+		return U64_MAX;
+	return next > TLFS_RECENT_GROUPS ? next - TLFS_RECENT_GROUPS : 1;
+}
+
 static int trim_batch(struct tlfs_branch *br, struct tlfs_key *after, struct trim_pass *p, bool *more)
 {
 	struct tlfs_fs *fs = br->fs;
-	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .urgent = p->urgent };
+	struct trim_rules r = { .keep = READ_ONCE(fs->keep_versions), .group_floor = group_floor(fs, p),
+				.urgent = p->urgent };
 	unsigned int n = 0;
 	struct tlfs_key key;
 	struct tlfs_op op;

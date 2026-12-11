@@ -52,6 +52,27 @@ check "collecting everything"
 cd / && umount "$MNT" || fail "umount failed"
 
 fresh
+mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" || fail "mount for the change groups failed"
+seq 1 4 >e && settle || fail "writing e failed"
+i=0
+while [ $i -lt 260 ]; do
+	echo "e$i" >/tmp/t && tlfs edit e "$(tlfs log e | tail -1 | awk '{ print $2 }')" 1 1 /tmp/t >/dev/null ||
+		fail "edit $i of e failed"
+	i=$((i + 1))
+done
+seq 1 4 | sed 's/^/g/' >g && settle && printf 'G2\n' >/tmp/t || fail "writing g failed"
+grp=$(tlfs edit g "$(count g)" 2 1 /tmp/t | awk '/^group/ { print $2 }') || fail "the group on g failed"
+rewrite h 30
+sync && sleep 2 && sync
+[ "$(oldest h)" -gt 1 ] || fail "routine cleanup did not run"
+[ "$(oldest e)" -gt 1 ] || fail "versions of groups older than the window were kept"
+tlfs revert -g "$grp" . >/dev/null || fail "reverting a recent group after routine cleanup failed"
+expect_eq "$(tr '\n' ' ' <g)" "g1 g2 g3 g4 " "content after reverting a recent group"
+tlfs gc -a . >/dev/null && [ "$(oldest g)" -gt 1 ] || fail "collecting all history kept the group versions"
+check "recent change groups"
+cd / && umount "$MNT" || fail "umount failed"
+
+fresh
 mount -t tlfs -o commit=600 "$DISK" "$MNT" && cd "$MNT" || fail "mount for the full volume failed"
 rewrite h 12
 sync && sleep 2 && sync

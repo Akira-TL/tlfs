@@ -30,6 +30,7 @@ struct fiemap_extent_info;
 struct file_kattr;
 
 #define TLFS_COMMIT_SECS 5
+#define TLFS_RECENT_GROUPS 256
 #define TLFS_ZEROOUT_BLOCKS 8
 
 enum {
