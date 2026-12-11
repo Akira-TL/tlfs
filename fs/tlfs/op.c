@@ -33,9 +33,27 @@ static void map_drop(struct tlfs_branch *br, u64 ino, struct tlfs_extmap *m)
 	map_empty(m);
 }
 
+static struct tlfs_extmap *map_pin(struct tlfs_branch *br, u64 ino)
+{
+	struct tlfs_extmap *m;
+
+	xa_lock(&br->maps);
+	m = xa_load(&br->maps, ino);
+	if (m)
+		atomic_inc(&m->pins);
+	xa_unlock(&br->maps);
+	return m;
+}
+
+static void map_unpin(struct tlfs_extmap *m)
+{
+	if (atomic_dec_and_test(&m->pins))
+		wake_up_var(&m->pins);
+}
+
 static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const void *data, u16 size)
 {
-	struct tlfs_extmap *m = key->type == TLFS_EXTENT_KEY ? xa_load(&op->br->maps, key->objectid) : NULL;
+	struct tlfs_extmap *m = key->type == TLFS_EXTENT_KEY ? map_pin(op->br, key->objectid) : NULL;
 	struct tlfs_ext x;
 
 	tlfs_log_note_extent(op->br, key);
@@ -44,6 +62,8 @@ static void map_mirror(struct tlfs_op *op, const struct tlfs_key *key, const voi
 	if (list_empty(&m->op_link)) {
 		mutex_lock_nest_lock(&m->lock, &op->br->tree.lock);
 		list_add(&m->op_link, &op->maps);
+	} else {
+		map_unpin(m);
 	}
 	kfree(mtree_erase(&m->tree, key->offset));
 	if (data && (tlfs_ext_decode(key, data, size, &x) || map_put(m, &x)))
@@ -57,6 +77,7 @@ void tlfs_op_publish(struct tlfs_op *op)
 	list_for_each_entry_safe(m, next, &op->maps, op_link) {
 		list_del_init(&m->op_link);
 		mutex_unlock(&m->lock);
+		map_unpin(m);
 	}
 }
 
@@ -158,6 +179,7 @@ void tlfs_extmap_forget(struct inode *inode)
 
 	if (br)
 		xa_cmpxchg(&br->maps, inode->i_ino, m, NULL, 0);
+	wait_var_event(&m->pins, !atomic_read(&m->pins));
 	map_empty(m);
 	mtree_destroy(&m->tree);
 }

@@ -280,6 +280,7 @@ struct tlfs_extmap {
 	struct mutex lock;
 	struct maple_tree tree;
 	struct list_head op_link;
+	atomic_t pins;
 	bool loaded;
 };
 

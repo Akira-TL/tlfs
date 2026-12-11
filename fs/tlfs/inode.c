@@ -54,6 +54,7 @@ struct inode *tlfs_alloc_inode(struct super_block *sb)
 	atomic64_set(&ti->map_seq, 0);
 	mt_init(&ti->map.tree);
 	INIT_LIST_HEAD(&ti->map.op_link);
+	atomic_set(&ti->map.pins, 0);
 	ti->map.loaded = false;
 	spin_lock_init(&ti->snap_lock);
 	ti->snap[0] = ti->snap[1] = NULL;
