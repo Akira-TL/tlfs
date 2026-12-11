@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "disk.h"
+#include "size.h"
 
 static int read_super(int fd, struct tlfs_super *out)
 {
@@ -446,10 +447,10 @@ int main(int argc, char **argv)
 	if (!strcmp(cmd->name, "nodes"))
 		return dump_nodes(fd);
 	if (!strcmp(cmd->name, "owners"))
-		return dump_owners(fd, strtoull(argv[3], NULL, 0));
+		return dump_owners(fd, number_arg(argv[3]));
 	if (!strcmp(cmd->name, "dump-items") || !strcmp(cmd->name, "find-refs"))
-		return dump_items(fd, strtoull(argv[3], NULL, 0), !strcmp(cmd->name, "find-refs") ? strtoull(argv[3], NULL, 0) : 0);
+		return dump_items(fd, number_arg(argv[3]), !strcmp(cmd->name, "find-refs") ? number_arg(argv[3]) : 0);
 	if (!strcmp(cmd->name, "set-feature"))
-		return set_feature(fd, argv[3], strtoul(argv[4], NULL, 0));
-	return stale_refcount(fd, strtoull(argv[3], NULL, 0));
+		return set_feature(fd, argv[3], number_arg(argv[4]));
+	return stale_refcount(fd, number_arg(argv[3]));
 }
