@@ -60,7 +60,7 @@ static __maybe_unused int begin_enable(struct file *file)
 
 	if (TLFS_I(inode)->verity_building)
 		return -EBUSY;
-	if (tlfs_in_place_set(inode))
+	if (tlfs_in_place_set(NULL, inode))
 		return -EOPNOTSUPP;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)

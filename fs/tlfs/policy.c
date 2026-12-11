@@ -158,9 +158,9 @@ bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode)
 	return resolve(inode, op, NULL) & TLFS_POLICY_TIER;
 }
 
-bool tlfs_in_place_set(struct inode *inode)
+bool tlfs_in_place_set(struct tlfs_op *op, struct inode *inode)
 {
-	return resolve(inode, NULL, NULL) & TLFS_POLICY_IN_PLACE_BIT;
+	return resolve(inode, op, NULL) & TLFS_POLICY_IN_PLACE_BIT;
 }
 
 bool tlfs_compress_set(struct inode *inode)

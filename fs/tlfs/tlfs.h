@@ -420,7 +420,7 @@ u32 tlfs_effective_policy(struct inode *inode, struct tlfs_op *op);
 bool tlfs_op_no_history(struct tlfs_op *op, struct inode *inode);
 bool tlfs_in_place(struct inode *inode);
 bool tlfs_op_in_place(struct tlfs_op *op, struct inode *inode);
-bool tlfs_in_place_set(struct inode *inode);
+bool tlfs_in_place_set(struct tlfs_op *op, struct inode *inode);
 bool tlfs_compress_set(struct inode *inode);
 int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on);
 

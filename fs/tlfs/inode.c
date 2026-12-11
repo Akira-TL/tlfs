@@ -958,7 +958,7 @@ int tlfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 
 	fileattr_fill_flags(fa, TLFS_I(inode)->flags | (IS_ENCRYPTED(inode) ? FS_ENCRYPT_FL : 0) |
 				    (IS_VERITY(inode) ? FS_VERITY_FL : 0) |
-				    (tlfs_in_place_set(inode) ? FS_NOCOW_FL : 0));
+				    (tlfs_in_place_set(NULL, inode) ? FS_NOCOW_FL : 0));
 	fa->fsx_projid = TLFS_I(d_inode(dentry))->projid;
 	return 0;
 }
@@ -997,7 +997,7 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 		return err;
 	if (fa->fsx_valid)
 		TLFS_I(inode)->projid = fa->fsx_projid;
-	if (!(fa->flags & FS_NOCOW_FL) != !tlfs_in_place_set(inode))
+	if (!(fa->flags & FS_NOCOW_FL) != !tlfs_in_place_set(&op, inode))
 		err = tlfs_op_set_nocow(&op, inode, fa->flags & FS_NOCOW_FL);
 	if (err)
 		return tlfs_op_end(&op, err);
