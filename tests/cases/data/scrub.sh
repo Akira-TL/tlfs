@@ -32,3 +32,15 @@ umount "$MNT" || fail "final umount failed"
 fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "metadata not clean after scrub"; }
 fsck.tlfs -c "$DISK" >/tmp/fsck.out && fail "fsck -c missed the damaged data"
 grep -q "data checksum mismatch" /tmp/fsck.out || fail "fsck -c did not name the damaged data"
+
+fresh
+mount -t tlfs -o commit=600 "$DISK" "$MNT" && mkdir "$MNT/s" && yes main | head -c 65536 >"$MNT/s/x" && sync ||
+	fail "setup of the worktree volume failed"
+tlfs worktree add "$MNT/s" "$MNT/w" >/dev/null && yes work | head -c 65536 >"$MNT/w/x" && sync ||
+	fail "rewriting in the worktree failed"
+at=$(tlfs-test where "$MNT/w/x" | head -1)
+umount "$MNT" && flip $((at + 100)) && mount -t tlfs "$DISK" "$MNT" || fail "damaging the worktree copy failed"
+tlfs scrub "$MNT" >/tmp/scrub.out && fail "scrub missed the damaged worktree data"
+grep -q "damaged data: object .* of branch " /tmp/scrub.out || fail "worktree damage not listed"
+grep -q "damaged data: $MNT/s/x" /tmp/scrub.out && fail "damage in a worktree named as the source file"
+umount "$MNT" || fail "umount of the worktree volume failed"

@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <tlfs/format.h>
 #include <tlfs/ioctl.h>
 
 #include "tlfs-scrub.h"
@@ -21,7 +22,7 @@ static int match(const char *path, const struct stat *st, int type, struct FTW *
 	(void)type;
 	(void)ftw;
 	for (unsigned int i = 0; i < result.nbad; i++)
-		if (!found[i] && st->st_ino == result.bad[i].ino)
+		if (!found[i] && result.bad[i].branch == TLFS_MAIN_BRANCH && st->st_ino == result.bad[i].ino)
 			found[i] = strdup(path);
 	return 0;
 }
