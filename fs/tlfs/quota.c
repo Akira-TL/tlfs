@@ -269,12 +269,37 @@ static int charge_branch(struct tlfs_branch *br, int sign)
 	}
 }
 
+static void reset_usage(struct super_block *sb, int type)
+{
+	struct kqid qid = make_kqid(&init_user_ns, type, 0);
+
+	while (!dquot_get_next_id(sb, &qid)) {
+		struct dquot *dq = dqget(sb, qid);
+		qid_t next = from_kqid(&init_user_ns, qid) + 1;
+
+		if (!IS_ERR_OR_NULL(dq)) {
+			spin_lock(&dq->dq_dqb_lock);
+			dq->dq_dqb.dqb_curinodes = 0;
+			dq->dq_dqb.dqb_curspace = 0;
+			spin_unlock(&dq->dq_dqb_lock);
+			dquot_mark_dquot_dirty(dq);
+			dqput(dq);
+		}
+		if (!next)
+			break;
+		qid = make_kqid(&init_user_ns, type, next);
+	}
+}
+
 static int count_usage(struct tlfs_fs *fs)
 {
 	struct tlfs_branch *br;
 	unsigned long id;
-	int err = 0;
+	int type, err = 0;
 
+	for (type = 0; type < MAXQUOTAS; type++)
+		if (sb_has_quota_active(fs->sb, type))
+			reset_usage(fs->sb, type);
 	xa_for_each(&fs->branches, id, br)
 		if (!err)
 			err = charge_branch(br, 1);
