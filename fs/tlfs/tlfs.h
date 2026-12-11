@@ -709,6 +709,7 @@ ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, siz
 void tlfs_quota_setup(struct super_block *sb);
 int tlfs_quota_on_mount(struct tlfs_fs *fs, unsigned int types);
 void tlfs_quota_off(struct tlfs_fs *fs);
+void tlfs_statfs_project(struct inode *inode, struct kstatfs *buf);
 int tlfs_quota_branch(struct tlfs_branch *br, bool add);
 long tlfs_merge_ioctl(struct file *file, struct tlfs_merge_arg __user *uarg);
 long tlfs_worktree_ioctl(struct file *file, struct tlfs_worktree_arg __user *uarg);

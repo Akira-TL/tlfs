@@ -107,6 +107,7 @@ static int tlfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_files = atomic64_read(&fs->totals[TLFS_TALLY_INODES]) + buf->f_ffree;
 	buf->f_namelen = TLFS_NAME_LEN;
 	buf->f_fsid = u64_to_fsid(huge_encode_dev(sb->s_bdev->bd_dev));
+	tlfs_statfs_project(d_inode(dentry), buf);
 	return 0;
 }
 

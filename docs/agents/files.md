@@ -79,7 +79,7 @@
   - 写数据弄脏空洞页时每块预留一块（超额报 `EDQUOT`），写回完成撤销“待写回”时释放预留；挂区段时记入、换下旧区段（进历史或释放）时扣除；预分配先按洞的块数检查再分配；新建 inode 计入（超额则新建失败，失败时先 `dquot_drop` 放掉配额项引用再打 `S_NOQUOTA`，同 ext4：`dquot_drop` 对 `S_NOQUOTA` 的 inode 不做事，否则引用泄漏、卸载时 `dquot_disable` 一直等）；删除时扣除 inode 与块数（保留为历史的文件块数也扣掉，inode 自己记录的块数不变）；改属主、属组用 `dquot_transfer`，改项目号（`FS_IOC_FSSETXATTR` 的 `fsx_projid`）转移项目配额。
   - 开分支时把新分支里各文件的当前用量加到属主名下（不因超额失败），删分支时扣回。
   - 同步与提交前用 `dquot_writeback_dquots` 写回脏的配额项，不在持有树锁的事务里写配额文件。
-- 项目号：存在 inode 条目的 `projid` 字段；目录带 `FS_PROJINHERIT_FL` 时其中新建的对象继承项目号与这个标志。`fsck.tlfs` 接受系统 inode（链接数为 1、不被目录项引用的普通文件）。
+- 项目号：存在 inode 条目的 `projid` 字段；目录带 `FS_PROJINHERIT_FL` 时其中新建的对象继承项目号与这个标志。对带这个标志的目录做 `statfs` 且项目限额已开启时，块数、可用块数、inode 数按这个项目的限额与用量收紧（软、硬限额取非零的较小者），同 ext4 的 `ext4_statfs_project`，`df 目录` 因此显示项目的空间。`fsck.tlfs` 接受系统 inode（链接数为 1、不被目录项引用的普通文件）。
 
 ## 访问控制
 

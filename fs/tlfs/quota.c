@@ -2,6 +2,7 @@
 #include <linux/buffer_head.h>
 #include <linux/quotaops.h>
 #include <linux/slab.h>
+#include <linux/statfs.h>
 
 #include "tlfs.h"
 
@@ -355,4 +356,38 @@ void tlfs_quota_off(struct tlfs_fs *fs)
 {
 	if (sb_any_quota_loaded(fs->sb))
 		dquot_disable(fs->sb, -1, DQUOT_USAGE_ENABLED | DQUOT_LIMITS_ENABLED);
+}
+
+static u64 left(u64 limit, u64 used)
+{
+	return limit > used ? limit - used : 0;
+}
+
+void tlfs_statfs_project(struct inode *inode, struct kstatfs *buf)
+{
+	struct super_block *sb = inode->i_sb;
+	struct dquot *dq;
+	u64 limit;
+
+	if (!(TLFS_I(inode)->flags & FS_PROJINHERIT_FL) || !sb_has_quota_limits_enabled(sb, PRJQUOTA))
+		return;
+	dq = dqget(sb, make_kqid_projid(make_kprojid(&init_user_ns, TLFS_I(inode)->projid)));
+	if (IS_ERR_OR_NULL(dq))
+		return;
+	spin_lock(&dq->dq_dqb_lock);
+	limit = min_not_zero(dq->dq_dqb.dqb_bsoftlimit, dq->dq_dqb.dqb_bhardlimit) >> TLFS_BLOCK_SHIFT;
+	if (limit) {
+		u64 free = left(limit, (dq->dq_dqb.dqb_curspace + dq->dq_dqb.dqb_rsvspace) >> TLFS_BLOCK_SHIFT);
+
+		buf->f_blocks = min(buf->f_blocks, limit);
+		buf->f_bfree = min(buf->f_bfree, free);
+		buf->f_bavail = min(buf->f_bavail, free);
+	}
+	limit = min_not_zero(dq->dq_dqb.dqb_isoftlimit, dq->dq_dqb.dqb_ihardlimit);
+	if (limit) {
+		buf->f_files = min(buf->f_files, limit);
+		buf->f_ffree = min(buf->f_ffree, left(limit, dq->dq_dqb.dqb_curinodes));
+	}
+	spin_unlock(&dq->dq_dqb_lock);
+	dqput(dq);
 }
