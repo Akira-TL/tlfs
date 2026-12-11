@@ -782,6 +782,15 @@ void tlfs_evict_inode(struct inode *inode)
 	fscrypt_put_encryption_info(inode);
 }
 
+static void copy_attr(struct mnt_idmap *idmap, struct inode *inode, struct iattr *attr)
+{
+	bool owner = i_uid_needs_update(idmap, attr, inode);
+
+	setattr_copy(idmap, inode, attr);
+	if (owner)
+		tlfs_policy_changed(TLFS_FS(inode->i_sb));
+}
+
 int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
@@ -818,13 +827,13 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 			return err;
 	}
 	if (!(attr->ia_valid & ATTR_MODE) || !rcu_access_pointer(TLFS_I(inode)->acl)) {
-		setattr_copy(idmap, inode, attr);
+		copy_attr(idmap, inode, attr);
 		return tlfs_update_inode(inode);
 	}
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err)
 		return err;
-	setattr_copy(idmap, inode, attr);
+	copy_attr(idmap, inode, attr);
 	err = tlfs_op_write_inode(&op, inode, false);
 	if (!err)
 		err = tlfs_op_acl_chmod(&op, inode);

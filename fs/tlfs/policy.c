@@ -10,6 +10,7 @@ struct hop {
 	u32 own;
 	u64 ino;
 	struct inode *mem;
+	bool same;
 };
 
 static u32 own_policy(u32 policy)
@@ -17,12 +18,19 @@ static u32 own_policy(u32 policy)
 	return policy & TLFS_POLICY_LOCAL ? policy : 0;
 }
 
+static u32 for_owner(u32 own, kuid_t owner, kuid_t uid)
+{
+	if (!(own & TLFS_POLICY_FORCE) || (own & TLFS_POLICY_FORCE_ALL) || uid_eq(owner, uid))
+		return own;
+	return own & ~TLFS_POLICY_FORCE;
+}
+
 static bool takes(u32 own, u32 up)
 {
 	return (own & TLFS_POLICY_FORCE) || (own && !(up & TLFS_POLICY_FORCE));
 }
 
-static int read_node(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u32 *own, u64 *parent)
+static int read_node(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u32 *own, u64 *parent, kuid_t *owner)
 {
 	struct tlfs_key key = { ino, TLFS_INODE_KEY, 0 };
 	struct tlfs_inode_item it;
@@ -35,6 +43,7 @@ static int read_node(struct tlfs_branch *br, struct tlfs_op *op, u64 ino, u32 *o
 	if (!err) {
 		*own = own_policy(le64_to_cpu(it.policy));
 		*parent = le64_to_cpu(it.parent);
+		*owner = make_kuid(&init_user_ns, le32_to_cpu(it.uid));
 	}
 	return err;
 }
@@ -54,6 +63,7 @@ static u32 resolve(struct inode *inode, struct tlfs_op *op, u64 *src)
 	u64 ino = inode->i_ino, up, top_src = 0, forced_src = 0, direct_src = 0;
 	struct hop path[POLICY_HOPS];
 	struct inode *mem = inode;
+	kuid_t uid = inode->i_uid, owner = uid;
 	unsigned int n = 0, depth;
 	bool hit, rcu = true;
 	u32 eff;
@@ -67,7 +77,7 @@ static u32 resolve(struct inode *inode, struct tlfs_op *op, u64 *src)
 	up = READ_ONCE(TLFS_I(inode)->parent);
 	for (depth = 0; depth < POLICY_DEPTH_MAX; depth++) {
 		if (n < POLICY_HOPS) {
-			path[n++] = (struct hop){ own, ino, mem };
+			path[n++] = (struct hop){ own, ino, mem, uid_eq(owner, uid) };
 		} else {
 			if ((own & TLFS_POLICY_FORCE) && !forced) {
 				forced = own;
@@ -83,11 +93,12 @@ static u32 resolve(struct inode *inode, struct tlfs_op *op, u64 *src)
 		ino = up;
 		mem = rcu ? tlfs_ilookup_rcu(br, ino) : NULL;
 		if (mem) {
+			owner = mem->i_uid;
 			top = cached(mem, gen, &hit);
-			if (hit && !src)
+			if (hit && !src && uid_eq(owner, uid))
 				break;
 			top = 0;
-			own = own_policy(READ_ONCE(TLFS_I(mem)->policy));
+			own = for_owner(own_policy(READ_ONCE(TLFS_I(mem)->policy)), owner, uid);
 			up = READ_ONCE(TLFS_I(mem)->parent);
 			continue;
 		}
@@ -95,8 +106,9 @@ static u32 resolve(struct inode *inode, struct tlfs_op *op, u64 *src)
 			rcu_read_unlock();
 			rcu = false;
 		}
-		if (read_node(br, op, ino, &own, &up))
+		if (read_node(br, op, ino, &own, &up, &owner))
 			break;
+		own = for_owner(own, owner, uid);
 	}
 	if (forced) {
 		top = forced;
@@ -110,7 +122,7 @@ static u32 resolve(struct inode *inode, struct tlfs_op *op, u64 *src)
 			top = path[n].own;
 			top_src = path[n].ino;
 		}
-		if (path[n].mem && (rcu || !n))
+		if (path[n].mem && path[n].same && (rcu || !n))
 			WRITE_ONCE(TLFS_I(path[n].mem)->policy_cache, (u64)gen << 32 | top);
 	}
 	if (rcu)
@@ -178,7 +190,7 @@ int tlfs_op_set_nocow(struct tlfs_op *op, struct inode *inode, bool on)
 	if (on) {
 		tier = (own & TLFS_POLICY_LOCAL ? own : effective) & TLFS_POLICY_TIER;
 		ti->policy = (tier ?: TLFS_POLICY_NO_HISTORY) | TLFS_POLICY_IN_PLACE_BIT | TLFS_POLICY_LOCAL |
-			     TLFS_POLICY_PINNED | (own & TLFS_POLICY_FORCE);
+			     TLFS_POLICY_PINNED | (own & (TLFS_POLICY_FORCE | TLFS_POLICY_FORCE_ALL));
 	} else {
 		ti->policy = own & TLFS_POLICY_IN_PLACE_BIT ? TLFS_POLICY_PINNED : own;
 		tlfs_policy_changed(op->fs);
@@ -220,6 +232,7 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
 	bool inherit = arg->flags & TLFS_POLICY_INHERIT, forced = arg->flags & TLFS_POLICY_RECURSIVE;
 	bool in_place = arg->flags & TLFS_POLICY_SET_IN_PLACE, compress = arg->flags & TLFS_POLICY_SET_COMPRESS;
+	u32 forced_all = 0;
 	int err;
 
 	if (arg->tier > TLFS_POLICY_VOLATILE ||
@@ -240,8 +253,10 @@ static int set_policy(struct file *file, const struct tlfs_policy_arg *arg)
 	if (err)
 		return err;
 	tlfs_set_feature(fs, &fs->super.feature_compat, TLFS_FEATURE_COMPAT_POLICY);
+	if (forced && capable_wrt_inode_uidgid(file_mnt_idmap(file), inode, CAP_FOWNER))
+		forced_all = TLFS_POLICY_FORCE_ALL;
 	err = store(inode, TLFS_POLICY_PINNED | (inherit ? 0 : arg->tier | TLFS_POLICY_LOCAL) |
-			   (forced ? TLFS_POLICY_FORCE : 0) | (in_place ? TLFS_POLICY_IN_PLACE_BIT : 0) |
+			   (forced ? TLFS_POLICY_FORCE | forced_all : 0) | (in_place ? TLFS_POLICY_IN_PLACE_BIT : 0) |
 			   (compress ? TLFS_POLICY_COMPRESS_BIT : 0));
 	mnt_drop_write_file(file);
 	return err;

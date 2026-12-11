@@ -59,6 +59,21 @@ expect_eq "$(tlfs policy t/a/b)" "no-history set-here" "the direct setting retur
 tlfs policy inherit t/a/b || fail "clearing t/a/b again failed"
 check "switching a directory"
 
+as() { u=$1; shift; tlfs-test as "$u" "$@"; }
+mkdir -p P/Q && touch P/m P/o P/Q/mq P/Q/oq && chown 1000 P P/m P/Q/mq && chown 1001 P/o P/Q P/Q/oq ||
+	fail "setup of P failed"
+as 1001 tlfs policy full P/o && as 1000 tlfs policy -R no-history P || fail "forcing as the owner of P failed"
+expect_eq "$(tlfs policy P/m)" "no-history from /mnt/P forced" "the owner's file follows the force"
+expect_eq "$(tlfs policy P/Q/mq)" "no-history from /mnt/P forced" "the owner's file below another user's directory"
+expect_eq "$(tlfs policy P/Q/oq)" "no-history from /mnt/P" "another user's file only inherits the setting"
+expect_eq "$(tlfs policy P/o)" "full set-here" "another user's own setting stays"
+as 1001 tlfs policy full P/Q/oq || fail "another user setting back their file failed"
+expect_eq "$(tlfs policy P/Q/oq)" "full set-here" "another user set their file back"
+chown 1000 P/Q/oq && expect_eq "$(tlfs policy P/Q/oq)" "no-history from /mnt/P forced" "the force after a chown"
+tlfs policy -R no-history P && expect_eq "$(tlfs policy P/o)" "no-history from /mnt/P forced" "an admin force" ||
+	fail "forcing P as root failed"
+check "forcing only the owner's objects"
+
 mkdir raw && tlfs-test flags raw 0x00800000 || fail "setting no-copy-on-write on raw failed"
 expect_eq "$(tlfs policy raw)" "no-history set-here in-place" "policy shown for a no-copy-on-write directory"
 dd if=/dev/urandom of=raw/img bs=1M count=4 2>/dev/null && sync || fail "writing raw/img failed"
