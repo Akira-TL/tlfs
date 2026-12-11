@@ -300,6 +300,7 @@ int tlfs_quota_on_mount(struct tlfs_fs *fs, unsigned int types)
 
 	if (!types)
 		return 0;
+	sb_dqopt(sb)->flags |= DQUOT_QUOTA_SYS_FILE;
 	for (type = 0; !err && type < MAXQUOTAS; type++) {
 		struct inode *inode;
 
