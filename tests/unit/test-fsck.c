@@ -343,6 +343,27 @@ static int add_extent_to_dir(struct image *img)
 	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &ext, sizeof(ext), false);
 }
 
+static int add_huge_extent(struct image *img)
+{
+	u64 blocks = 1ULL << 40;
+	struct tlfs_key key = { TLFS_ROOT_INO, TLFS_EXTENT_KEY, blocks - 1 };
+	struct tlfs_extent ext = { cpu_to_le64(img->data_start), cpu_to_le64(blocks), 0 };
+
+	return tlfs_tree_put(&image_tx_ops, img, img->generation, &img->main, &key, &ext, sizeof(ext), false);
+}
+
+static void test_huge_extent(void)
+{
+	char path[600], args[700], out[4096];
+
+	snprintf(path, sizeof(path), "%s/huge-extent.img", dir);
+	copy_base(path);
+	edit_main(path, add_huge_extent);
+	snprintf(args, sizeof(args), "-c %s", path);
+	CHECK(run_fsck(args, out, sizeof(out)) == 4 && strstr(out, "extent outside the data area"),
+	      "huge extent with -c:\n%s", out);
+}
+
 static int add_unlinked_inode(struct image *img)
 {
 	struct tlfs_key key = { 999, TLFS_INODE_KEY, 0 };
@@ -383,6 +404,7 @@ int main(int argc, char **argv)
 	test_namespace("extent", add_extent_to_dir, "inode 256: extents on something that is not a regular file");
 	test_namespace("orphan", add_unlinked_inode, "inode 999: unlinked inode without an orphan record");
 	test_namespace("count", add_unlinked_inode, "branch counts 1 inode(s), found 2");
+	test_huge_extent();
 	test_repaired("misplaced", misplace_root_inode, "inode 256: inode item at a wrong key offset");
 	test_repaired("lineage", detach_root_lineage, "inode 256: versions recorded without their lineage");
 	test_repaired("inline", add_inline_file_without_data, "inode 999: inline data disagrees with the inode state");

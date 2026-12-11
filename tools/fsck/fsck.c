@@ -515,7 +515,8 @@ static void verify_data(struct checker *c, u64 bnr, u64 count, u64 flags)
 {
 	u8 block[TLFS_BLOCK_SIZE];
 
-	if (!c->check_data || (flags & TLFS_EXTENT_UNWRITTEN))
+	if (!c->check_data || (flags & TLFS_EXTENT_UNWRITTEN) || bnr < c->data_start || bnr >= c->total ||
+	    count > c->total - bnr)
 		return;
 	for (u64 b = bnr; b < bnr + count; b++) {
 		struct tlfs_key key = { TLFS_CSUM_OBJECTID, TLFS_CSUM_KEY, b & ~(u64)(TLFS_CSUM_PER_ITEM - 1) };
