@@ -701,6 +701,15 @@ static int tlfs_init_fs_context(struct fs_context *fc)
 	if (!opts)
 		return -ENOMEM;
 	opts->auto_policy = true;
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE) {
+		struct tlfs_fs *fs = TLFS_FS(fc->root->d_sb);
+
+		*opts = (struct tlfs_mount_opts){
+			.discard = fs->discard, .allow_volatile = READ_ONCE(fs->allow_volatile),
+			.auto_policy = READ_ONCE(fs->auto_policy), .norecovery = fs->norecovery,
+			.allow_in_place = READ_ONCE(fs->allow_in_place), .commit_secs = fs->commit_secs,
+		};
+	}
 	fc->fs_private = opts;
 	fc->ops = &tlfs_context_ops;
 	return 0;
