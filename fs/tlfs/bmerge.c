@@ -69,8 +69,12 @@ static int note_change(void *arg, const struct tlfs_key *key, const void *a, u16
 	case TLFS_EXTENT_KEY:
 		if (a && b && bsize == asize && !tlfs_extent_problem(key, a, asize) && tlfs_same_extent(a, b, asize))
 			return 0;
-		fallthrough;
+		bits = CHANGED_DATA;
+		break;
 	case TLFS_INLINE_KEY:
+		if (key->offset == TLFS_INLINE_BORN)
+			return 0;
+		fallthrough;
 	case TLFS_XATTR_KEY:
 	case TLFS_ACL_KEY:
 		bits = CHANGED_DATA;
