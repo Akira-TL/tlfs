@@ -167,6 +167,13 @@ static struct dentry *tlfs_lookup(struct inode *dir, struct dentry *dentry, unsi
 		inode = tlfs_iget_br(TLFS_BR(dir), e.ino);
 	else if (err != -ENOENT)
 		inode = ERR_PTR(err);
+	if (!IS_ERR_OR_NULL(inode) && !inode->i_nlink) {
+		tlfs_err(dir->i_sb, "inode %llu: named in directory %llu but has no links", (u64)inode->i_ino,
+			 (u64)dir->i_ino);
+		make_bad_inode(inode);
+		iput(inode);
+		inode = ERR_PTR(-EUCLEAN);
+	}
 	if (!IS_ERR_OR_NULL(inode) && TLFS_I(inode)->worktree)
 		inode = tlfs_worktree_enter(inode);
 	return d_splice_alias(inode, dentry);
