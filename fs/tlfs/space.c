@@ -933,31 +933,64 @@ static bool trimmable(const struct rc_page *rp, u32 i)
 	return usable(rp, i) && !test_bit(i, rp->logged);
 }
 
+static int reserve_range(struct tlfs_fs *fs, u64 first, u64 count, bool set)
+{
+	int err = 0;
+
+	while (count) {
+		u32 i, n;
+		struct rc_page *rp = page_of(fs, first, &i, &err);
+
+		if (!rp)
+			return err;
+		n = min_t(u64, count, PER - i);
+		if (set) {
+			bitmap_set(rp->reserved, i, n);
+		} else {
+			bitmap_clear(rp->reserved, i, n);
+			opened(fs, first / PER);
+		}
+		first += n;
+		count -= n;
+	}
+	return 0;
+}
+
+static u64 free_run_end(struct tlfs_fs *fs, u64 b, u64 end, int *err)
+{
+	while (b < end) {
+		u32 i;
+		struct rc_page *rp = page_of(fs, b, &i, err);
+
+		if (!rp)
+			break;
+		while (b < end && i < PER && trimmable(rp, i)) {
+			b++;
+			i++;
+		}
+		if (i < PER)
+			break;
+	}
+	return b;
+}
+
 static int claim_runs(struct tlfs_fs *fs, u64 *b, u64 end, u64 minlen, struct trim_run *runs, unsigned int *n)
 {
-	struct rc_page *rp;
+	u64 page = *b / PER;
 	int err = 0;
-	u32 i;
 
 	*n = 0;
 	mutex_lock(&fs->alloc_lock);
-	rp = page_of(fs, *b, &i, &err);
-	while (rp && *b < end && i < PER && *n < TRIM_RUNS) {
+	while (!err && *b < end && *b / PER == page && *n < TRIM_RUNS) {
 		u64 first = *b;
-		u32 at = i;
 
-		while (*b < end && i < PER && trimmable(rp, i)) {
-			(*b)++;
-			i++;
-		}
-		if (*b - first >= minlen) {
-			bitmap_set(rp->reserved, at, *b - first);
+		*b = free_run_end(fs, first, end, &err);
+		if (!err && *b - first >= minlen) {
 			runs[(*n)++] = (struct trim_run){ first, *b - first };
+			err = reserve_range(fs, first, *b - first, true);
 		}
-		if (*b < end && i < PER && *b == first) {
+		if (*b == first)
 			(*b)++;
-			i++;
-		}
 	}
 	mutex_unlock(&fs->alloc_lock);
 	return err;
@@ -966,14 +999,10 @@ static int claim_runs(struct tlfs_fs *fs, u64 *b, u64 end, u64 minlen, struct tr
 static void release_runs(struct tlfs_fs *fs, const struct trim_run *runs, unsigned int n)
 {
 	unsigned int k;
-	int err = 0;
-	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	for (k = 0; k < n; k++) {
-		bitmap_clear(page_of(fs, runs[k].first, &i, &err)->reserved, i, runs[k].count);
-		opened(fs, runs[k].first / PER);
-	}
+	for (k = 0; k < n; k++)
+		reserve_range(fs, runs[k].first, runs[k].count, false);
 	mutex_unlock(&fs->alloc_lock);
 }
 

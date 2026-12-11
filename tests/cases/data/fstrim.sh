@@ -13,6 +13,10 @@ fstrim -o 1099511627776 "$MNT" 2>/dev/null && fail "accepted a start beyond the 
 cmp "$MNT/keep" /tmp/keep || fail "data after fstrim"
 expect_eq "$(tlfs cat -v 1 "$MNT/v")" "one" "an old version after fstrim"
 expect_eq "$(cat "$MNT/v")" "two" "the latest version after fstrim"
+dd if=/dev/urandom of="$MNT/big" bs=1M count=32 2>/dev/null && sync && rm "$MNT/big" && sync || fail "big file"
+out=$(fstrim -v -m 16777216 "$MNT") || fail "fstrim with a large minimum failed"
+bytes=$(echo "$out" | largest)
+[ "$bytes" -ge 33554432 ] || fail "a minimum above one refcount page trimmed only $bytes bytes: $out"
 dd if=/dev/urandom of="$MNT/again" bs=1M count=16 2>/dev/null && sync || fail "writing after fstrim failed"
 umount "$MNT" && fsck.tlfs "$DISK" >/tmp/fsck.out || { cat /tmp/fsck.out; fail "fsck after fstrim"; }
 mount -t tlfs -o ro "$DISK" "$MNT" || fail "read-only mount failed"
