@@ -1589,6 +1589,12 @@ static void finish(struct checker *c)
 		close(c->fd);
 }
 
+static void release_device(struct checker *c)
+{
+	close(c->fd);
+	c->fd = -1;
+}
+
 static bool rebuild(struct checker *c, const char *path)
 {
 	if (!c->repair || c->problems == c->fixed)
@@ -1597,6 +1603,7 @@ static bool rebuild(struct checker *c, const char *path)
 		printf("mount the volume once to replay the pending log, then repair again\n");
 		return false;
 	}
+	release_device(c);
 	return !repair_derived(path, &c->sp, &c->backrefs, c->counts, c->ncounts);
 }
 
@@ -1686,6 +1693,7 @@ int main(int argc, char **argv)
 			    !c.log_pending && round < 3;
 	     round++) {
 		done = c.fixed + c.fixes.n;
+		release_device(&c);
 		if (c.fixes.n && repair_namespace(path, &c.fixes))
 			break;
 		finish(&c);
