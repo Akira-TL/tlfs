@@ -394,8 +394,15 @@ static int load_source(struct plan *p, struct source *src)
 	u32 i;
 	int err = 0;
 
-	down_read(&br->tree.lock);
+	down_write(&br->tree.lock);
 	p->merged = tlfs_root_snapshot(&br->tree.root);
+	err = tlfs_ref_node(p->src.fs, p->merged.bnr, 1);
+	downgrade_write(&br->tree.lock);
+	if (err) {
+		up_read(&br->tree.lock);
+		p->merged.bnr = 0;
+		return err;
+	}
 	raw = (struct tlfs_view){ p->src.fs, p->merged };
 	for (i = 0; !err && i < p->nacts; i++) {
 		const struct action *a = &p->acts[i];
@@ -570,10 +577,8 @@ static int advance_base(struct plan *p)
 	struct tlfs_branch *child = p->child;
 	struct tlfs_fs *fs = child->fs;
 	struct tlfs_root old = child->base;
-	int err = tlfs_ref_node(fs, p->merged.bnr, 1);
+	int err = old.bnr ? tlfs_tree_drop(&tlfs_tx_ops, fs, &old) : 0;
 
-	if (!err && old.bnr)
-		err = tlfs_tree_drop(&tlfs_tx_ops, fs, &old);
 	if (err) {
 		tlfs_abort(fs, err);
 		return err;
@@ -582,6 +587,15 @@ static int advance_base(struct plan *p)
 	child->fresh = true;
 	fs->changed = true;
 	return 0;
+}
+
+static int release_merged(struct plan *p, int err)
+{
+	int drop = tlfs_tree_drop(&tlfs_tx_ops, p->src.fs, &p->merged);
+
+	if (drop)
+		tlfs_abort(p->src.fs, drop);
+	return err ?: drop;
 }
 
 static char *read_text(struct super_block *sb, const struct tlfs_runs *r)
@@ -738,6 +752,8 @@ static int apply_merge(struct plan *p, struct mnt_idmap *idmap)
 		err = tlfs_op_leave(&op, err);
 		if (!err && p->child)
 			err = advance_base(p);
+		else if (p->merged.bnr)
+			err = release_merged(p, err);
 		tlfs_tx_end(fs);
 	}
 	for (i = 0; !err && i < p->nacts; i++)
