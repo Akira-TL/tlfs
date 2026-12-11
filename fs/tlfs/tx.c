@@ -331,7 +331,6 @@ static int commit(struct tlfs_fs *fs)
 	int err;
 
 	xa_init(&w.nodes);
-	mutex_lock(&fs->commit_mutex);
 	err = freeze(fs, &w);
 	if (err > 0)
 		err = write_out(fs, &w);
@@ -339,16 +338,20 @@ static int commit(struct tlfs_fs *fs)
 		finish_writeout(fs, &w, err);
 	else
 		release_writeout(&w);
-	mutex_unlock(&fs->commit_mutex);
 	return err;
 }
 
 int tlfs_commit(struct tlfs_fs *fs)
 {
-	u64 start = TLFS_TRACE_START(tlfs_commit);
-	int err = commit(fs);
+	u64 target = READ_ONCE(fs->generation), start = TLFS_TRACE_START(tlfs_commit);
+	int err = 0;
 
-	trace_tlfs_commit(fs->sb->s_dev, fs->generation, err, start);
+	mutex_lock(&fs->commit_mutex);
+	if (READ_ONCE(fs->committed) < target) {
+		err = commit(fs);
+		trace_tlfs_commit(fs->sb->s_dev, fs->generation, err, start);
+	}
+	mutex_unlock(&fs->commit_mutex);
 	return err;
 }
 
