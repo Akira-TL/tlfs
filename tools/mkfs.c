@@ -271,24 +271,25 @@ static int parse_args(int argc, char **argv, struct options *o)
 {
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
+		unsigned long long n;
 
-		if (!strcmp(a, "-L") && i + 1 < argc)
-			o->label = argv[++i];
-		else if (!strcmp(a, "-s") && i + 1 < argc)
-			o->size = strtoull(argv[++i], NULL, 0);
-		else if (!strcmp(a, "-l") && i + 1 < argc && bad_lines_max(argv[++i], &o->lines_max))
-			return -1;
-		else if (!strcmp(a, "-b") && i + 1 < argc && strtoul(argv[++i], NULL, 0) != TLFS_BLOCK_SIZE)
-			return -1;
-		else if (!strcmp(a, "-f") || !strcmp(a, "-F"))
+		if (!strcmp(a, "-f") || !strcmp(a, "-F"))
 			o->force = true;
 		else if (!strcmp(a, "-K"))
 			o->keep = true;
-		else if (a[0] == '-')
+		else if (!strcmp(a, "-q"))
 			continue;
-		else if (!o->path)
+		else if (a[0] != '-' && !o->path)
 			o->path = a;
-		else
+		else if (a[0] != '-' || ++i == argc)
+			return -1;
+		else if (!strcmp(a, "-L"))
+			o->label = argv[i];
+		else if (!strcmp(a, "-s") && !parse_number(argv[i], &n) && n)
+			o->size = n;
+		else if (!strcmp(a, "-l") && !bad_lines_max(argv[i], &o->lines_max))
+			continue;
+		else if (strcmp(a, "-b") || parse_number(argv[i], &n) || n != TLFS_BLOCK_SIZE)
 			return -1;
 	}
 	return o->path ? 0 : -1;
@@ -317,7 +318,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	path = o.path;
-	fd = open(path, O_RDWR);
+	fd = open_device(path, O_RDWR);
 	if (fd < 0) {
 		perror(path);
 		return 1;
@@ -338,13 +339,13 @@ int main(int argc, char **argv)
 	}
 	if (o.size)
 		bytes = o.size;
-	if (!o.keep)
-		discard_device(fd, bytes);
 	plan(&l, bytes);
 	if (l.total < MIN_BLOCKS || META_END(&l) > l.total) {
 		fprintf(stderr, "mkfs.tlfs: %s is too small\n", path);
 		return 1;
 	}
+	if (!o.keep)
+		discard_device(fd, bytes);
 	err = wipe_signatures(fd);
 	if (!err)
 		err = write_refcounts(fd, &l);

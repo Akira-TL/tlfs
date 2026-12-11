@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <fcntl.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "disk.h"
 
 int open_device(const char *path, int flags)
 {
-	int fd = open(path, flags);
+	struct stat st;
+	int fd;
+
+	if ((flags & O_ACCMODE) != O_RDONLY && !stat(path, &st) && S_ISBLK(st.st_mode))
+		flags |= O_EXCL;
+	fd = open(path, flags);
 
 	if (fd >= 0)
 		posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
