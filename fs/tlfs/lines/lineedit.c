@@ -338,7 +338,7 @@ static int edit_prepare(struct tlfs_fs *fs, struct tlfs_edit_job *f)
 	err = tlfs_may_rewrite(inode);
 	if (err)
 		return err;
-	if (tlfs_no_history(inode))
+	if (tlfs_no_history(inode) || tlfs_lines_off(inode))
 		return -EOPNOTSUPP;
 	err = tlfs_version_seal(inode);
 	if (!err)

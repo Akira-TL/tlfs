@@ -62,6 +62,17 @@ static int read_value(const struct xattr_handler *handler, struct inode *inode, 
 	return value_len;
 }
 
+static bool lines_value(const char *v, size_t n, bool *on)
+{
+	if (n == 1 && (*v == '0' || *v == '1'))
+		*on = *v == '1';
+	else if ((n == 2 && !memcmp(v, "on", 2)) || (n == 3 && !memcmp(v, "off", 3)))
+		*on = n == 2;
+	else
+		return false;
+	return true;
+}
+
 static int xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode,
 		     const char *name, void *buffer, size_t size)
 {
@@ -118,7 +129,7 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	struct tlfs_key key = part_key(inode->i_ino, hash, 0);
 	u8 head[HEAD_ROOM];
 	struct tlfs_op op;
-	bool exists;
+	bool exists, on;
 	u16 got;
 	int err;
 
@@ -129,6 +140,8 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	}
 	if (len == 0 || size > XATTR_SIZE_MAX)
 		return len ? -E2BIG : -EINVAL;
+	if (index == TLFS_XATTR_USER && !strcmp(name, TLFS_LINES_XATTR) && value && !lines_value(value, size, &on))
+		return -EINVAL;
 	down_write(&TLFS_I(inode)->xattr_sem);
 	err = tlfs_op_begin(TLFS_BR(inode), &op);
 	if (err) {
@@ -238,6 +251,18 @@ static const struct xattr_handler security_handler = {
 const struct xattr_handler * const tlfs_xattr_handlers[] = {
 	&user_handler, &trusted_handler, &security_handler, NULL,
 };
+
+bool tlfs_lines_off(struct inode *inode)
+{
+	char v[4];
+	ssize_t n;
+	bool on;
+
+	down_read(&TLFS_I(inode)->xattr_sem);
+	n = read_value(&user_handler, inode, TLFS_LINES_XATTR, v, sizeof(v));
+	up_read(&TLFS_I(inode)->xattr_sem);
+	return n > 0 && lines_value(v, n, &on) && !on;
+}
 
 const u8 tlfs_side_item_types[TLFS_SIDE_TYPES] = { TLFS_XATTR_KEY, TLFS_VERITY_KEY, TLFS_VERITY_DESC_KEY };
 

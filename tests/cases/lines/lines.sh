@@ -44,6 +44,18 @@ expect_eq "$(tlfs cat -v 1 l | head -1 | wc -c)" "3001" "line of 3000 bytes"
 expect_eq "$(tlfs cat -v 2 l | tail -1)" "shorter" "second version with a long line"
 check "special files"
 
+last() { tlfs log "$1" | tail -1 | awk '{ print $2 }'; }
+seq 1 50 | sed 's/^/n/' >nl && tlfs-test setxattr nl user.tlfs.lines 0 || fail "turning line records off failed"
+tlfs-test setxattr nl user.tlfs.lines maybe 2>/dev/null && fail "an unknown value of user.tlfs.lines was accepted"
+echo n51 >>nl && settle && echo n52 >>nl && settle && sleep 3 || fail "saving nl failed"
+expect_eq "$(tlfs log nl | grep -c ' lines$')" "0" "no line records with user.tlfs.lines=0"
+echo X >/tmp/x && tlfs edit nl "$(last nl)" 1 1 /tmp/x 2>/tmp/err && fail "a line edit with line records off"
+grep -q "Operation not supported" /tmp/err || fail "line edit refused with: $(cat /tmp/err)"
+tlfs-test rmxattr nl user.tlfs.lines && echo n53 >>nl && settle && sleep 3 || fail "turning line records on failed"
+[ "$(tlfs log nl | grep -c ' lines$')" -gt 0 ] || fail "no line records after removing user.tlfs.lines"
+tlfs edit nl "$(last nl)" 1 1 /tmp/x >/dev/null && expect_eq "$(head -1 nl)" "X" "a line edit after turning back on"
+check "user.tlfs.lines"
+
 cd / && umount "$MNT" && mount -t tlfs "$DISK" "$MNT" || fail "remount failed"
 tlfs cat -v 7 "$MNT/code.c" | cmp - /tmp/v7 || fail "version 7 after remount"
 umount "$MNT" || fail "umount failed"

@@ -31,6 +31,7 @@ struct file_kattr;
 
 #define TLFS_COMMIT_SECS 5
 #define TLFS_RECENT_GROUPS 256
+#define TLFS_LINES_XATTR "tlfs.lines"
 #define TLFS_ZEROOUT_BLOCKS 8
 
 enum {
@@ -802,6 +803,7 @@ int tlfs_view_link(const struct tlfs_view *v, u64 ino, u64 len, char **out);
 typedef int (*tlfs_xattr_fn)(void *arg, const char *name, const void *value, u32 len);
 int tlfs_view_xattrs(const struct tlfs_view *v, u64 ino, tlfs_xattr_fn fn, void *arg);
 const char *tlfs_xattr_prefix(u8 index);
+bool tlfs_lines_off(struct inode *inode);
 bool tlfs_same_extent(const struct tlfs_zextent *x, const struct tlfs_zextent *y, u16 size);
 
 struct tlfs_stream {

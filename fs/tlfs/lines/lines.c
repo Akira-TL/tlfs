@@ -822,7 +822,7 @@ int tlfs_lines_convert_as(struct inode *inode, u64 from)
 	struct tlfs_line_state st;
 	int err;
 
-	if (!lineage || tlfs_no_history(inode) || IS_ENCRYPTED(inode))
+	if (!lineage || tlfs_no_history(inode) || IS_ENCRYPTED(inode) || tlfs_lines_off(inode))
 		return 0;
 	err = tlfs_line_state_read(TLFS_BR(inode), NULL, lineage, &st);
 	for (v = le64_to_cpu(st.converted) + 1; !err && v <= latest && converting(fs); v++)
