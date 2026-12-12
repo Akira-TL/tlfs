@@ -405,7 +405,7 @@ static unsigned long zero_ahead(struct iomap_ioend *ioend)
 	unsigned int ahead = READ_ONCE(TLFS_FS(inode->i_sb)->zeroout_blocks);
 	struct tlfs_ext x = { 0 };
 
-	if (from >= eof || !ahead)
+	if (from >= eof || !ahead || !tlfs_in_place(inode) || ti->versions)
 		return 0;
 	down_write(&ti->zero_sem);
 	if (!atomic_read(&inode->i_dio_count) && !tlfs_file_extent(inode, from, &x) && x.first <= from &&
