@@ -749,10 +749,24 @@ int tlfs_op_delete_evicted(struct tlfs_op *op)
 #define RELEASE_LEAF 8
 #define RELEASE_LEAVES 4
 
-static void owe_release(struct tlfs_op *op, u64 ino)
+static void owe_release(struct tlfs_op *op, u64 ino, unsigned long leaves)
 {
-	if (xa_insert(&op->fs->owed_groups, ino / RELEASE_LEAF, xa_mk_value(1), GFP_NOFS) != -EBUSY)
-		tlfs_debt(op->fs, RELEASE_LEAVES * tlfs_leaf_blocks(op->fs));
+	struct xarray *xa = &op->fs->owed_groups;
+	void *old = xa_load(xa, ino / RELEASE_LEAF);
+
+	for (;;) {
+		unsigned long had = old ? xa_to_value(old) : 0;
+		void *cur;
+
+		if (had >= leaves)
+			return;
+		cur = xa_cmpxchg(xa, ino / RELEASE_LEAF, old, xa_mk_value(leaves), GFP_NOFS);
+		if (cur == old || xa_is_err(cur)) {
+			tlfs_debt(op->fs, (leaves - had) * tlfs_leaf_blocks(op->fs));
+			return;
+		}
+		old = cur;
+	}
 }
 
 int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
@@ -768,7 +782,7 @@ int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
 	tlfs_delayed_forget(op->br, ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
 	op->changed = true;
-	owe_release(op, ino);
+	owe_release(op, ino, RELEASE_LEAVES);
 	return 0;
 }
 
@@ -789,7 +803,7 @@ static int defer_delete(struct tlfs_op *op, struct inode *inode)
 	tlfs_delayed_forget(op->br, inode->i_ino);
 	tlfs_dir_forget(op->br, inode->i_ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
-	owe_release(op, inode->i_ino);
+	owe_release(op, inode->i_ino, 1);
 	return 0;
 }
 

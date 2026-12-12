@@ -879,9 +879,12 @@ int tlfs_charge_room(struct tlfs_fs *fs, u64 blocks)
 
 bool tlfs_debt_full(struct tlfs_fs *fs, unsigned int times)
 {
-	s64 floor = fs->reserve_blocks / 4, debt = atomic64_read(&fs->debt);
+	s64 floor = fs->reserve_blocks / 4, debt = atomic64_read(&fs->debt), budget = DEBT_MAX;
+	s64 held = atomic64_read(&fs->may_use) + (s64)fs->reserve_blocks;
 
-	return debt > floor && debt > times * min_t(s64, floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 4, DEBT_MAX);
+	if ((s64)READ_ONCE(fs->free_blocks) <= 2 * held)
+		budget = min_t(s64, floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 4, DEBT_MAX);
+	return debt > floor && debt > times * budget;
 }
 
 void tlfs_debt(struct tlfs_fs *fs, u64 blocks)
