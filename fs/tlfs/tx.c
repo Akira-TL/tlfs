@@ -274,7 +274,7 @@ static int freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 			break;
 		up_write(&fs->commit_lock);
 	}
-	if (READ_ONCE(fs->shutdown) || fs->error || !fs->changed || READ_ONCE(fs->frozen)) {
+	if (READ_ONCE(fs->shutdown) || fs->error || (!fs->changed && !atomic64_read(&fs->debt)) || READ_ONCE(fs->frozen)) {
 		err = READ_ONCE(fs->shutdown) ? -EIO : fs->error ? -EROFS : 0;
 		up_write(&fs->commit_lock);
 		return err;
