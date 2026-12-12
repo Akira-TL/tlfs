@@ -677,21 +677,42 @@ void tlfs_clear_logged(struct tlfs_fs *fs)
 s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 {
 	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
-	s64 owed = DIV_ROUND_UP(dirty, TLFS_META_SHARE) + atomic64_read(&fs->meta_owed) + READ_ONCE(fs->meta_frozen);
 
-	return (s64)READ_ONCE(fs->free_blocks) - dirty - owed - atomic64_read(&fs->may_use) - (s64)fs->reserve_blocks;
-}
-
-void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks)
-{
-	atomic64_add(DIV_ROUND_UP(blocks, TLFS_META_SHARE), &fs->meta_owed);
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - atomic64_read(&fs->may_use) - (s64)fs->reserve_blocks;
 }
 
 #define DEBT_MAX ((128L << 20) / TLFS_BLOCK_SIZE)
+#define DATA_META_SPAN 64
 
 u64 tlfs_leaf_blocks(const struct tlfs_fs *fs)
 {
 	return 2 * (u64)fs->node_blocks;
+}
+
+static u64 data_meta(const struct tlfs_fs *fs, s64 blocks)
+{
+	return DIV_ROUND_UP((u64)max_t(s64, blocks, 0), DATA_META_SPAN) * tlfs_leaf_blocks(fs);
+}
+
+void tlfs_charge(struct tlfs_fs *fs, u64 blocks)
+{
+	s64 now = atomic64_add_return(blocks, &fs->charged);
+
+	atomic64_add(data_meta(fs, now) - data_meta(fs, now - blocks), &fs->may_use);
+}
+
+u64 tlfs_uncharge(struct tlfs_fs *fs, u64 blocks)
+{
+	s64 now = atomic64_sub_return(blocks, &fs->charged);
+
+	return data_meta(fs, now + blocks) - data_meta(fs, now);
+}
+
+int tlfs_charge_room(struct tlfs_fs *fs, u64 blocks)
+{
+	s64 need = data_meta(fs, blocks) + tlfs_leaf_blocks(fs) - (s64)fs->reserve_blocks / 2;
+
+	return tlfs_avail_after_commit(fs, need) < need ? -ENOSPC : 0;
 }
 
 bool tlfs_debt_full(struct tlfs_fs *fs)
@@ -775,7 +796,7 @@ s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)
 {
 	s64 avail = tlfs_avail_blocks(fs);
 
-	if (avail < need && (READ_ONCE(fs->pinned_count) || atomic64_read(&fs->meta_owed) || READ_ONCE(fs->meta_frozen))) {
+	if (avail < need && (READ_ONCE(fs->pinned_count) || atomic64_read(&fs->debt))) {
 		tlfs_commit(fs);
 		avail = tlfs_avail_blocks(fs);
 	}
@@ -936,7 +957,6 @@ int tlfs_space_freeze(struct tlfs_fs *fs, struct tlfs_writeout *w)
 	}
 	fs->retiring_count += fs->pinned_count;
 	fs->pinned_count = 0;
-	WRITE_ONCE(fs->meta_frozen, atomic64_xchg(&fs->meta_owed, 0));
 	err = prepare_intent(fs, w) ?: prepare_pages(fs, w);
 	mutex_unlock(&fs->alloc_lock);
 	return err;
@@ -1159,7 +1179,6 @@ void tlfs_space_retire(struct tlfs_fs *fs)
 	}
 	fs->free_blocks += fs->retiring_count;
 	fs->retiring_count = 0;
-	WRITE_ONCE(fs->meta_frozen, 0);
 	evict_clean(fs);
 	mutex_unlock(&fs->alloc_lock);
 }

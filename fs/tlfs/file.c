@@ -196,19 +196,51 @@ int tlfs_set_range(struct tlfs_op *op, struct inode *inode, u64 first, u64 end, 
 	return tlfs_set_ext(op, inode, first, end, bytenr ? &nx : NULL);
 }
 
+#define PEND_HOLE 1UL
+#define PEND_CHARGED 2UL
+
+static int pend_mark(struct xarray *xa, unsigned long index, unsigned long set, unsigned long clear,
+		     unsigned long *was)
+{
+	void *old = xa_load(xa, index);
+
+	for (;;) {
+		unsigned long v = old ? xa_to_value(old) : 0, nv = (v | set) & ~clear;
+		void *cur;
+
+		*was = v;
+		if (nv == v)
+			return 0;
+		cur = xa_cmpxchg(xa, index, old, nv ? xa_mk_value(nv) : NULL, GFP_NOFS);
+		if (xa_is_err(cur))
+			return xa_err(cur);
+		if (cur == old)
+			return 0;
+		old = cur;
+	}
+}
+
+static void lose_hole(struct inode *inode)
+{
+	atomic_long_dec(&TLFS_I(inode)->npending);
+	dquot_release_reservation_block(inode, 1);
+}
+
 static int pend(struct inode *inode, u64 first, u64 end)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
 
 	for (; first < end; first++) {
+		unsigned long was;
+		void *entry = xa_load(&ti->pending, first);
 		int err;
 
-		if (xa_load(&ti->pending, first))
+		if (entry && (xa_to_value(entry) & PEND_HOLE))
 			continue;
 		err = dquot_reserve_block(inode, 1);
 		if (err)
 			return err;
-		if (xa_insert(&ti->pending, first, xa_mk_value(1), GFP_NOFS)) {
+		if (pend_mark(&ti->pending, first, PEND_HOLE, 0, &was) || (was & PEND_HOLE)) {
 			dquot_release_reservation_block(inode, 1);
 			continue;
 		}
@@ -217,19 +249,74 @@ static int pend(struct inode *inode, u64 first, u64 end)
 	return 0;
 }
 
-void tlfs_unpend(struct inode *inode, u64 first, u64 end)
+static int charge(struct inode *inode, u64 first, u64 end)
 {
 	struct tlfs_inode *ti = TLFS_I(inode);
-	unsigned long index;
+	u64 fresh = 0;
+	int err = 0;
+
+	for (; !err && first < end; first++) {
+		unsigned long was;
+
+		err = pend_mark(&ti->pending, first, PEND_CHARGED, 0, &was);
+		if (!err && !(was & PEND_CHARGED))
+			fresh++;
+	}
+	if (fresh)
+		tlfs_charge(TLFS_FS(inode->i_sb), fresh);
+	return err;
+}
+
+static u64 take_charge(struct inode *inode, u64 first, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	unsigned long index, was;
+	u64 n = 0;
+	void *entry;
+
+	if (end <= first)
+		return 0;
+	xa_for_each_range(&ti->pending, index, entry, first, min_t(u64, end - 1, ULONG_MAX))
+		if ((xa_to_value(entry) & PEND_CHARGED) && !pend_mark(&ti->pending, index, 0, PEND_CHARGED, &was) &&
+		    (was & PEND_CHARGED))
+			n++;
+	return n ? tlfs_uncharge(TLFS_FS(inode->i_sb), n) : 0;
+}
+
+static void unpend_holes(struct inode *inode, u64 first, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	unsigned long index, was;
 	void *entry;
 
 	if (end <= first)
 		return;
 	xa_for_each_range(&ti->pending, index, entry, first, min_t(u64, end - 1, ULONG_MAX))
-		if (xa_erase(&ti->pending, index)) {
-			atomic_long_dec(&ti->npending);
-			dquot_release_reservation_block(inode, 1);
-		}
+		if ((xa_to_value(entry) & PEND_HOLE) && !pend_mark(&ti->pending, index, 0, PEND_HOLE, &was) &&
+		    (was & PEND_HOLE))
+			lose_hole(inode);
+}
+
+void tlfs_unpend(struct inode *inode, u64 first, u64 end)
+{
+	struct tlfs_inode *ti = TLFS_I(inode);
+	unsigned long index;
+	u64 charged = 0;
+	void *entry;
+
+	if (end <= first)
+		return;
+	xa_for_each_range(&ti->pending, index, entry, first, min_t(u64, end - 1, ULONG_MAX)) {
+		void *old = xa_erase(&ti->pending, index);
+		unsigned long v = old ? xa_to_value(old) : 0;
+
+		if (v & PEND_HOLE)
+			lose_hole(inode);
+		if (v & PEND_CHARGED)
+			charged++;
+	}
+	if (charged)
+		tlfs_space_unreserve(TLFS_FS(inode->i_sb), tlfs_uncharge(TLFS_FS(inode->i_sb), charged));
 }
 
 static void extend(struct inode *inode, struct tlfs_ext *x, u64 end)
@@ -247,6 +334,30 @@ static bool prealloc_in_place(struct inode *inode, const struct tlfs_ext *x, u64
 	*end = min3(*end, block + TLFS_WRITE_CHUNK, x->first + x->count);
 	return (x->flags & TLFS_EXTENT_UNWRITTEN) &&
 	       tlfs_sole_owner(TLFS_FS(inode->i_sb), x->bytenr + block - x->first, *end - block);
+}
+
+static bool flush_own(struct inode *inode, unsigned int flags)
+{
+	if ((flags & IOMAP_FAULT) || !mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY))
+		return false;
+	filemap_write_and_wait(inode->i_mapping);
+	return true;
+}
+
+static s64 data_room(struct inode *inode, unsigned int flags)
+{
+	s64 avail = tlfs_avail_after_commit(TLFS_FS(inode->i_sb), 1);
+
+	if (avail <= 0 && flush_own(inode, flags))
+		avail = tlfs_avail_after_commit(TLFS_FS(inode->i_sb), 1);
+	return avail;
+}
+
+static bool no_room(struct inode *inode, unsigned int flags, u64 blocks)
+{
+	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
+
+	return tlfs_charge_room(fs, blocks) && (!flush_own(inode, flags) || tlfs_charge_room(fs, blocks));
 }
 
 static int map_inline(struct inode *inode, struct iomap *iomap)
@@ -291,12 +402,14 @@ static int map_range(struct inode *inode, loff_t pos, loff_t length, unsigned in
 	if (err && err != -ENOENT)
 		return err;
 	if ((flags & IOMAP_WRITE) && !(!err && x.first <= block && prealloc_in_place(inode, &x, block, &end))) {
-		s64 avail = tlfs_avail_after_commit(TLFS_FS(inode->i_sb), 1);
+		s64 avail = data_room(inode, flags);
 
 		if (avail <= 0)
 			return -ENOSPC;
 		end = min3(end, block + TLFS_WRITE_CHUNK, block + (u64)avail);
 	}
+	if ((flags & IOMAP_WRITE) && no_room(inode, flags, end - block))
+		return -ENOSPC;
 	map->bdev = inode->i_sb->s_bdev;
 	map->offset = (loff_t)block << TLFS_BLOCK_SHIFT;
 	map->flags = 0;
@@ -377,7 +490,7 @@ static bool in_place(struct iomap_ioend *ioend)
 
 static void release_ioend(struct tlfs_fs *fs, struct iomap_ioend *ioend)
 {
-	tlfs_unpend(ioend->io_inode, ioend->io_offset >> TLFS_BLOCK_SHIFT,
+	unpend_holes(ioend->io_inode, ioend->io_offset >> TLFS_BLOCK_SHIFT,
 		    DIV_ROUND_UP(ioend->io_offset + ioend->io_size, TLFS_BLOCK_SIZE));
 	if (!in_place(ioend))
 		tlfs_unreserve(fs, ioend->io_sector >> (TLFS_BLOCK_SHIFT - SECTOR_SHIFT),
@@ -466,7 +579,7 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 	u64 keep = DIV_ROUND_UP(i_size_read(inode), TLFS_BLOCK_SIZE), written;
 	int err = 0;
 
-	tlfs_unpend(inode, first, first + count);
+	unpend_holes(inode, first, first + count);
 	op->changed = true;
 	if (!in_place(ioend) && first + count > keep) {
 		u64 cut = first >= keep ? count : first + count - keep;
@@ -474,10 +587,8 @@ static int apply_ioend(struct tlfs_op *op, struct iomap_ioend *ioend)
 		tlfs_unreserve(op->fs, bytenr + count - cut, cut);
 		count -= cut;
 	}
-	if (count) {
+	if (count)
 		tlfs_csum_written(op->fs, &ioend->io_bio, bytenr, count, !tlfs_op_in_place(op, inode));
-		tlfs_meta_owe(op->fs, count);
-	}
 	written = count;
 	if (!in_place(ioend) && count) {
 		tlfs_claim(op->fs, bytenr, count);
@@ -505,11 +616,18 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 	struct tlfs_fs *fs = br->fs;
 	struct iomap_ioend *ioend, *next;
 	struct tlfs_op op;
+	u64 carried = 0;
 	int start_err, err;
 
-	list_for_each_entry(ioend, batch, io_list)
+	list_for_each_entry(ioend, batch, io_list) {
+		carried += (unsigned long)ioend->io_private;
 		ioend->io_private = (void *)(!ioend->io_error && in_place(ioend) ? zero_ahead(ioend) : 0UL);
-	start_err = tlfs_op_begin_shared(br, &op, TLFS_RSV_FORCE | 8, NULL, NULL);
+	}
+	start_err = tlfs_op_begin_shared(br, &op, TLFS_RSV_FORCE | 1, NULL, NULL);
+	if (start_err)
+		tlfs_space_unreserve(fs, carried);
+	else
+		op.rsv += carried;
 	err = start_err;
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
@@ -634,6 +752,7 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 	struct iomap *map = &wpc->iomap;
 	struct inode *inode = wpc->inode;
 	u64 start, got;
+	ssize_t added;
 	int err;
 
 	if (broken(inode))
@@ -659,7 +778,14 @@ static ssize_t tlfs_writeback_range(struct iomap_writepage_ctx *wpc, struct foli
 		map->addr = start << TLFS_BLOCK_SHIFT;
 		map->length = got << TLFS_BLOCK_SHIFT;
 	}
-	return iomap_add_to_ioend(wpc, folio, pos, end_pos, len);
+	added = iomap_add_to_ioend(wpc, folio, pos, end_pos, len);
+	if (added > 0) {
+		struct iomap_ioend *ioend = wpc->wb_ctx;
+		u64 held = take_charge(inode, pos >> TLFS_BLOCK_SHIFT, DIV_ROUND_UP(pos + len, TLFS_BLOCK_SIZE));
+
+		ioend->io_private = (void *)((unsigned long)ioend->io_private + held);
+	}
+	return added;
 }
 
 static int tlfs_writeback_submit(struct iomap_writepage_ctx *wpc, int error)
@@ -885,6 +1011,18 @@ static bool needs_read(const struct iomap_iter *iter, struct folio *folio, loff_
 	return !folio->index && READ_ONCE(TLFS_I(iter->inode)->inlined);
 }
 
+static struct folio *charged(struct inode *inode, struct folio *folio, loff_t pos, unsigned int len)
+{
+	u64 end = min_t(u64, pos + len, folio_pos(folio) + folio_size(folio));
+	int err = charge(inode, pos >> TLFS_BLOCK_SHIFT, DIV_ROUND_UP(end, TLFS_BLOCK_SIZE));
+
+	if (!err)
+		return folio;
+	folio_unlock(folio);
+	folio_put(folio);
+	return ERR_PTR(err);
+}
+
 static struct folio *get_folio(struct iomap_iter *iter, loff_t pos, unsigned int len)
 {
 	struct inode *inode = iter->inode;
@@ -894,8 +1032,10 @@ static struct folio *get_folio(struct iomap_iter *iter, loff_t pos, unsigned int
 
 		pgoff_t index;
 
-		if (IS_ERR(folio) || folio_test_uptodate(folio) || !needs_read(iter, folio, pos, len))
+		if (IS_ERR(folio))
 			return folio;
+		if (folio_test_uptodate(folio) || !needs_read(iter, folio, pos, len))
+			return charged(inode, folio, pos, len);
 		index = folio->index;
 		folio_unlock(folio);
 		folio_put(folio);
@@ -1092,6 +1232,14 @@ static ssize_t tlfs_splice_read(struct file *in, loff_t *ppos, struct pipe_inode
 	return filemap_splice_read(in, ppos, pipe, len, flags);
 }
 
+static void charge_page(struct inode *inode, struct folio *folio)
+{
+	u64 end = min_t(u64, folio_pos(folio) + folio_size(folio), i_size_read(inode));
+
+	if (end > folio_pos(folio))
+		charge(inode, folio_pos(folio) >> TLFS_BLOCK_SHIFT, DIV_ROUND_UP(end, TLFS_BLOCK_SIZE));
+}
+
 static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 {
 	struct inode *inode = file_inode(vmf->vma->vm_file);
@@ -1105,6 +1253,8 @@ static vm_fault_t tlfs_page_mkwrite(struct vm_fault *vmf)
 	file_update_time(vmf->vma->vm_file);
 	filemap_invalidate_lock_shared(inode->i_mapping);
 	ret = iomap_page_mkwrite(vmf, &tlfs_iomap_ops, NULL);
+	if (ret & VM_FAULT_LOCKED)
+		charge_page(inode, page_folio(vmf->page));
 	filemap_invalidate_unlock_shared(inode->i_mapping);
 	sb_end_pagefault(inode->i_sb);
 	return ret;

@@ -45,7 +45,6 @@ enum {
 	TLFS_ACT_TRUNCATE,
 };
 #define TLFS_WRITE_CHUNK 256
-#define TLFS_META_SHARE 64
 #define TLFS_UNSEALED 0
 #define TLFS_SEAL_QUEUED 1
 #define TLFS_NO_INLINE 2
@@ -238,8 +237,7 @@ struct tlfs_fs {
 	atomic64_t commit_overdraft;
 	u64 retiring_count;
 	u64 reserved_count;
-	atomic64_t meta_owed;
-	u64 meta_frozen;
+	atomic64_t charged;
 	u64 rc_cached;
 	unsigned long evict_cursor;
 
@@ -529,7 +527,9 @@ void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count);
 int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count);
 void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
-void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks);
+void tlfs_charge(struct tlfs_fs *fs, u64 blocks);
+u64 tlfs_uncharge(struct tlfs_fs *fs, u64 blocks);
+int tlfs_charge_room(struct tlfs_fs *fs, u64 blocks);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks);
 void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks);
