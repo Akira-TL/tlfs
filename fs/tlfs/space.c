@@ -180,9 +180,9 @@ static struct rc_page *page_of(struct tlfs_fs *fs, u64 b, u32 *i, int *err)
 	return read_page(fs, b / PER, false, err);
 }
 
-static bool spans_short(struct tlfs_fs *fs, u64 want, u64 keep)
+static bool spans_short(struct tlfs_fs *fs, u64 want)
 {
-	u64 wanted = spans_wanted(fs, want, keep), tried;
+	u64 wanted = spans_wanted(fs, want, 0), tried;
 	int err = 0;
 	u32 i;
 
@@ -816,6 +816,13 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	return (s64)READ_ONCE(fs->free_blocks) - dirty - atomic64_read(&fs->may_use) - (s64)fs->reserve_blocks;
 }
 
+static s64 avail_fast(struct tlfs_fs *fs)
+{
+	s64 dirty = wb_stat(&fs->sb->s_bdi->wb, WB_RECLAIMABLE) + (s64)nr_cpu_ids * WB_STAT_BATCH;
+
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - atomic64_read(&fs->may_use) - (s64)fs->reserve_blocks;
+}
+
 #define DEBT_MAX ((1024L << 20) / TLFS_BLOCK_SIZE)
 #define DATA_META_SPAN 64
 
@@ -843,17 +850,20 @@ u64 tlfs_uncharge(struct tlfs_fs *fs, u64 blocks)
 	return data_meta(fs, now + blocks) - data_meta(fs, now);
 }
 
-static bool spans_after_commit(struct tlfs_fs *fs, u64 want, u64 keep)
+static bool spans_after_commit(struct tlfs_fs *fs, u64 want)
 {
 	bool lack;
 
+	if (READ_ONCE(fs->free_spans) >= spans_wanted(fs, want, 0))
+		return false;
 	mutex_lock(&fs->alloc_lock);
-	lack = spans_short(fs, want, keep);
+	lack = spans_short(fs, want);
 	mutex_unlock(&fs->alloc_lock);
-	if (!lack || !(READ_ONCE(fs->pinned_count) || READ_ONCE(fs->retiring_count)) || tlfs_commit(fs))
+	if (!lack || !(READ_ONCE(fs->pinned_count) || READ_ONCE(fs->retiring_count) || atomic64_read(&fs->debt)) ||
+	    tlfs_commit(fs))
 		return lack;
 	mutex_lock(&fs->alloc_lock);
-	lack = spans_short(fs, want, keep);
+	lack = spans_short(fs, want);
 	mutex_unlock(&fs->alloc_lock);
 	return lack;
 }
@@ -864,7 +874,7 @@ int tlfs_charge_room(struct tlfs_fs *fs, u64 blocks)
 
 	if (tlfs_avail_after_commit(fs, need) < need)
 		return -ENOSPC;
-	return spans_after_commit(fs, want, fs->reserve_blocks - share) ? -ENOSPC : 0;
+	return spans_after_commit(fs, want) ? -ENOSPC : 0;
 }
 
 bool tlfs_debt_full(struct tlfs_fs *fs, unsigned int times)
@@ -923,21 +933,28 @@ int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
 	struct tlfs_fs *fs = br->fs;
 	u64 want = rsv_blocks(br, rsv);
 	s64 extra = rsv & (TLFS_RSV_DELETE | TLFS_RSV_FORCE) ? (s64)fs->reserve_blocks : (s64)fs->reserve_blocks / 2;
-	s64 avail = tlfs_avail_blocks(fs) + extra;
-	u64 keep = fs->reserve_blocks - extra;
+	s64 avail;
 	bool spans = false;
 	int err = 0;
 
-	if (avail < (s64)want && !(rsv & (TLFS_RSV_FORCE | TLFS_RSV_DELETE)))
+	if ((rsv & TLFS_RSV_FORCE) ||
+	    (avail_fast(fs) + extra >= (s64)want &&
+	     ((rsv & TLFS_RSV_DELETE) || READ_ONCE(fs->free_spans) >= spans_wanted(fs, want, 0)))) {
+		atomic64_add(want, &fs->may_use);
+		*blocks = want;
+		return 0;
+	}
+	avail = tlfs_avail_blocks(fs) + extra;
+	if (avail < (s64)want && !(rsv & TLFS_RSV_DELETE))
 		avail = tlfs_avail_after_commit(fs, want) + extra;
 	else if (avail < (s64)want && (rsv & TLFS_RSV_DELETE) && READ_ONCE(fs->pinned_count) && !tlfs_commit(fs))
 		avail = tlfs_avail_blocks(fs) + extra;
-	if (!(rsv & (TLFS_RSV_FORCE | TLFS_RSV_DELETE)) && avail >= (s64)want && spans_after_commit(fs, want, keep)) {
+	if (!(rsv & TLFS_RSV_DELETE) && avail >= (s64)want && spans_after_commit(fs, want)) {
 		spans = true;
 		avail = tlfs_avail_blocks(fs) + extra;
 	}
 	mutex_lock(&fs->alloc_lock);
-	if (!(rsv & TLFS_RSV_FORCE) && (avail < (s64)want || (spans && spans_short(fs, want, keep))))
+	if (avail < (s64)want || (spans && spans_short(fs, want)))
 		err = -ENOSPC;
 	else
 		atomic64_add(want, &fs->may_use);
@@ -953,7 +970,11 @@ void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks)
 
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)
 {
-	s64 avail = tlfs_avail_blocks(fs);
+	s64 avail = avail_fast(fs);
+
+	if (avail >= need)
+		return avail;
+	avail = tlfs_avail_blocks(fs);
 
 	if (avail < need && (READ_ONCE(fs->pinned_count) || atomic64_read(&fs->debt))) {
 		tlfs_commit(fs);
