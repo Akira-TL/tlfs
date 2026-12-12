@@ -133,6 +133,7 @@ static void free_fs(struct tlfs_fs *fs)
 	tlfs_node_locks_free(fs);
 	tlfs_branches_free(fs);
 	xa_destroy(&fs->goals);
+	xa_destroy(&fs->owed_groups);
 	kfree(fs);
 }
 
@@ -484,6 +485,7 @@ static struct tlfs_fs *alloc_fs(struct super_block *sb, const struct tlfs_mount_
 	xa_init(&fs->rc_cache);
 	xa_init_flags(&fs->rc_full, XA_FLAGS_ALLOC);
 	xa_init(&fs->goals);
+	xa_init(&fs->owed_groups);
 	INIT_DELAYED_WORK(&fs->commit_work, tlfs_commit_work);
 	INIT_WORK(&fs->history_work, tlfs_history_work);
 	INIT_DELAYED_WORK(&fs->lines_work, tlfs_lines_work);

@@ -116,7 +116,7 @@ void tlfs_tx_free(struct tlfs_fs *fs)
 
 int tlfs_tx_begin(struct tlfs_fs *fs)
 {
-	if (!READ_ONCE(fs->merging) && (tlfs_space_tight(fs) || tlfs_debt_full(fs)))
+	if (!READ_ONCE(fs->merging) && (tlfs_space_tight(fs) || tlfs_debt_full(fs, 2)))
 		tlfs_commit(fs);
 	if (!down_read_trylock(&fs->commit_lock)) {
 		u64 start = TLFS_TRACE_START(tlfs_tx_wait);

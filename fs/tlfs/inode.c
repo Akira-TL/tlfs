@@ -746,6 +746,15 @@ int tlfs_op_delete_evicted(struct tlfs_op *op)
 	return err;
 }
 
+#define RELEASE_LEAF 8
+#define RELEASE_LEAVES 4
+
+static void owe_release(struct tlfs_op *op, u64 ino)
+{
+	if (xa_insert(&op->fs->owed_groups, ino / RELEASE_LEAF, xa_mk_value(1), GFP_NOFS) != -EBUSY)
+		tlfs_debt(op->fs, RELEASE_LEAVES * tlfs_leaf_blocks(op->fs));
+}
+
 int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
 {
 	int err = tlfs_op_drop_orphan(op, ino);
@@ -759,7 +768,7 @@ int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
 	tlfs_delayed_forget(op->br, ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
 	op->changed = true;
-	tlfs_debt(op->fs, 4 * tlfs_leaf_blocks(op->fs));
+	owe_release(op, ino);
 	return 0;
 }
 
@@ -780,7 +789,7 @@ static int defer_delete(struct tlfs_op *op, struct inode *inode)
 	tlfs_delayed_forget(op->br, inode->i_ino);
 	tlfs_dir_forget(op->br, inode->i_ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
-	tlfs_debt(op->fs, tlfs_leaf_blocks(op->fs));
+	owe_release(op, inode->i_ino);
 	return 0;
 }
 

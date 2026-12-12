@@ -225,6 +225,7 @@ struct tlfs_fs {
 	u64 reserve_blocks;
 	u64 alloc_hint;
 	struct xarray goals;
+	struct xarray owed_groups;
 	atomic_t dir_rotor;
 	struct xarray rc_cache;
 	struct xarray rc_full;
@@ -539,7 +540,7 @@ void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks);
 bool tlfs_space_tight(struct tlfs_fs *fs);
 u64 tlfs_leaf_blocks(const struct tlfs_fs *fs);
 void tlfs_debt(struct tlfs_fs *fs, u64 blocks);
-bool tlfs_debt_full(struct tlfs_fs *fs);
+bool tlfs_debt_full(struct tlfs_fs *fs, unsigned int times);
 void tlfs_debt_freeze(struct tlfs_fs *fs);
 void tlfs_debt_settle(struct tlfs_fs *fs);
 
