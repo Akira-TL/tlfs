@@ -99,8 +99,8 @@ static void apply(struct advice *a)
 	struct tlfs_op op;
 
 	inode_lock(inode);
-	if (inode->i_nlink && automatic(ti->policy) && !tlfs_meta_space(TLFS_FS(inode->i_sb)) &&
-	    !tlfs_version_seal(inode) && !tlfs_op_begin(TLFS_BR(inode), &op)) {
+	if (inode->i_nlink && automatic(ti->policy) &&
+	    !tlfs_version_seal(inode) && !tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2))) {
 		ti->policy = auto_policy(a->reason);
 		tlfs_policy_changed(TLFS_FS(inode->i_sb));
 		if (!tlfs_op_end(&op, write_index(&op, inode, a->reason, a->path) ?:

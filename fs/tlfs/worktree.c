@@ -154,7 +154,7 @@ static int add(struct file *file, struct tlfs_worktree_arg *arg)
 	if (!err)
 		err = tlfs_branch_create(fs, from, name, len, &arg->branch);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(link), &op);
+		err = tlfs_op_begin(TLFS_BR(link), &op, TLFS_RSV_ITEMS(4));
 	if (!err) {
 		wt->branch = cpu_to_le64(arg->branch);
 		err = tlfs_op_put(&op, &key, buf, sizeof(*wt) + arg->path_len, false);
@@ -208,7 +208,7 @@ static int remove(struct file *file, struct tlfs_worktree_arg *arg)
 	if (!err && (arg->flags & TLFS_WORKTREE_DELETE_BRANCH) && !inode_owner_or_capable(file_mnt_idmap(file), link))
 		err = -EPERM;
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(dir), &op);
+		err = tlfs_op_begin(TLFS_BR(dir), &op, TLFS_RSV_DELETE | 4);
 	if (!err) {
 		key = link_key(ino);
 		err = tlfs_op_lookup(&op, &key, buf, TLFS_MAX_ITEM, &size);

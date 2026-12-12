@@ -383,7 +383,7 @@ static int apply(struct tlfs_fs *fs, struct inode *dir, struct plan_dir *p, stru
 	u8 *buf = kmalloc(TLFS_MAX_ITEM, GFP_KERNEL);
 	struct tlfs_op op;
 	u32 i;
-	int err = buf ? tlfs_op_begin(TLFS_BR(dir), &op) : -ENOMEM;
+	int err = buf ? tlfs_op_begin(TLFS_BR(dir), &op, TLFS_RSV_ITEMS(16)) : -ENOMEM;
 
 	if (err) {
 		kfree(buf);

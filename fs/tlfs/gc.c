@@ -29,7 +29,7 @@ static int set_rules(struct tlfs_fs *fs, const struct tlfs_history_arg *arg)
 	if (!arg->percent || arg->percent > PERCENT_MAX || arg->lines_max < TLFS_LINES_FILE_MIN ||
 	    arg->lines_max > TLFS_LINES_FILE_MAX)
 		return -EINVAL;
-	err = tlfs_op_begin(&fs->main, &op);
+	err = tlfs_op_begin(&fs->main, &op, TLFS_RSV_ITEMS(1));
 	if (err)
 		return err;
 	fs->super.history_percent = cpu_to_le64(arg->percent);

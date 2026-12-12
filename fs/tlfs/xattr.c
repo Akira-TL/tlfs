@@ -133,17 +133,12 @@ static int xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idma
 	u16 got;
 	int err;
 
-	if (value) {
-		err = tlfs_meta_space(TLFS_FS(inode->i_sb));
-		if (err)
-			return err;
-	}
 	if (len == 0 || size > XATTR_SIZE_MAX)
 		return len ? -E2BIG : -EINVAL;
 	if (index == TLFS_XATTR_USER && !strcmp(name, TLFS_LINES_XATTR) && value && !lines_value(value, size, &on))
 		return -EINVAL;
 	down_write(&TLFS_I(inode)->xattr_sem);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, value ? TLFS_RSV_ITEMS(2) : TLFS_RSV_DELETE | 2);
 	if (err) {
 		up_write(&TLFS_I(inode)->xattr_sem);
 		return err;

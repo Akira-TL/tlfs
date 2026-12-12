@@ -213,7 +213,7 @@ static int store(struct inode *inode, u32 policy)
 	inode_lock(inode);
 	err = tlfs_version_seal(inode);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 	if (!err) {
 		was_auto = ti->policy & TLFS_POLICY_AUTO;
 		ti->policy = policy;

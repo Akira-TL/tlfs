@@ -329,6 +329,19 @@ static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want
 	return err;
 }
 
+static void draw(struct tlfs_fs *fs, u64 blocks)
+{
+	struct tlfs_op *op = current->journal_info;
+	u64 take;
+
+	if (!op || op->fs != fs)
+		return;
+	take = min(op->rsv, blocks);
+	op->rsv -= take;
+	fs->may_use -= take;
+	fs->rsv_overdraft += blocks - take;
+}
+
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 {
 	struct rc_page *rp;
@@ -347,6 +360,7 @@ int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 	if (!err) {
 		fs->free_blocks -= fs->node_blocks;
 		fs->alloc_hint = *bnr + fs->node_blocks;
+		draw(fs, fs->node_blocks);
 	}
 	mutex_unlock(&fs->alloc_lock);
 	return err;
@@ -659,7 +673,7 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
 	s64 owed = DIV_ROUND_UP(dirty, TLFS_META_SHARE) + atomic64_read(&fs->meta_owed) + READ_ONCE(fs->meta_frozen);
 
-	return (s64)READ_ONCE(fs->free_blocks) - dirty - owed - (s64)fs->reserve_blocks;
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - owed - (s64)READ_ONCE(fs->may_use) - (s64)fs->reserve_blocks;
 }
 
 void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks)
@@ -701,11 +715,38 @@ bool tlfs_space_tight(struct tlfs_fs *fs)
 	return free < r / 4 || (free < r / 2 && READ_ONCE(fs->pinned_count) >= max_t(u64, r / 16, 16));
 }
 
-int tlfs_meta_space(struct tlfs_fs *fs)
+static u64 rsv_blocks(struct tlfs_branch *br, u32 rsv)
 {
-	s64 half = (s64)fs->reserve_blocks / 2;
+	u64 path = READ_ONCE(br->tree.root.level) + 1;
 
-	return tlfs_avail_after_commit(fs, -half + 1) > -half ? 0 : -ENOSPC;
+	return TLFS_RSV_COUNT(rsv) * (2 * path + 1) * br->fs->node_blocks;
+}
+
+int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
+{
+	struct tlfs_fs *fs = br->fs;
+	u64 want = rsv_blocks(br, rsv);
+	s64 extra = rsv & (TLFS_RSV_DELETE | TLFS_RSV_FORCE) ? (s64)fs->reserve_blocks : (s64)fs->reserve_blocks / 2;
+	s64 avail = tlfs_avail_blocks(fs) + extra;
+	int err = 0;
+
+	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
+		avail = tlfs_avail_after_commit(fs, want) + extra;
+	mutex_lock(&fs->alloc_lock);
+	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
+		err = -ENOSPC;
+	else
+		fs->may_use += want;
+	mutex_unlock(&fs->alloc_lock);
+	*blocks = err ? 0 : want;
+	return err;
+}
+
+void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks)
+{
+	mutex_lock(&fs->alloc_lock);
+	fs->may_use -= blocks;
+	mutex_unlock(&fs->alloc_lock);
 }
 
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)

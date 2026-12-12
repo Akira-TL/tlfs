@@ -941,7 +941,7 @@ int tlfs_log_replay(struct tlfs_fs *fs)
 	}
 	err = visit_extents(fs, blocks, n, true);
 	if (!err)
-		err = tlfs_op_begin(&fs->main, &op);
+		err = tlfs_op_begin(&fs->main, &op, TLFS_RSV_FORCE | 16);
 	if (!err) {
 		struct namelog_replay r;
 

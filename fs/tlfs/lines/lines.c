@@ -799,6 +799,11 @@ static bool plan_stale(struct tlfs_op *op, u64 lineage, const struct tlfs_plan *
 	       !(le64_to_cpu(prev.flags) & TLFS_VERSION_LINES);
 }
 
+static u32 lines_rsv(const struct tlfs_plan *p)
+{
+	return DIV_ROUND_UP(p->t.n, TLFS_RSV_BATCH) + 4;
+}
+
 static int convert_one(struct inode *inode, u64 v, u64 from)
 {
 	struct tlfs_fs *fs = TLFS_FS(inode->i_sb);
@@ -817,7 +822,7 @@ static int convert_one(struct inode *inode, u64 v, u64 from)
 		return 0;
 	err = make_plan(inode, lineage, v, le64_to_cpu(item.size), from, &p);
 	if (!err)
-		err = tlfs_meta_space(fs) ?: tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(lines_rsv(&p)), inode, NULL);
 	if (err) {
 		tlfs_free_plan(&p);
 		return err == -ENOENT ? 0 : err;

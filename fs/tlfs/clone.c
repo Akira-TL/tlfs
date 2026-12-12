@@ -36,7 +36,7 @@ static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u6
 {
 	struct tlfs_op op;
 	unsigned int i;
-	int err = tlfs_meta_space(TLFS_FS(dst->i_sb)) ?: tlfs_op_begin(TLFS_BR(dst), &op);
+	int err = tlfs_op_begin(TLFS_BR(dst), &op, TLFS_RSV_ITEMS(DIV_ROUND_UP(n, TLFS_RSV_BATCH) + 2));
 
 	if (err)
 		return err;
@@ -64,7 +64,7 @@ static int place(struct inode *dst, const struct tlfs_ext *p, unsigned int n, u6
 static int finish(struct inode *dst)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_BR(dst), &op);
+	int err = tlfs_op_begin(TLFS_BR(dst), &op, TLFS_RSV_ITEMS(1));
 
 	if (err)
 		return err;

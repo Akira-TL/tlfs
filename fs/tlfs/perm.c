@@ -497,7 +497,7 @@ long tlfs_acl_ioctl(struct file *file, struct tlfs_acl_arg __user *uarg)
 		return err;
 	}
 	inode_lock(inode);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 	if (!err) {
 		op.changed = true;
 		err = tlfs_op_end(&op, store_acl(&op, inode, acl));

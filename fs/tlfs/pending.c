@@ -391,7 +391,7 @@ int tlfs_dir_settle(struct inode *dir)
 
 	if (!xa_load(&TLFS_BR(dir)->dir_pending, dir->i_ino))
 		return 0;
-	err = tlfs_op_begin(TLFS_BR(dir), &op);
+	err = tlfs_op_begin(TLFS_BR(dir), &op, TLFS_RSV_FORCE | 8);
 	return err ?: tlfs_op_end(&op, tlfs_op_flush_dir_index(&op, dir->i_ino));
 }
 

@@ -231,6 +231,8 @@ struct tlfs_fs {
 	struct xarray rc_cache;
 	struct xarray rc_full;
 	u64 pinned_count;
+	u64 may_use;
+	u64 rsv_overdraft;
 	u64 retiring_count;
 	u64 reserved_count;
 	atomic64_t meta_owed;
@@ -390,7 +392,15 @@ struct tlfs_op {
 	struct inode **held;
 	struct inode *pair[2];
 	struct list_head maps;
+	u64 rsv;
+	void *outer;
 };
+
+#define TLFS_RSV_DELETE (1U << 30)
+#define TLFS_RSV_FORCE (1U << 31)
+#define TLFS_RSV_ITEMS(n) (n)
+#define TLFS_RSV_COUNT(r) ((r) & ~(TLFS_RSV_DELETE | TLFS_RSV_FORCE))
+#define TLFS_RSV_BATCH 32
 
 struct tlfs_lock_set {
 	struct lockdep_map dep_map;
@@ -518,15 +528,16 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count);
 s64 tlfs_avail_blocks(struct tlfs_fs *fs);
 void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks);
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
-int tlfs_meta_space(struct tlfs_fs *fs);
+int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks);
+void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks);
 bool tlfs_space_tight(struct tlfs_fs *fs);
 void tlfs_defer(struct tlfs_fs *fs, long bytes);
 void tlfs_defer_leaf(struct tlfs_fs *fs);
 bool tlfs_defer_full(struct tlfs_fs *fs);
 
-int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op);
-int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b);
-int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, struct tlfs_lock_set *s);
+int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv);
+int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, struct inode *a, struct inode *b);
+int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, struct tlfs_lock_set *s);
 void tlfs_op_hold(struct tlfs_op *op, struct inode *a, struct inode *b);
 void tlfs_op_unhold(struct tlfs_op *op);
 void tlfs_file_lock(struct inode *inode);

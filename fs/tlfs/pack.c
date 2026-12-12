@@ -98,7 +98,7 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 {
 	struct pack_io *io, *next;
 	struct tlfs_op op;
-	int start = tlfs_op_begin_shared(br, &op, NULL, NULL), err = start;
+	int start = tlfs_op_begin_shared(br, &op, TLFS_RSV_FORCE | 8, NULL, NULL), err = start;
 
 	list_for_each_entry(io, batch, link) {
 		tlfs_unpend(io->inode, io->first, io->first + io->count);

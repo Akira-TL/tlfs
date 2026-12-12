@@ -190,7 +190,7 @@ static int seal(struct inode *inode, const struct tlfs_author *by)
 		return 0;
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (!err)
-		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(4), inode, NULL);
 	if (err) {
 		tlfs_mark_unsealed(inode);
 		return err;
@@ -781,7 +781,7 @@ static int trim_batch(struct tlfs_branch *br, struct tlfs_key *after, struct tri
 	r.buf = kmalloc(TLFS_CONFLICT_PART, GFP_NOFS);
 	if (!r.buf)
 		return -ENOMEM;
-	err = tlfs_op_begin(br, &op);
+	err = tlfs_op_begin(br, &op, TLFS_RSV_DELETE | 16);
 	if (err) {
 		kfree(r.buf);
 		return err;
@@ -1262,7 +1262,7 @@ int tlfs_revert_extents(struct inode *inode, u64 version, u64 size)
 	if (err)
 		return err;
 	filemap_invalidate_lock(inode->i_mapping);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(8));
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_apply_runs(&op, inode, &r));
 	truncate_inode_pages(inode->i_mapping, 0);

@@ -790,7 +790,7 @@ static int delete_items(struct inode *inode)
 	int err = S_ISDIR(inode->i_mode) ? tlfs_release_graves(inode) : 0;
 
 	if (!err)
-		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
+		err = tlfs_op_begin_shared(TLFS_BR(inode), &op, TLFS_RSV_FORCE | 8, inode, NULL);
 
 	if (err)
 		return err;
@@ -875,7 +875,7 @@ int tlfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *a
 		copy_attr(idmap, inode, attr);
 		return tlfs_update_inode(inode);
 	}
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 	if (err)
 		return err;
 	copy_attr(idmap, inode, attr);
@@ -992,7 +992,7 @@ int tlfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry, struct fil
 		if (err)
 			return err;
 	}
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 	if (err)
 		return err;
 	if (fa->fsx_valid)

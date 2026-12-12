@@ -226,7 +226,7 @@ int tlfs_release_graves(struct inode *dir)
 	int more;
 
 	do {
-		more = tlfs_op_begin_shared(TLFS_BR(dir), &op, dir, NULL);
+		more = tlfs_op_begin_shared(TLFS_BR(dir), &op, TLFS_RSV_DELETE | 8, dir, NULL);
 		if (more)
 			return more;
 		more = release_batch(&op, dir, &w);
@@ -295,7 +295,7 @@ int tlfs_retire(struct inode *inode)
 {
 	struct tlfs_op op;
 	u64 blocks = 0;
-	int err = tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL);
+	int err = tlfs_op_begin_shared(TLFS_BR(inode), &op, TLFS_RSV_FORCE | 4, inode, NULL);
 
 	if (err)
 		return err;

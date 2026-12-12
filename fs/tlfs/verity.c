@@ -42,7 +42,7 @@ static int put_chunks(struct tlfs_op *op, u64 ino, u8 type, u64 pos, const u8 *b
 static int drop_all(struct inode *inode)
 {
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_DELETE | 4);
 
 	if (err)
 		return err;
@@ -76,7 +76,7 @@ static __maybe_unused int write_block(struct file *file, const void *buf, u64 po
 {
 	struct inode *inode = file_inode(file);
 	struct tlfs_op op;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 
 	if (err)
 		return err;
@@ -93,7 +93,7 @@ static __maybe_unused int end_enable(struct file *file, const void *desc, size_t
 	TLFS_I(inode)->verity_building = false;
 	if (!desc)
 		return drop_all(inode);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(2));
 	if (err)
 		return err;
 	op.changed = true;

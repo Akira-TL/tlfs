@@ -59,7 +59,7 @@ static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 	struct tlfs_ext x;
 	struct tlfs_op op;
 	u64 cur = first, holes;
-	int err = tlfs_op_begin(TLFS_BR(inode), &op);
+	int err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(4));
 
 	if (err)
 		return err;
@@ -70,7 +70,7 @@ static int allocate(struct inode *inode, u64 first, u64 end, bool retry)
 	}
 	if (!err && holes)
 		dquot_release_reservation_block(inode, holes);
-	if (!err && (s64)holes > tlfs_avail_blocks(fs)) {
+	if (!err && (s64)holes > tlfs_avail_blocks(fs) + (s64)op.rsv) {
 		tlfs_op_end(&op, 0);
 		if (retry && tlfs_avail_after_commit(fs, holes) >= (s64)holes)
 			return allocate(inode, first, end, false);
@@ -101,7 +101,7 @@ static int write_size(struct inode *inode, loff_t size, bool shrink)
 	int err = shrink ? 0 : filemap_write_and_wait_range(inode->i_mapping, TLFS_I(inode)->disk_size, size - 1);
 
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(1));
 	if (err)
 		return err;
 	old = i_size_read(inode);
@@ -134,7 +134,7 @@ static int drop_blocks(struct inode *inode, u64 first, u64 end)
 
 	if (first >= end)
 		return 0;
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_DELETE | 4);
 	if (err)
 		return err;
 	op.changed = true;
@@ -216,7 +216,7 @@ static int collapse(struct inode *inode, loff_t offset, loff_t len)
 	if (!err)
 		err = drop_blocks(inode, first, first + n);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_DELETE | 8);
 	if (err)
 		return err;
 	op.changed = true;
@@ -296,7 +296,7 @@ static int insert(struct inode *inode, loff_t offset, loff_t len)
 		return -EFBIG;
 	err = flush_from(inode, offset);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(inode), &op);
+		err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(8));
 	if (err)
 		return err;
 	op.changed = true;

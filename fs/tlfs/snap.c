@@ -124,7 +124,7 @@ static int create(struct file *file, const char *name, u32 len, u64 *id)
 		return -ENOTDIR;
 	err = inode_permission(file_mnt_idmap(file), dir, MAY_WRITE);
 	if (!err)
-		err = tlfs_op_begin(&fs->main, &op);
+		err = tlfs_op_begin(&fs->main, &op, TLFS_RSV_ITEMS(4));
 	if (err)
 		return err;
 	err = find_snap(fs, &op, name, len, &key, &maker);
@@ -164,7 +164,7 @@ static int delete(struct file *file, const char *name, u32 len)
 	int err = inode_permission(file_mnt_idmap(file), dir, MAY_WRITE);
 
 	if (!err)
-		err = tlfs_op_begin(&fs->main, &op);
+		err = tlfs_op_begin(&fs->main, &op, TLFS_RSV_DELETE | 4);
 	if (err)
 		return err;
 	err = find_snap(fs, &op, name, len, &key, &maker);

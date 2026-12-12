@@ -509,7 +509,7 @@ static void finish_batch(struct tlfs_branch *br, struct list_head *batch)
 
 	list_for_each_entry(ioend, batch, io_list)
 		ioend->io_private = (void *)(!ioend->io_error && in_place(ioend) ? zero_ahead(ioend) : 0UL);
-	start_err = tlfs_op_begin_shared(br, &op, NULL, NULL);
+	start_err = tlfs_op_begin_shared(br, &op, TLFS_RSV_FORCE | 8, NULL, NULL);
 	err = start_err;
 	list_for_each_entry(ioend, batch, io_list) {
 		if (!ioend->io_error && !err) {
@@ -1005,7 +1005,7 @@ int tlfs_truncate(struct inode *inode, loff_t size)
 		clear_bit(TLFS_NO_INLINE, &TLFS_I(inode)->state);
 	tlfs_mark_unsealed(inode);
 	keep = DIV_ROUND_UP(size, TLFS_BLOCK_SIZE);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_DELETE | 4);
 	if (err)
 		return err;
 	op.changed = true;

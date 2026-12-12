@@ -42,7 +42,7 @@ static int __maybe_unused set_context(struct inode *inode, const void *ctx, size
 		return put_context(fs_data, inode, ctx, len);
 	if (inode->i_ino == TLFS_ROOT_INO || TLFS_I(inode)->worktree)
 		return -EPERM;
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(1));
 	if (err)
 		return err;
 	op.changed = true;

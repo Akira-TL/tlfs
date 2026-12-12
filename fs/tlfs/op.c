@@ -208,6 +208,8 @@ static void enter(struct tlfs_branch *br, struct tlfs_op *op, bool shared)
 void tlfs_op_enter(struct tlfs_branch *br, struct tlfs_op *op)
 {
 	enter(br, op, false);
+	op->rsv = 0;
+	op->outer = current->journal_info;
 }
 
 static void hold_one(struct tlfs_op *op, struct inode *inode)
@@ -260,33 +262,45 @@ void tlfs_op_yield(struct tlfs_op *op)
 	enter(op->br, op, shared);
 }
 
-int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op)
+static int start(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, bool shared)
 {
-	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
+	u64 blocks = 0;
+	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_space_reserve(br, rsv, &blocks);
 
 	if (!err)
-		tlfs_op_enter(br, op);
-	return err;
-}
-
-int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, struct inode *a, struct inode *b)
-{
-	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
-
-	if (!err) {
-		enter(br, op, true);
-		tlfs_op_hold(op, a, b);
+		err = tlfs_tx_begin(br->fs);
+	if (err) {
+		if (blocks)
+			tlfs_space_unreserve(br->fs, blocks);
+		return err;
 	}
+	enter(br, op, shared);
+	op->rsv = blocks;
+	op->outer = current->journal_info;
+	current->journal_info = op;
+	return 0;
+}
+
+int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv)
+{
+	return start(br, op, rsv, false);
+}
+
+int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, struct inode *a, struct inode *b)
+{
+	int err = start(br, op, rsv, true);
+
+	if (!err)
+		tlfs_op_hold(op, a, b);
 	return err;
 }
 
-int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, struct tlfs_lock_set *s)
+int tlfs_op_begin_set(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, struct tlfs_lock_set *s)
 {
-	int err = READ_ONCE(br->readonly) ? -EROFS : tlfs_tx_begin(br->fs);
+	int err = start(br, op, rsv, true);
 
 	if (err)
 		return err;
-	enter(br, op, true);
 	op->held = s->v;
 	for (; op->nheld < s->n; op->nheld++)
 		mutex_lock_nest_lock(&TLFS_I(s->v[op->nheld])->obj_lock, s);
@@ -297,6 +311,9 @@ int tlfs_op_end(struct tlfs_op *op, int err)
 {
 	struct tlfs_fs *fs = op->fs;
 
+	current->journal_info = op->outer;
+	if (op->rsv)
+		tlfs_space_unreserve(fs, op->rsv);
 	err = tlfs_op_leave(op, err);
 	tlfs_tx_end(fs);
 	return err;

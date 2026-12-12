@@ -163,6 +163,8 @@ static void tlfs_put_super(struct super_block *sb)
 	if (!sb_rdonly(sb))
 		tlfs_commit(fs);
 	WARN_ON(atomic64_read(&fs->line_cache));
+	if (fs->rsv_overdraft)
+		pr_info("tlfs (%s): %llu blocks allocated beyond reservations\n", sb->s_id, (unsigned long long)fs->rsv_overdraft);
 	free_fs(fs);
 	sb->s_fs_info = NULL;
 }

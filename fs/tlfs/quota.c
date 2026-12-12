@@ -146,7 +146,7 @@ ssize_t tlfs_quota_write(struct super_block *sb, int type, const char *data, siz
 
 	if (!inode)
 		return -ESRCH;
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(4));
 	if (err)
 		return err;
 	err = write_range(&op, inode, data, len, off);
@@ -205,7 +205,7 @@ static int make_quota_inode(struct tlfs_fs *fs, int type)
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 	set_nlink(inode, 1);
-	err = tlfs_op_begin(&fs->main, &op);
+	err = tlfs_op_begin(&fs->main, &op, TLFS_RSV_ITEMS(4));
 	if (!err) {
 		op.changed = true;
 		err = tlfs_op_write_inode(&op, inode, true);

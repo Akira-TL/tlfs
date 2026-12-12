@@ -312,6 +312,15 @@ static int edit_apply(struct tlfs_op *op, struct tlfs_edit_job *f, u64 group)
 	return err;
 }
 
+static u32 edit_rsv(const struct tlfs_edit_job *files, u32 n)
+{
+	u32 i, items = 2;
+
+	for (i = 0; i < n; i++)
+		items += DIV_ROUND_UP(files[i].p.t.n, TLFS_RSV_BATCH) + 4;
+	return items;
+}
+
 static int put_group(struct tlfs_op *op, u64 group, struct tlfs_edit_job *files, u32 n, const char *agent, u32 alen)
 {
 	size_t size = sizeof(struct tlfs_group) + n * sizeof(struct tlfs_group_file) + alen;
@@ -455,7 +464,7 @@ static int edit_run(struct tlfs_fs *fs, struct tlfs_edit_job *files, u32 n, cons
 		err = edit_write(fs, &files[i]);
 	if (!err) {
 		tlfs_lock_set_mappings(&set);
-		err = tlfs_op_begin_set(TLFS_BR(v[0]), &op, &set);
+		err = tlfs_op_begin_set(TLFS_BR(v[0]), &op, TLFS_RSV_ITEMS(edit_rsv(files, n)), &set);
 	}
 	if (!err) {
 		*group = tlfs_take_id(fs, &fs->next_group);
@@ -672,7 +681,7 @@ long tlfs_resolve_ioctl(struct file *file, struct tlfs_resolve_arg __user *uarg)
 		err = resolve_ours(file, h);
 	kvfree(blob);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(file_inode(file)), &op);
+		err = tlfs_op_begin(TLFS_BR(file_inode(file)), &op, TLFS_RSV_ITEMS(2));
 	if (err)
 		return err;
 	err = tlfs_read_conflict(TLFS_BR(file_inode(file)), &op, lineage, arg.id, &blob, &size);
@@ -744,7 +753,7 @@ static int revert_content(struct inode *inode, char *content, u64 size, u64 targ
 	if (err)
 		return err;
 	filemap_invalidate_lock(inode->i_mapping);
-	err = tlfs_op_begin(TLFS_BR(inode), &op);
+	err = tlfs_op_begin(TLFS_BR(inode), &op, TLFS_RSV_ITEMS(8));
 	if (!err)
 		err = tlfs_op_end(&op, tlfs_op_apply_content(&op, job));
 	truncate_inode_pages(inode->i_mapping, 0);
@@ -1101,7 +1110,7 @@ int tlfs_merge_text(struct inode *target, u64 base, char *text, u64 len, u32 *co
 	if (!err)
 		err = edit_write(fs, &job);
 	if (!err)
-		err = tlfs_op_begin(TLFS_BR(target), &op);
+		err = tlfs_op_begin(TLFS_BR(target), &op, TLFS_RSV_ITEMS(edit_rsv(&job, 1)));
 	if (!err) {
 		group = tlfs_take_id(fs, &fs->next_group);
 		err = edit_apply(&op, &job, group);

@@ -209,7 +209,7 @@ int tlfs_writeback_inline(struct inode *inode, struct folio *folio, u64 size)
 	struct tlfs_inode *ti = TLFS_I(inode);
 	void *buf = kmalloc(size, GFP_NOFS);
 	struct tlfs_op op;
-	int err = buf ? tlfs_op_begin_shared(TLFS_BR(inode), &op, inode, NULL) : -ENOMEM;
+	int err = buf ? tlfs_op_begin_shared(TLFS_BR(inode), &op, TLFS_RSV_FORCE | 2, inode, NULL) : -ENOMEM;
 
 	if (!err) {
 		memcpy_from_folio(buf, folio, 0, size);
