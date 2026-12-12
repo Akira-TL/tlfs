@@ -730,8 +730,10 @@ int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
 	s64 avail = tlfs_avail_blocks(fs) + extra;
 	int err = 0;
 
-	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
+	if (avail < (s64)want && !(rsv & (TLFS_RSV_FORCE | TLFS_RSV_DELETE)))
 		avail = tlfs_avail_after_commit(fs, want) + extra;
+	else if (avail < (s64)want && (rsv & TLFS_RSV_DELETE) && READ_ONCE(fs->pinned_count) && !tlfs_commit(fs))
+		avail = tlfs_avail_blocks(fs) + extra;
 	mutex_lock(&fs->alloc_lock);
 	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
 		err = -ENOSPC;
