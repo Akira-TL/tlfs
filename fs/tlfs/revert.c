@@ -213,8 +213,10 @@ static int add_action(struct plan_dir *p, bool add, const struct name_ent *e, st
 {
 	struct action *more = krealloc(p->acts, (p->nacts + 1) * sizeof(*more), GFP_KERNEL);
 
-	if (!more)
+	if (!more) {
+		iput(inode);
 		return -ENOMEM;
+	}
 	p->acts = more;
 	p->acts[p->nacts] = (struct action){ .add = add, .len = e->len, .inode = inode };
 	memcpy(p->acts[p->nacts].name, e->name, e->len);
