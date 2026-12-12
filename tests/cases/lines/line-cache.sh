@@ -31,7 +31,7 @@ echo 2 >/proc/sys/vm/drop_caches
 edit "$(last c)" 70 e7
 check "after the inode was evicted"
 
-: >e && seq 1 64 >s && settle || fail "setup of the empty and 64-line files failed"
+echo x >e && seq 1 64 >s && settle && : >e && settle || fail "setup of the empty and 64-line files failed"
 echo first >/tmp/t && tlfs edit e "$(last e)" 1 0 /tmp/t >/dev/null || fail "edit of an empty file failed"
 expect_eq "$(cat e)" "first" "content after inserting into an empty file"
 echo mid >/tmp/t && tlfs edit s "$(last s)" 32 1 /tmp/t >/dev/null || fail "edit of the 64-line file failed"
