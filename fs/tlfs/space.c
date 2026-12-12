@@ -23,8 +23,77 @@ struct rc_page {
 	DECLARE_BITMAP(reserved, PER);
 	DECLARE_BITMAP(logged, PER);
 	DECLARE_BITMAP(busy, PER);
+	DECLARE_BITMAP(whole, PER / TLFS_NODE_SPAN);
+	u16 spans;
 	u8 slot;
 };
+
+static bool usable(const struct rc_page *rp, u32 i)
+{
+	return !rp->count[i] && !test_bit(i, rp->pinned) && !test_bit(i, rp->retiring) && !test_bit(i, rp->reserved);
+}
+
+static bool span_free(const struct tlfs_fs *fs, const struct rc_page *rp, u64 p, u32 s)
+{
+	u32 nb = fs->node_blocks, i = s * nb, k;
+	u64 first = p * PER + i;
+
+	if (first < fs->data_start || first + nb > fs->total_blocks)
+		return false;
+	for (k = 0; k < nb; k++)
+		if (!usable(rp, i + k))
+			return false;
+	return true;
+}
+
+static void set_span(struct tlfs_fs *fs, struct rc_page *rp, u32 s, bool whole)
+{
+	if (whole == test_bit(s, rp->whole))
+		return;
+	if (whole) {
+		set_bit(s, rp->whole);
+		rp->spans++;
+		fs->free_spans++;
+	} else {
+		clear_bit(s, rp->whole);
+		rp->spans--;
+		fs->free_spans--;
+	}
+}
+
+static void span_fix(struct tlfs_fs *fs, struct rc_page *rp, u64 b)
+{
+	u32 s = b % PER / fs->node_blocks;
+
+	set_span(fs, rp, s, span_free(fs, rp, b / PER, s));
+}
+
+static void page_spans(struct tlfs_fs *fs, struct rc_page *rp, u64 p)
+{
+	u32 s;
+
+	for (s = 0; s < PER / fs->node_blocks; s++)
+		set_span(fs, rp, s, span_free(fs, rp, p, s));
+}
+
+static bool span_whole(const struct tlfs_fs *fs, const struct rc_page *rp, u32 i)
+{
+	return test_bit(i / fs->node_blocks, rp->whole);
+}
+
+#define BACKED_RSV ((512L << 20) / TLFS_BLOCK_SIZE)
+
+static u64 spans_wanted(struct tlfs_fs *fs, u64 extra, u64 keep)
+{
+	u64 used = max_t(s64, atomic64_read(&fs->may_use), 0);
+
+	return DIV_ROUND_UP(used + extra + min_t(u64, keep, BACKED_RSV), fs->node_blocks);
+}
+
+static bool spare_span(struct tlfs_fs *fs)
+{
+	return fs->free_spans > spans_wanted(fs, 0, fs->reserve_blocks);
+}
 
 static void set_count(struct rc_page *rp, u32 i, u32 count)
 {
@@ -64,6 +133,13 @@ static struct rc_page *read_page(struct tlfs_fs *fs, u64 p, bool suspect, int *e
 			rp = NULL;
 			best = -ENOMEM;
 		} else {
+			if (best == TLFS_RC_EMPTY && p * PER >= fs->data_start && (p + 1) * PER <= fs->total_blocks) {
+				bitmap_fill(rp->whole, PER / fs->node_blocks);
+				rp->spans = PER / fs->node_blocks;
+				fs->free_spans += rp->spans;
+			} else {
+				page_spans(fs, rp, p);
+			}
 			fs->rc_cached++;
 			if (rewrite)
 				xa_set_mark(&fs->rc_cache, p, DIRTY);
@@ -102,6 +178,21 @@ static struct rc_page *page_of(struct tlfs_fs *fs, u64 b, u32 *i, int *err)
 		return rp;
 	read_ahead(fs, b / PER);
 	return read_page(fs, b / PER, false, err);
+}
+
+static bool spans_short(struct tlfs_fs *fs, u64 want, u64 keep)
+{
+	u64 wanted = spans_wanted(fs, want, keep), tried;
+	int err = 0;
+	u32 i;
+
+	for (tried = 0; fs->free_spans < wanted && tried < fs->rc_map.pages; tried++) {
+		u64 p = fs->span_cursor++ % fs->rc_map.pages;
+
+		if (!xa_load(&fs->rc_cache, p) && !page_of(fs, p * PER, &i, &err))
+			break;
+	}
+	return fs->free_spans < wanted;
 }
 
 static void touch(struct tlfs_fs *fs, u64 b)
@@ -186,19 +277,43 @@ int tlfs_space_grow(struct tlfs_fs *fs, u64 blocks, u64 at, u64 pages)
 		rp = page_of(fs, b, &i, &err);
 		if (rp) {
 			set_count(rp, i, 1);
+			span_fix(fs, rp, b);
 			touch(fs, b);
 		}
 	}
 	if (!err) {
-		opened(fs, (fs->total_blocks - 1) / PER);
+		u64 last = (fs->total_blocks - 1) / PER;
+
+		opened(fs, last);
 		fs->free_blocks += blocks - fs->total_blocks - used;
 		WRITE_ONCE(fs->total_blocks, blocks);
 		set_reserve(fs);
+		rp = xa_load(&fs->rc_cache, last);
+		if (rp)
+			page_spans(fs, rp, last);
 	}
 	mutex_unlock(&fs->alloc_lock);
 	if (err)
 		tlfs_abort(fs, err);
 	return err;
+}
+
+void tlfs_space_audit(struct tlfs_fs *fs)
+{
+	struct rc_page *rp;
+	unsigned long p;
+	u64 total = 0;
+	u32 s;
+
+	mutex_lock(&fs->alloc_lock);
+	xa_for_each(&fs->rc_cache, p, rp) {
+		for (s = 0; s < PER / fs->node_blocks; s++)
+			WARN_ON_ONCE(test_bit(s, rp->whole) != span_free(fs, rp, p, s));
+		WARN_ON_ONCE(rp->spans != bitmap_weight(rp->whole, PER / fs->node_blocks));
+		total += rp->spans;
+	}
+	WARN_ON_ONCE(total != fs->free_spans);
+	mutex_unlock(&fs->alloc_lock);
 }
 
 void tlfs_space_free(struct tlfs_fs *fs)
@@ -213,11 +328,6 @@ void tlfs_space_free(struct tlfs_fs *fs)
 	tlfs_rc_map_free(&fs->rc_map);
 }
 
-static bool usable(const struct rc_page *rp, u32 i)
-{
-	return !rp->count[i] && !test_bit(i, rp->pinned) && !test_bit(i, rp->retiring) && !test_bit(i, rp->reserved);
-}
-
 static u64 next_open(struct tlfs_fs *fs, u64 p, u64 last)
 {
 	XA_STATE(xas, &fs->rc_full, p);
@@ -228,6 +338,15 @@ static u64 next_open(struct tlfs_fs *fs, u64 p, u64 last)
 	found = xas.xa_node == XAS_RESTART ? U64_MAX : xas.xa_index;
 	rcu_read_unlock();
 	return found;
+}
+
+static void close_spans(const struct tlfs_fs *fs, const struct rc_page *rp, unsigned long *map)
+{
+	u32 s;
+
+	for (s = 0; rp->spans && s < PER / fs->node_blocks; s++)
+		if (test_bit(s, rp->whole))
+			bitmap_set(map, s * fs->node_blocks, fs->node_blocks);
 }
 
 static void closed_map(struct tlfs_fs *fs, const struct rc_page *rp, u64 p, unsigned long *map)
@@ -249,6 +368,7 @@ static void closed_map(struct tlfs_fs *fs, const struct rc_page *rp, u64 p, unsi
 struct run {
 	u64 want;
 	u64 align;
+	bool keep;
 	u64 budget;
 	u64 at;
 	u64 best;
@@ -272,6 +392,8 @@ static int find_run(struct tlfs_fs *fs, u64 lo, u64 hi, struct run *r)
 		closed_map(fs, rp, p, map);
 		if (bitmap_full(map, PER))
 			xa_store(&fs->rc_full, p, xa_mk_value(1), GFP_NOFS);
+		if (r->keep && !spare_span(fs))
+			close_spans(fs, rp, map);
 		if (p != prev + 1 || pos)
 			r->len = 0;
 		while (pos < lim && r->best < r->want) {
@@ -315,9 +437,9 @@ static int search(struct tlfs_fs *fs, u64 from, struct run *r)
 	return err ?: find_run(fs, fs->data_start, from, r);
 }
 
-static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want, unsigned int align)
+static int find_usable(struct tlfs_fs *fs, u64 from, u64 *out, unsigned int want, unsigned int align, bool keep)
 {
-	struct run r = { .want = want, .align = align, .budget = U64_MAX };
+	struct run r = { .want = want, .align = align, .keep = keep, .budget = U64_MAX };
 	int err;
 
 	if (fs->free_blocks < want)
@@ -356,11 +478,12 @@ int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, fs->alloc_hint, bnr, fs->node_blocks, TLFS_NODE_SPAN);
+	err = find_usable(fs, fs->alloc_hint, bnr, fs->node_blocks, TLFS_NODE_SPAN, false);
 	for (k = 0; !err && k < fs->node_blocks; k++) {
 		rp = page_of(fs, *bnr + k, &i, &err);
 		set_count(rp, i, 1);
 		set_bit(i, rp->fresh);
+		span_fix(fs, rp, *bnr + k);
 		touch(fs, *bnr + k);
 	}
 	if (!err) {
@@ -487,9 +610,12 @@ int tlfs_ref_range(struct tlfs_fs *fs, u64 bnr, u64 count, int delta)
 			count_up(fs, rp, i);
 		set_count(rp, i, rp->count[i] + delta);
 		touch(fs, b);
-		if (rp->count[i])
+		if (rp->count[i]) {
+			span_fix(fs, rp, b);
 			continue;
+		}
 		forget = count_down(fs, rp, i);
+		span_fix(fs, rp, b);
 		if (forget) {
 			opened(fs, b / PER);
 			tlfs_csum_forget(fs, b);
@@ -508,17 +634,22 @@ int tlfs_reserve(struct tlfs_fs *fs, u64 goal, u64 want, u64 *start, u64 *got)
 {
 	struct rc_page *rp;
 	u64 b = 0, n = 0;
+	bool keep;
 	int err;
 	u32 i;
 
 	mutex_lock(&fs->alloc_lock);
-	err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1, 1);
+	err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1, 1, true);
+	keep = !err;
+	if (err == -ENOSPC)
+		err = find_usable(fs, goal ?: fs->alloc_hint, &b, 1, 1, false);
 	*start = b;
 	while (!err && n < want && b + n < fs->total_blocks) {
 		rp = page_of(fs, b + n, &i, &err);
-		if (!rp || !usable(rp, i))
+		if (!rp || !usable(rp, i) || (keep && span_whole(fs, rp, i) && !spare_span(fs)))
 			break;
 		set_bit(i, rp->reserved);
+		span_fix(fs, rp, b + n);
 		n++;
 	}
 	fs->free_blocks -= n;
@@ -560,7 +691,7 @@ void tlfs_data_placed(struct inode *inode, u64 end)
 
 int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 {
-	struct run r = { .want = want, .align = 1, .budget = RUN_SCAN_MAX };
+	struct run r = { .want = want, .align = 1, .keep = true, .budget = RUN_SCAN_MAX };
 	struct rc_page *rp;
 	int err;
 	u64 b;
@@ -572,6 +703,7 @@ int tlfs_reserve_run(struct tlfs_fs *fs, u64 want, u64 *start, u64 *got)
 	for (b = r.at; b < r.at + r.best; b++) {
 		rp = page_of(fs, b, &i, &err);
 		set_bit(i, rp->reserved);
+		span_fix(fs, rp, b);
 	}
 	fs->free_blocks -= r.best;
 	fs->reserved_count += r.best;
@@ -597,6 +729,7 @@ void tlfs_unreserve(struct tlfs_fs *fs, u64 start, u64 count)
 			fs->free_blocks++;
 			fs->reserved_count--;
 			opened(fs, b / PER);
+			span_fix(fs, rp, b);
 		}
 	}
 	mutex_unlock(&fs->alloc_lock);
@@ -618,6 +751,7 @@ void tlfs_claim(struct tlfs_fs *fs, u64 start, u64 count)
 			fs->reserved_count--;
 		set_count(rp, i, 1);
 		set_bit(i, rp->fresh);
+		span_fix(fs, rp, b);
 		touch(fs, b);
 	}
 	mutex_unlock(&fs->alloc_lock);
@@ -637,6 +771,7 @@ int tlfs_reserve_range(struct tlfs_fs *fs, u64 start, u64 count)
 		rp = page_of(fs, b, &i, &err);
 		if (!rp || rp->count[i] || test_bit(i, rp->pinned) || test_and_set_bit(i, rp->reserved))
 			continue;
+		span_fix(fs, rp, b);
 		fs->free_blocks--;
 		fs->reserved_count++;
 	}
@@ -708,11 +843,28 @@ u64 tlfs_uncharge(struct tlfs_fs *fs, u64 blocks)
 	return data_meta(fs, now + blocks) - data_meta(fs, now);
 }
 
+static bool spans_after_commit(struct tlfs_fs *fs, u64 want, u64 keep)
+{
+	bool lack;
+
+	mutex_lock(&fs->alloc_lock);
+	lack = spans_short(fs, want, keep);
+	mutex_unlock(&fs->alloc_lock);
+	if (!lack || !(READ_ONCE(fs->pinned_count) || READ_ONCE(fs->retiring_count)) || tlfs_commit(fs))
+		return lack;
+	mutex_lock(&fs->alloc_lock);
+	lack = spans_short(fs, want, keep);
+	mutex_unlock(&fs->alloc_lock);
+	return lack;
+}
+
 int tlfs_charge_room(struct tlfs_fs *fs, u64 blocks)
 {
-	s64 need = data_meta(fs, blocks) + tlfs_leaf_blocks(fs) - (s64)fs->reserve_blocks / 2;
+	s64 share = fs->reserve_blocks / 2, want = data_meta(fs, blocks) + tlfs_leaf_blocks(fs), need = want - share;
 
-	return tlfs_avail_after_commit(fs, need) < need ? -ENOSPC : 0;
+	if (tlfs_avail_after_commit(fs, need) < need)
+		return -ENOSPC;
+	return spans_after_commit(fs, want, fs->reserve_blocks - share) ? -ENOSPC : 0;
 }
 
 bool tlfs_debt_full(struct tlfs_fs *fs)
@@ -771,14 +923,20 @@ int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
 	u64 want = rsv_blocks(br, rsv);
 	s64 extra = rsv & (TLFS_RSV_DELETE | TLFS_RSV_FORCE) ? (s64)fs->reserve_blocks : (s64)fs->reserve_blocks / 2;
 	s64 avail = tlfs_avail_blocks(fs) + extra;
+	u64 keep = fs->reserve_blocks - extra;
+	bool spans = false;
 	int err = 0;
 
 	if (avail < (s64)want && !(rsv & (TLFS_RSV_FORCE | TLFS_RSV_DELETE)))
 		avail = tlfs_avail_after_commit(fs, want) + extra;
 	else if (avail < (s64)want && (rsv & TLFS_RSV_DELETE) && READ_ONCE(fs->pinned_count) && !tlfs_commit(fs))
 		avail = tlfs_avail_blocks(fs) + extra;
+	if (!(rsv & (TLFS_RSV_FORCE | TLFS_RSV_DELETE)) && avail >= (s64)want && spans_after_commit(fs, want, keep)) {
+		spans = true;
+		avail = tlfs_avail_blocks(fs) + extra;
+	}
 	mutex_lock(&fs->alloc_lock);
-	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
+	if (!(rsv & TLFS_RSV_FORCE) && (avail < (s64)want || (spans && spans_short(fs, want, keep))))
 		err = -ENOSPC;
 	else
 		atomic64_add(want, &fs->may_use);
@@ -1045,6 +1203,7 @@ static int reserve_range(struct tlfs_fs *fs, u64 first, u64 count, bool set)
 			bitmap_clear(rp->reserved, i, n);
 			opened(fs, first / PER);
 		}
+		page_spans(fs, rp, first / PER);
 		first += n;
 		count -= n;
 	}
@@ -1147,8 +1306,10 @@ static void evict_clean(struct tlfs_fs *fs)
 		}
 		if (!rp)
 			break;
-		if (xa_get_mark(&fs->rc_cache, p, DIRTY) || !idle(rp))
+		if (xa_get_mark(&fs->rc_cache, p, DIRTY) || !idle(rp) ||
+		    (rp->spans && fs->free_spans - rp->spans < spans_wanted(fs, 0, fs->reserve_blocks)))
 			continue;
+		fs->free_spans -= rp->spans;
 		xa_erase(&fs->rc_cache, p);
 		kfree_rcu(rp, rcu);
 		fs->rc_cached--;
@@ -1176,6 +1337,7 @@ void tlfs_space_retire(struct tlfs_fs *fs)
 		bitmap_zero(rp->retiring, PER);
 		xa_clear_mark(&fs->rc_cache, p, RETIRING);
 		opened(fs, p);
+		page_spans(fs, rp, p);
 	}
 	fs->free_blocks += fs->retiring_count;
 	fs->retiring_count = 0;

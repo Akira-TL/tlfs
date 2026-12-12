@@ -164,6 +164,7 @@ static void tlfs_put_super(struct super_block *sb)
 		tlfs_commit(fs);
 	WARN_ON(atomic64_read(&fs->line_cache));
 	WARN_ON(atomic64_read(&fs->charged));
+	tlfs_space_audit(fs);
 	if (atomic64_read(&fs->commit_overdraft))
 		pr_info("tlfs (%s): %lld blocks allocated by commits beyond their debt\n", sb->s_id,
 			(long long)atomic64_read(&fs->commit_overdraft));
