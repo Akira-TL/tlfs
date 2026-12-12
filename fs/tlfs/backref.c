@@ -23,15 +23,24 @@ static bool leaf_pending(struct xarray *table, u64 group)
 	return xa_find(table, &first, first + BACKREF_LEAF_GROUPS - 1, XA_PRESENT);
 }
 
-static struct pending *pending_of(struct tlfs_fs *fs, u64 group, int *err)
+static u64 group_cost(struct tlfs_fs *fs, struct xarray *table, u64 group, u32 holders)
+{
+	if (holders > 1)
+		return fs->node_blocks * (1 + DIV_ROUND_UP(holders * sizeof(struct tlfs_backref), TLFS_NODE_SIZE / 2));
+	return leaf_pending(table, group) ? 0 : tlfs_leaf_blocks(fs);
+}
+
+static struct pending *pending_of(struct tlfs_fs *fs, u64 group, u32 holders, int *err)
 {
 	struct xarray *table = &fs->backrefs[fs->backref_cur];
 	struct pending *p = xa_load(table, group);
+	u64 cost;
 
 	if (p)
 		return p;
-	if (!leaf_pending(table, group))
-		tlfs_defer_leaf(fs);
+	cost = group_cost(fs, table, group, holders);
+	if (cost)
+		tlfs_debt(fs, cost);
 	p = kzalloc(sizeof(*p), GFP_NOFS);
 	*err = p ? xa_err(xa_store(table, group, p, GFP_NOFS)) : -ENOMEM;
 	if (*err) {
@@ -44,15 +53,17 @@ static struct pending *pending_of(struct tlfs_fs *fs, u64 group, int *err)
 int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void *data, u16 size, int delta)
 {
 	u64 bnr, end, n, shift;
+	u32 holders = 1;
 	int err = 0;
 
 	if (!fs->backrefs_on || key->type != TLFS_EXTENT_KEY || tlfs_extent_disk(key, data, size, &bnr, &n, &shift))
 		return 0;
 	end = bnr + n;
+	tlfs_refcount(fs, bnr, &holders);
 	mutex_lock(&fs->backref_lock);
 	while (!err && bnr < end) {
 		u64 group = bnr / TLFS_BACKREF_BLOCKS, stop = min(end, (group + 1) * TLFS_BACKREF_BLOCKS);
-		struct pending *p = pending_of(fs, group, &err);
+		struct pending *p = pending_of(fs, group, holders, &err);
 
 		if (p)
 			err = tlfs_holders_add(delta > 0 ? &p->adds : &p->drops, key->objectid, shift,

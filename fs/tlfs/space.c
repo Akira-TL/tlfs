@@ -334,12 +334,18 @@ static void draw(struct tlfs_fs *fs, u64 blocks)
 	struct tlfs_op *op = current->journal_info;
 	u64 take;
 
-	if (!op || op->fs != fs)
-		return;
-	take = min(op->rsv, blocks);
-	op->rsv -= take;
-	fs->may_use -= take;
-	fs->rsv_overdraft += blocks - take;
+	if (op && op->fs == fs) {
+		take = min(op->rsv, blocks);
+		op->rsv -= take;
+		atomic64_add(blocks - take, &fs->rsv_overdraft);
+	} else if (fs->freezing) {
+		take = min(fs->debt_frozen, blocks);
+		fs->debt_frozen -= take;
+		atomic64_add(blocks - take, &fs->commit_overdraft);
+	} else {
+		take = 0;
+	}
+	atomic64_sub(take, &fs->may_use);
 }
 
 int tlfs_space_alloc(struct tlfs_fs *fs, u64 *bnr)
@@ -673,7 +679,7 @@ s64 tlfs_avail_blocks(struct tlfs_fs *fs)
 	s64 dirty = wb_stat_sum(&fs->sb->s_bdi->wb, WB_RECLAIMABLE);
 	s64 owed = DIV_ROUND_UP(dirty, TLFS_META_SHARE) + atomic64_read(&fs->meta_owed) + READ_ONCE(fs->meta_frozen);
 
-	return (s64)READ_ONCE(fs->free_blocks) - dirty - owed - (s64)READ_ONCE(fs->may_use) - (s64)fs->reserve_blocks;
+	return (s64)READ_ONCE(fs->free_blocks) - dirty - owed - atomic64_read(&fs->may_use) - (s64)fs->reserve_blocks;
 }
 
 void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks)
@@ -681,31 +687,47 @@ void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks)
 	atomic64_add(DIV_ROUND_UP(blocks, TLFS_META_SHARE), &fs->meta_owed);
 }
 
-#define DEFER_MAX (16L << 20)
+#define DEBT_MAX ((16L << 20) / TLFS_BLOCK_SIZE)
 
-static bool over_budget(struct tlfs_fs *fs, s64 deferred)
+u64 tlfs_leaf_blocks(const struct tlfs_fs *fs)
 {
-	s64 floor = fs->reserve_blocks / 4;
-
-	if (deferred <= floor * TLFS_BLOCK_SIZE)
-		return false;
-	return deferred > min_t(s64, (floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 8) * TLFS_BLOCK_SIZE, DEFER_MAX);
+	return 2 * (u64)fs->node_blocks;
 }
 
-void tlfs_defer(struct tlfs_fs *fs, long bytes)
+bool tlfs_debt_full(struct tlfs_fs *fs)
 {
-	if (over_budget(fs, atomic_long_add_return(bytes, &fs->deferred)))
+	s64 floor = fs->reserve_blocks / 4, debt = atomic64_read(&fs->debt);
+
+	return debt > floor && debt > min_t(s64, floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 8, DEBT_MAX);
+}
+
+void tlfs_debt(struct tlfs_fs *fs, u64 blocks)
+{
+	struct tlfs_op *op = current->journal_info;
+	u64 take = 0;
+
+	if (op && op->fs == fs) {
+		take = min(op->rsv, blocks);
+		op->rsv -= take;
+		atomic64_add(blocks - take, &fs->rsv_overdraft);
+	}
+	atomic64_add(blocks - take, &fs->may_use);
+	atomic64_add(blocks, &fs->debt);
+	if (tlfs_debt_full(fs))
 		mod_delayed_work(system_wq, &fs->commit_work, 0);
 }
 
-void tlfs_defer_leaf(struct tlfs_fs *fs)
+void tlfs_debt_freeze(struct tlfs_fs *fs)
 {
-	tlfs_defer(fs, 2 * fs->node_blocks * TLFS_BLOCK_SIZE);
+	fs->debt_frozen = atomic64_xchg(&fs->debt, 0);
+	fs->freezing = true;
 }
 
-bool tlfs_defer_full(struct tlfs_fs *fs)
+void tlfs_debt_settle(struct tlfs_fs *fs)
 {
-	return over_budget(fs, atomic_long_read(&fs->deferred));
+	fs->freezing = false;
+	atomic64_sub(fs->debt_frozen, &fs->may_use);
+	fs->debt_frozen = 0;
 }
 
 bool tlfs_space_tight(struct tlfs_fs *fs)
@@ -738,7 +760,7 @@ int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
 	if (avail < (s64)want && !(rsv & TLFS_RSV_FORCE))
 		err = -ENOSPC;
 	else
-		fs->may_use += want;
+		atomic64_add(want, &fs->may_use);
 	mutex_unlock(&fs->alloc_lock);
 	*blocks = err ? 0 : want;
 	return err;
@@ -746,9 +768,7 @@ int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks)
 
 void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks)
 {
-	mutex_lock(&fs->alloc_lock);
-	fs->may_use -= blocks;
-	mutex_unlock(&fs->alloc_lock);
+	atomic64_sub(blocks, &fs->may_use);
 }
 
 s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need)

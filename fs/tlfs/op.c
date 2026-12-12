@@ -549,6 +549,7 @@ int tlfs_br_next_nested(struct tlfs_branch *br, const struct tlfs_key *after, st
 	return err;
 }
 
+#define DELAYED_LEAF 8
 #define DELAYED_MAX 8192
 #define DELAYED_BATCH 256
 
@@ -560,6 +561,10 @@ int tlfs_delay_inode(struct tlfs_branch *br, struct inode *inode)
 	mutex_lock(&br->delayed_lock);
 	it = xa_load(&br->delayed, inode->i_ino);
 	if (!it) {
+		unsigned long first = round_down(inode->i_ino, DELAYED_LEAF);
+
+		if (!xa_find(&br->delayed, &first, first + DELAYED_LEAF - 1, XA_PRESENT))
+			tlfs_debt(br->fs, tlfs_leaf_blocks(br->fs));
 		it = kmalloc(sizeof(*it), GFP_NOFS);
 		err = it ? xa_err(xa_store(&br->delayed, inode->i_ino, it, GFP_NOFS)) : -ENOMEM;
 		if (err) {

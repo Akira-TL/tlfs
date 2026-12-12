@@ -7,6 +7,7 @@
 #include "log.h"
 
 #define GROUP_MASK ((u64)TLFS_CSUM_PER_ITEM - 1)
+#define LEAF_BLOCKS (8 * (GROUP_MASK + 1))
 #define PRESENT TLFS_CSUM_PRESENT
 #define CLEARED (1UL << 33)
 #define UNLOGGED XA_MARK_0
@@ -43,10 +44,24 @@ static void note(struct tlfs_fs *fs, u64 bnr, unsigned long value)
 		tlfs_abort(fs, -ENOMEM);
 }
 
+static void owe(struct tlfs_fs *fs, u64 bnr, u64 count)
+{
+	u64 first;
+
+	for (first = round_down(bnr, LEAF_BLOCKS); first < bnr + count; first += LEAF_BLOCKS) {
+		unsigned long i = first;
+
+		if (!xa_find(&fs->csums, &i, first + LEAF_BLOCKS - 1, XA_PRESENT))
+			tlfs_debt(fs, tlfs_leaf_blocks(fs));
+	}
+}
+
 void tlfs_csum_buf(struct tlfs_fs *fs, const void *buf, u64 bnr, u64 count)
 {
 	u64 i;
 
+	if (fs->data_csum)
+		owe(fs, bnr, count);
 	for (i = 0; fs->data_csum && i < count; i++)
 		note(fs, bnr + i, PRESENT | crc32c(~0, buf + i * TLFS_BLOCK_SIZE, TLFS_BLOCK_SIZE));
 }
@@ -58,6 +73,7 @@ void tlfs_csum_written(struct tlfs_fs *fs, struct bio *bio, u64 bnr, u64 count, 
 
 	if (!fs->data_csum)
 		return;
+	owe(fs, bnr, count);
 	if (!keep) {
 		for (; done < count; done++)
 			note(fs, bnr + done, CLEARED);

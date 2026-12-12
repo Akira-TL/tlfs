@@ -5,7 +5,6 @@
 #include "tlfs.h"
 
 #define PENDING_BATCH 256
-#define DROP_BYTES (sizeof(struct tlfs_item) + sizeof(struct tlfs_dirent))
 
 struct pending_dir {
 	struct xarray entries;
@@ -14,6 +13,7 @@ struct pending_dir {
 	struct rb_root graves;
 	u64 drop_from;
 	u64 drop_to;
+	u32 held;
 };
 
 struct pending_grave {
@@ -55,18 +55,23 @@ static struct pending_dir *pending_of(struct tlfs_branch *br, u64 dir)
 		kfree(pd);
 		return NULL;
 	}
-	tlfs_defer_leaf(br->fs);
 	return pd;
 }
 
-static int account(struct tlfs_op *op, u64 dir, struct pending_dir *pd, int err, long bytes)
+static void owe(struct tlfs_op *op, struct pending_dir *pd)
+{
+	if (pd->held++ % TLFS_RSV_BATCH == 0)
+		tlfs_debt(op->fs, tlfs_leaf_blocks(op->fs));
+}
+
+static int account(struct tlfs_op *op, u64 dir, struct pending_dir *pd, int err)
 {
 	if (err) {
 		forget_if_empty(op->br, dir, pd);
 		return err;
 	}
 	op->changed = true;
-	tlfs_defer(op->fs, bytes);
+	owe(op, pd);
 	return 0;
 }
 
@@ -82,7 +87,7 @@ static int hold(struct tlfs_op *op, u64 dir, struct pending_dir *pd, struct xarr
 		e->len = len;
 		memcpy(e->data, data, len);
 	}
-	return account(op, dir, pd, err, sizeof(struct tlfs_item) + len);
+	return account(op, dir, pd, err);
 }
 
 int tlfs_dir_delay_index(struct tlfs_op *op, u64 dir, u64 seq, const u8 *dirent, u16 len)
@@ -119,7 +124,7 @@ int tlfs_dir_delay_change(struct tlfs_op *op, u64 dir, u64 change, const void *c
 		if (pd->drop_from == pd->drop_to)
 			pd->drop_from = trim;
 		pd->drop_to = trim + 1;
-		tlfs_defer(op->fs, DROP_BYTES);
+		owe(op, pd);
 	}
 	mutex_unlock(&op->br->pending_lock);
 	return err;
@@ -139,7 +144,7 @@ int tlfs_dir_drop_index(struct tlfs_op *op, u64 dir, u64 seq)
 		pd = pending_of(op->br, dir);
 		err = pd ? xa_err(xa_store(&pd->dropped, seq, xa_mk_value(1), GFP_NOFS)) : -ENOMEM;
 		if (pd)
-			err = account(op, dir, pd, err, DROP_BYTES);
+			err = account(op, dir, pd, err);
 	}
 	mutex_unlock(&op->br->pending_lock);
 	return err;
@@ -243,7 +248,7 @@ int tlfs_grave_delay(struct tlfs_op *op, u64 dir, u64 hash, const void *data, u1
 	} else {
 		place_grave(pd, g);
 		g = NULL;
-		err = account(op, dir, pd, 0, sizeof(struct tlfs_item) + len);
+		err = account(op, dir, pd, 0);
 	}
 	mutex_unlock(&op->br->pending_lock);
 	kfree(g);

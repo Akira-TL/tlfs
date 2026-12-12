@@ -759,7 +759,7 @@ int tlfs_op_release_later(struct tlfs_op *op, u64 ino, u64 lineage)
 	tlfs_delayed_forget(op->br, ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
 	op->changed = true;
-	tlfs_defer(op->fs, 4 * (sizeof(struct tlfs_item) + sizeof(struct tlfs_inode_item)));
+	tlfs_debt(op->fs, 4 * tlfs_leaf_blocks(op->fs));
 	return 0;
 }
 
@@ -780,7 +780,7 @@ static int defer_delete(struct tlfs_op *op, struct inode *inode)
 	tlfs_delayed_forget(op->br, inode->i_ino);
 	tlfs_dir_forget(op->br, inode->i_ino);
 	tlfs_br_add(op->br, &op->br->inode_count, -1);
-	tlfs_defer(op->fs, sizeof(struct tlfs_item) + sizeof(struct tlfs_inode_item));
+	tlfs_debt(op->fs, tlfs_leaf_blocks(op->fs));
 	return 0;
 }
 

@@ -186,7 +186,6 @@ struct tlfs_fs {
 	struct completion kobj_done;
 	unsigned int commit_secs;
 	struct delayed_work commit_work;
-	atomic_long_t deferred;
 
 	struct tlfs_tree roots;
 	struct tlfs_branch main;
@@ -231,8 +230,12 @@ struct tlfs_fs {
 	struct xarray rc_cache;
 	struct xarray rc_full;
 	u64 pinned_count;
-	u64 may_use;
-	u64 rsv_overdraft;
+	atomic64_t may_use;
+	atomic64_t debt;
+	u64 debt_frozen;
+	bool freezing;
+	atomic64_t rsv_overdraft;
+	atomic64_t commit_overdraft;
 	u64 retiring_count;
 	u64 reserved_count;
 	atomic64_t meta_owed;
@@ -531,9 +534,11 @@ s64 tlfs_avail_after_commit(struct tlfs_fs *fs, s64 need);
 int tlfs_space_reserve(struct tlfs_branch *br, u32 rsv, u64 *blocks);
 void tlfs_space_unreserve(struct tlfs_fs *fs, u64 blocks);
 bool tlfs_space_tight(struct tlfs_fs *fs);
-void tlfs_defer(struct tlfs_fs *fs, long bytes);
-void tlfs_defer_leaf(struct tlfs_fs *fs);
-bool tlfs_defer_full(struct tlfs_fs *fs);
+u64 tlfs_leaf_blocks(const struct tlfs_fs *fs);
+void tlfs_debt(struct tlfs_fs *fs, u64 blocks);
+bool tlfs_debt_full(struct tlfs_fs *fs);
+void tlfs_debt_freeze(struct tlfs_fs *fs);
+void tlfs_debt_settle(struct tlfs_fs *fs);
 
 int tlfs_op_begin(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv);
 int tlfs_op_begin_shared(struct tlfs_branch *br, struct tlfs_op *op, u32 rsv, struct inode *a, struct inode *b);
