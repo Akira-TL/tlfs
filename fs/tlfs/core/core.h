@@ -199,9 +199,22 @@ const char *tlfs_extent_problem(const struct tlfs_key *key, const void *data, u1
 int tlfs_extent_disk(const struct tlfs_key *key, const void *data, u16 size, u64 *bnr, u64 *n, u64 *shift);
 unsigned int tlfs_holders_store(const struct tlfs_holders *s, struct tlfs_backref *out);
 void tlfs_holders_free(struct tlfs_holders *s);
+struct tlfs_backref_slot {
+	unsigned int slot;
+	unsigned int used;
+	bool dirty;
+	struct tlfs_backref *raw;
+	struct tlfs_holders h;
+};
+
+int tlfs_backref_slots(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level, u64 group,
+		       struct tlfs_backref_slot **out, unsigned int *n);
+void tlfs_backref_slots_free(struct tlfs_backref_slot *v, unsigned int n);
 int tlfs_backref_read(const struct tlfs_block_ops *ops, void *ctx, u64 root, unsigned int level, u64 group,
 		      struct tlfs_holders *h, unsigned int *items);
-int tlfs_backref_write(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root, u64 group,
-		       const struct tlfs_holders *h, unsigned int old);
+int tlfs_backref_update(struct tlfs_backref_slot **v, unsigned int *n, const struct tlfs_holders *adds,
+			const struct tlfs_holders *drops);
+int tlfs_backref_write_slots(const struct tlfs_tx_ops *ops, void *ctx, u64 generation, struct tlfs_root *root,
+			     u64 group, const struct tlfs_backref_slot *v, unsigned int n);
 
 #endif

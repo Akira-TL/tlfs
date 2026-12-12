@@ -193,13 +193,17 @@ static int write_backrefs(struct image *img, const struct backrefs *b)
 	int err = drop_backrefs(img);
 
 	while (!err && i < b->n) {
-		struct tlfs_holders h = { 0 };
+		struct tlfs_holders h = { 0 }, none = { 0 };
+		struct tlfs_backref_slot *v = NULL;
+		unsigned int n = 0;
 		u64 group = b->recs[i].group;
 
 		for (; !err && i < b->n && b->recs[i].group == group; i++)
 			err = tlfs_holders_add(&h, b->recs[i].objectid, b->recs[i].shift, b->recs[i].mask, 1);
 		if (!err)
-			err = tlfs_backref_write(&image_tx_ops, img, img->generation, &img->roots, group, &h, 0);
+			err = tlfs_backref_update(&v, &n, &h, &none) ?:
+			      tlfs_backref_write_slots(&image_tx_ops, img, img->generation, &img->roots, group, v, n);
+		tlfs_backref_slots_free(v, n);
 		tlfs_holders_free(&h);
 	}
 	return err;

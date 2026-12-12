@@ -23,11 +23,14 @@ static bool leaf_pending(struct xarray *table, u64 group)
 	return xa_find(table, &first, first + BACKREF_LEAF_GROUPS - 1, XA_PRESENT);
 }
 
+static bool many_slots(u32 holders)
+{
+	return holders > TLFS_MAX_ITEM / sizeof(struct tlfs_backref);
+}
+
 static u64 group_cost(struct tlfs_fs *fs, struct xarray *table, u64 group, u32 holders)
 {
-	if (holders > 1)
-		return fs->node_blocks * (1 + DIV_ROUND_UP(holders * sizeof(struct tlfs_backref), TLFS_NODE_SIZE / 2));
-	return leaf_pending(table, group) ? 0 : tlfs_leaf_blocks(fs);
+	return many_slots(holders) || !leaf_pending(table, group) ? tlfs_leaf_blocks(fs) : 0;
 }
 
 static struct pending *pending_of(struct tlfs_fs *fs, u64 group, u32 holders, int *err)
@@ -64,10 +67,14 @@ int tlfs_backref_note(struct tlfs_fs *fs, const struct tlfs_key *key, const void
 	while (!err && bnr < end) {
 		u64 group = bnr / TLFS_BACKREF_BLOCKS, stop = min(end, (group + 1) * TLFS_BACKREF_BLOCKS);
 		struct pending *p = pending_of(fs, group, holders, &err);
+		struct tlfs_holders *side = p && delta > 0 ? &p->adds : p ? &p->drops : NULL;
+		unsigned int had = side ? side->n : 0;
+		u64 mask = range_mask(bnr % TLFS_BACKREF_BLOCKS, stop - bnr);
 
 		if (p)
-			err = tlfs_holders_add(delta > 0 ? &p->adds : &p->drops, key->objectid, shift,
-					       range_mask(bnr % TLFS_BACKREF_BLOCKS, stop - bnr), 1);
+			err = tlfs_holders_add(side, key->objectid, shift, mask, 1);
+		if (!err && side && side->n > had && had && many_slots(holders))
+			tlfs_debt(fs, tlfs_leaf_blocks(fs));
 		bnr = stop;
 	}
 	mutex_unlock(&fs->backref_lock);
@@ -81,13 +88,13 @@ static int load_group(struct tlfs_fs *fs, u64 group, struct tlfs_holders *h, uns
 
 static int save_group(struct tlfs_fs *fs, u64 group, struct pending *p)
 {
-	struct tlfs_holders h = { 0 };
-	unsigned int old;
-	int err = load_group(fs, group, &h, &old) ?: tlfs_holders_merge(&h, &p->adds, 1) ?:
-		  tlfs_holders_merge(&h, &p->drops, -1) ?:
-		  tlfs_backref_write(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, group, &h, old);
+	struct tlfs_backref_slot *v;
+	unsigned int n;
+	int err = tlfs_backref_slots(&tlfs_node_ops, fs, fs->roots.root.bnr, fs->roots.root.level, group, &v, &n) ?:
+		  tlfs_backref_update(&v, &n, &p->adds, &p->drops) ?:
+		  tlfs_backref_write_slots(&tlfs_tx_ops, fs, fs->generation, &fs->roots.root, group, v, n);
 
-	tlfs_holders_free(&h);
+	tlfs_backref_slots_free(v, n);
 	return err;
 }
 

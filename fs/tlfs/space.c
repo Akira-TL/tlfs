@@ -687,7 +687,7 @@ void tlfs_meta_owe(struct tlfs_fs *fs, u64 blocks)
 	atomic64_add(DIV_ROUND_UP(blocks, TLFS_META_SHARE), &fs->meta_owed);
 }
 
-#define DEBT_MAX ((16L << 20) / TLFS_BLOCK_SIZE)
+#define DEBT_MAX ((128L << 20) / TLFS_BLOCK_SIZE)
 
 u64 tlfs_leaf_blocks(const struct tlfs_fs *fs)
 {
@@ -698,7 +698,7 @@ bool tlfs_debt_full(struct tlfs_fs *fs)
 {
 	s64 floor = fs->reserve_blocks / 4, debt = atomic64_read(&fs->debt);
 
-	return debt > floor && debt > min_t(s64, floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 8, DEBT_MAX);
+	return debt > floor && debt > min_t(s64, floor + max_t(s64, tlfs_avail_blocks(fs), 0) / 4, DEBT_MAX);
 }
 
 void tlfs_debt(struct tlfs_fs *fs, u64 blocks)

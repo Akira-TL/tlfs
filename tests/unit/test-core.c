@@ -118,6 +118,105 @@ static void rejects_unordered_leaf(void)
 	assert(leaf_add(&b, &k0, &v, 1) == -EINVAL);
 }
 
+#define SLOT_ROOM (TLFS_MAX_ITEM / sizeof(struct tlfs_backref))
+
+static unsigned int live_entries(const struct tlfs_backref_slot *v, unsigned int n)
+{
+	unsigned int i, total = 0;
+
+	for (i = 0; i < n; i++) {
+		unsigned int here = tlfs_holders_store(&v[i].h, NULL);
+
+		assert(here <= SLOT_ROOM);
+		total += here;
+	}
+	return total;
+}
+
+static bool live_in(const struct tlfs_backref_slot *slot, const struct tlfs_holder *h)
+{
+	struct tlfs_backref out[SLOT_ROOM];
+	unsigned int k, n = tlfs_holders_store(&slot->h, out);
+
+	for (k = 0; k < n; k++)
+		if (le64_to_cpu(out[k].objectid) == h->objectid && le64_to_cpu(out[k].shift) == h->shift)
+			return true;
+	return false;
+}
+
+static void holders_stay_in_one_slot(const struct tlfs_backref_slot *v, unsigned int n)
+{
+	unsigned int i, j, k;
+
+	for (i = 0; i < n; i++)
+		for (k = 0; k < v[i].h.n; k++)
+			for (j = 0; j < n; j++)
+				assert(j == i || !live_in(&v[j], &v[i].h.h[k]) || !live_in(&v[i], &v[i].h.h[k]));
+}
+
+static void backref_slots_follow_rules(void)
+{
+	struct tlfs_holders adds = { 0 }, drops = { 0 }, none = { 0 }, grow = { 0 };
+	struct tlfs_backref_slot *v = NULL;
+	unsigned int n = 0, i, b;
+
+	for (i = 0; i < 100; i++)
+		assert(!tlfs_holders_add(&adds, 1000 + i, 0, ~0ULL, 1));
+	assert(!tlfs_backref_update(&v, &n, &adds, &none));
+	assert(live_entries(v, n) == 100);
+	assert(n == (100 + SLOT_ROOM - 1) / SLOT_ROOM);
+	holders_stay_in_one_slot(v, n);
+	for (i = 0; i < n; i++)
+		v[i].dirty = false;
+	for (i = 0; i < SLOT_ROOM; i++)
+		assert(!tlfs_holders_add(&drops, 1000 + i, 0, ~0ULL, 1));
+	assert(!tlfs_backref_update(&v, &n, &none, &drops));
+	assert(live_entries(v, n) == 100 - SLOT_ROOM);
+	assert(v[0].dirty && !tlfs_holders_store(&v[0].h, NULL));
+	for (i = 1; i < n; i++)
+		assert(!v[i].dirty);
+	tlfs_holders_free(&adds);
+	assert(!tlfs_holders_add(&adds, 5000, 0, ~0ULL, 1));
+	assert(!tlfs_backref_update(&v, &n, &adds, &none));
+	assert(live_entries(v, n) == 101 - SLOT_ROOM);
+	assert(n == (100 + SLOT_ROOM - 1) / SLOT_ROOM);
+	for (b = 0; b < TLFS_BACKREF_BLOCKS; b += 2)
+		assert(!tlfs_holders_add(&grow, 1000 + SLOT_ROOM, 0, 1ULL << b, 1));
+	assert(!tlfs_backref_update(&v, &n, &grow, &none));
+	holders_stay_in_one_slot(v, n);
+	live_entries(v, n);
+	tlfs_backref_slots_free(v, n);
+	tlfs_holders_free(&adds);
+	tlfs_holders_free(&drops);
+	tlfs_holders_free(&grow);
+}
+
+static void oversized_holder_spreads(void)
+{
+	struct tlfs_holders big = { 0 }, shrink = { 0 }, small = { 0 }, none = { 0 };
+	struct tlfs_backref_slot *v = NULL;
+	unsigned int n = 0, b;
+
+	for (b = 0; b < TLFS_BACKREF_BLOCKS; b++) {
+		assert(!tlfs_holders_add(&big, 7, 0, 1ULL << b, b + 1));
+		if (b)
+			assert(!tlfs_holders_add(&shrink, 7, 0, 1ULL << b, b));
+	}
+	assert(!tlfs_holders_add(&small, 8, 0, ~0ULL, 1));
+	assert(!tlfs_backref_update(&v, &n, &big, &none));
+	assert(live_entries(v, n) == TLFS_BACKREF_BLOCKS);
+	assert(n == (TLFS_BACKREF_BLOCKS + SLOT_ROOM - 1) / SLOT_ROOM);
+	assert(!tlfs_backref_update(&v, &n, &small, &none));
+	assert(live_entries(v, n) == TLFS_BACKREF_BLOCKS + 1);
+	assert(!tlfs_backref_update(&v, &n, &none, &shrink));
+	assert(live_entries(v, n) == 2);
+	holders_stay_in_one_slot(v, n);
+	tlfs_backref_slots_free(v, n);
+	tlfs_holders_free(&big);
+	tlfs_holders_free(&shrink);
+	tlfs_holders_free(&small);
+}
+
 int main(void)
 {
 	struct memdisk *d = malloc(sizeof(*d));
@@ -128,6 +227,8 @@ int main(void)
 	misses_absent_keys(d);
 	rejects_damage(d);
 	rejects_unordered_leaf();
+	backref_slots_follow_rules();
+	oversized_holder_spreads();
 	free(d);
 	printf("test-core: all passed\n");
 	return 0;

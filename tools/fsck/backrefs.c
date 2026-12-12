@@ -55,6 +55,48 @@ static void next_item(struct disk_items *d)
 		  d->key.objectid == TLFS_BACKREF_OBJECTID && d->key.type == TLFS_BACKREF_KEY;
 }
 
+static bool seen(const struct tlfs_holders *s, u64 objectid, u64 shift)
+{
+	unsigned int i;
+
+	for (i = 0; i < s->n; i++)
+		if (s->h[i].objectid == objectid && s->h[i].shift == shift)
+			return true;
+	return false;
+}
+
+static void check_slot(u64 group, struct tlfs_holders *disk, struct tlfs_holders *split, const struct tlfs_backref *e,
+		       u16 size, space_report report, void *ctx)
+{
+	struct tlfs_holders slot = { 0 };
+	unsigned int i, n = size / sizeof(*e);
+
+	if (size % sizeof(*e) || tlfs_holders_load(&slot, e, n))
+		report(ctx, group * TLFS_BACKREF_BLOCKS, "malformed back reference item");
+	for (i = 0; i < n; i++)
+		if (!e[i].refs || !e[i].mask)
+			report(ctx, group * TLFS_BACKREF_BLOCKS, "back reference entry with no references");
+	for (i = 0; i < slot.n; i++)
+		if (seen(disk, slot.h[i].objectid, slot.h[i].shift) &&
+		    tlfs_holders_add(split, slot.h[i].objectid, slot.h[i].shift, 0, 0))
+			report(ctx, group * TLFS_BACKREF_BLOCKS, "out of memory");
+	if (tlfs_holders_merge(disk, &slot, 1))
+		report(ctx, group * TLFS_BACKREF_BLOCKS, "malformed back reference item");
+	tlfs_holders_free(&slot);
+}
+
+static void check_split(u64 group, struct tlfs_holders *disk, const struct tlfs_holders *split,
+			space_report report, void *ctx)
+{
+	unsigned int i, k;
+
+	for (i = 0; i < split->n; i++)
+		for (k = 0; k < disk->n; k++)
+			if (disk->h[k].objectid == split->h[i].objectid && disk->h[k].shift == split->h[i].shift &&
+			    tlfs_holders_store(&(struct tlfs_holders){ &disk->h[k], 1, 1 }, NULL) <= PER_ITEM)
+				report(ctx, group * TLFS_BACKREF_BLOCKS, "back reference holder split across slots");
+}
+
 static void check_group(u64 group, struct tlfs_holders *disk, const struct backref_rec *r, size_t n,
 			space_report report, void *ctx)
 {
@@ -85,13 +127,13 @@ void backrefs_check(struct backrefs *b, int fd, const struct tlfs_super *sb, spa
 	while (i < b->n || d->have) {
 		u64 dg = d->have ? d->key.offset >> TLFS_BACKREF_SLOT_BITS : ~0ULL;
 		u64 group = i < b->n && b->recs[i].group < dg ? b->recs[i].group : dg;
-		struct tlfs_holders disk = { 0 };
+		struct tlfs_holders disk = { 0 }, split = { 0 };
 		size_t from = i;
 
 		for (; d->have && d->key.offset >> TLFS_BACKREF_SLOT_BITS == group; next_item(d))
-			if (d->size % sizeof(struct tlfs_backref) ||
-			    tlfs_holders_load(&disk, d->buf, d->size / sizeof(struct tlfs_backref)))
-				report(ctx, group * TLFS_BACKREF_BLOCKS, "malformed back reference item");
+			check_slot(group, &disk, &split, d->buf, d->size, report, ctx);
+		check_split(group, &disk, &split, report, ctx);
+		tlfs_holders_free(&split);
 		while (i < b->n && b->recs[i].group == group)
 			i++;
 		check_group(group, &disk, b->recs + from, i - from, report, ctx);
